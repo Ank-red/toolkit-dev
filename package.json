@@ -1,0 +1,55 @@
+{
+  "name": "@ankred/toolkit-dev",
+  "appTitle": "ANKRED Toolkit Dev",
+  "private": true,
+  "version": "1.0.0-pre.1",
+  "type": "module",
+  "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・リリースノート生成・AI コンテキスト出力）",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "bin": {
+    "ank-dev": "./cli.ts",
+    "ank-release": "./tools/release.ts",
+    "ank-context": "./tools/context.ts",
+    "ank-release-notes": "./tools/releaseNotes.ts"
+  },
+  "exports": {
+    ".": "./index.ts",
+    "./config": "./tools/config.ts",
+    "./release": "./tools/release.ts",
+    "./releaseNotes": "./tools/releaseNotes.ts",
+    "./context": "./tools/context.ts"
+  },
+  "author": {
+    "name": "ANKRED",
+    "url": "https://ank.red",
+    "social": {
+      "x": "https://x.com/_ankred",
+      "misskey": "https://misskey.io/@Ankred"
+    }
+  },
+  "homepage": "https://github.com/Ank-red/toolkit-dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ank-red/toolkit-dev.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Ank-red/toolkit-dev/issues"
+  },
+  "license": "GPL-3.0-only",
+  "scripts": {
+    "check": "bun check --no-script && bun fmt",
+    "check:ci": "bun check --no-script && bun fmt --check",
+    "test": "bun test",
+    "update": "bun update",
+    "context": "bun run ./tools/context.ts",
+    "release:patch": "bun run ./tools/release.ts patch",
+    "release:minor": "bun run ./tools/release.ts minor",
+    "release:major": "bun run ./tools/release.ts major",
+    "release:pre": "bun run ./tools/release.ts pre",
+    "release:r": "bun run ./tools/release.ts release"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.4.5"
+  }
+}

@@ -1,0 +1,14 @@
+node_modules
+dist
+out
+*.tgz
+context*.md
+coverage
+*.lcov
+*.log
+.env
+.env.*
+.DS_Store
+.idea
+.vscode/*
+!.vscode/extensions.json

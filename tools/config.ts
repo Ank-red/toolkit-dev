@@ -1,0 +1,104 @@
+import { existsSync, readFileSync } from "node:fs";
+import path from "node:path";
+
+/** リリース自動化 (`ank-release`) 向け設定 */
+export interface ReleaseConfig {
+  /** 標準の事前検証の前に実行する追加コマンド一覧 */
+  preflightBefore?: string[][];
+  /** 標準の事前検証を完全に置き換えるコマンド一覧 */
+  preflight?: string[][];
+  /** 標準の事前検証の後に実行する追加コマンド一覧 */
+  preflightAfter?: string[][];
+  /** Cargo.lock 同期時のクレート名（未指定時は Cargo.toml から自動検出） */
+  crateName?: string;
+  /** プレリリース識別子の既定値（既定: "pre"） */
+  defaultPreTag?: string;
+}
+
+/** AI コンテキスト出力 (`ank-context`) 向け設定 */
+export interface ContextConfig {
+  /** 出力先 Markdown ファイル名（未指定時は context_<ディレクトリ名>.md） */
+  outputFile?: string;
+  /** 1 ファイルあたりの最大サイズ上限 KB（既定: 256） */
+  maxFileSizeKb?: number;
+  /** 追加の除外パスパターン（前方一致または完全一致） */
+  extraIgnore?: string[];
+  /** パス深さに関係なく除外するファイル名 */
+  ignoreBasenames?: string[];
+  /** 追加・上書きする拡張子とシンタックスハイライト言語の対応表 */
+  extLangMap?: Record<string, string>;
+}
+
+/** リリースノート生成 (`ank-release-notes`) 向け設定 */
+export interface ReleaseNotesConfig {
+  /** リリースノート冒頭に挿入する説明文 */
+  intro?: string;
+  /** リリースノート末尾に挿入する補足文（配布パッケージ案内等） */
+  footer?: string;
+}
+
+/** `@ankred/toolkit-dev` のプロジェクト設定 */
+export interface ToolkitDevConfig {
+  release?: ReleaseConfig;
+  context?: ContextConfig;
+  releaseNotes?: ReleaseNotesConfig;
+}
+
+interface PackageJsonWithToolkit {
+  toolkitDev?: ToolkitDevConfig;
+}
+
+/**
+ * 指定ディレクトリから `toolkit-dev.config.json` または `package.json#toolkitDev` を読み込む
+ * （両方存在する場合は `toolkit-dev.config.json` を優先してマージする）
+ */
+export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
+  let merged: ToolkitDevConfig = {};
+
+  const pkgPath = path.resolve(cwd, "package.json");
+  if (existsSync(pkgPath)) {
+    try {
+      const pkg = JSON.parse(
+        readFileSync(pkgPath, "utf8"),
+      ) as PackageJsonWithToolkit;
+      if (pkg.toolkitDev && typeof pkg.toolkitDev === "object") {
+        merged = {
+          release: pkg.toolkitDev.release
+            ? { ...pkg.toolkitDev.release }
+            : undefined,
+          context: pkg.toolkitDev.context
+            ? { ...pkg.toolkitDev.context }
+            : undefined,
+          releaseNotes: pkg.toolkitDev.releaseNotes
+            ? { ...pkg.toolkitDev.releaseNotes }
+            : undefined,
+        };
+      }
+    } catch {
+      // package.json の読み込み失敗時は無視して既定値で継続
+    }
+  }
+
+  const configJsonPath = path.resolve(cwd, "toolkit-dev.config.json");
+  if (existsSync(configJsonPath)) {
+    const fileConfig = JSON.parse(
+      readFileSync(configJsonPath, "utf8"),
+    ) as ToolkitDevConfig;
+    merged = {
+      release:
+        merged.release || fileConfig.release
+          ? { ...merged.release, ...fileConfig.release }
+          : undefined,
+      context:
+        merged.context || fileConfig.context
+          ? { ...merged.context, ...fileConfig.context }
+          : undefined,
+      releaseNotes:
+        merged.releaseNotes || fileConfig.releaseNotes
+          ? { ...merged.releaseNotes, ...fileConfig.releaseNotes }
+          : undefined,
+    };
+  }
+
+  return merged;
+}
