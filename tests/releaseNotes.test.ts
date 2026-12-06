@@ -1,10 +1,35 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   formatReleaseNotes,
+  generateReleaseNotesFromGit,
   isPrereleaseTag,
   parseCommitLines,
   resolvePreviousStableTag,
 } from "../tools/releaseNotes.ts";
+
+function runGitIn(cwd: string, args: string[]): void {
+  const proc = Bun.spawnSync(["git", ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (proc.exitCode !== 0) {
+    throw new Error(
+      `git ${args.join(" ")} failed: ${new TextDecoder().decode(proc.stderr)}`,
+    );
+  }
+}
+
+function createTempRepo(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-notes-"));
+  runGitIn(dir, ["init", "-b", "main"]);
+  runGitIn(dir, ["config", "user.name", "Test User"]);
+  runGitIn(dir, ["config", "user.email", "test@example.com"]);
+  return dir;
+}
 
 describe("releaseNotes: isPrereleaseTag", () => {
   test("明示的なプレリリースチャネルのみ true を返す", () => {
@@ -64,5 +89,59 @@ describe("releaseNotes: resolvePreviousStableTag", () => {
     const tags = ["v1.4.0", "v1.4.0-pre.2", "v1.4.0-pre.1", "v1.3.2", "v1.3.1"];
     expect(resolvePreviousStableTag("v1.4.0", tags)).toBe("v1.3.2");
     expect(resolvePreviousStableTag("v1.4.0-pre.2", tags)).toBeNull();
+  });
+});
+
+describe("releaseNotes: Git 連携回帰テスト", () => {
+  test("初回安定版タグ (v1.0.0) は直前 pre タグへフォールバックせず全履歴を含める", () => {
+    const dir = createTempRepo();
+    try {
+      writeFileSync(path.join(dir, "a.txt"), "1\n", "utf8");
+      runGitIn(dir, ["add", "a.txt"]);
+      runGitIn(dir, ["commit", "-m", "Add: プレリリース第1弾の機能"]);
+      runGitIn(dir, ["tag", "-a", "v1.0.0-pre.1", "-m", "pre.1"]);
+
+      writeFileSync(path.join(dir, "b.txt"), "2\n", "utf8");
+      runGitIn(dir, ["add", "b.txt"]);
+      runGitIn(dir, ["commit", "-m", "Fix: プレリリース第2弾の修正"]);
+      runGitIn(dir, ["tag", "-a", "v1.0.0-pre.2", "-m", "pre.2"]);
+
+      writeFileSync(path.join(dir, "c.txt"), "3\n", "utf8");
+      runGitIn(dir, ["add", "c.txt"]);
+      runGitIn(dir, ["commit", "-m", "Dev: バージョンを v1.0.0 へ更新"]);
+      runGitIn(dir, ["tag", "-a", "v1.0.0", "-m", "Release v1.0.0"]);
+
+      const notes = generateReleaseNotesFromGit({ cwd: dir, tag: "v1.0.0" });
+      expect(notes).toContain("プレリリース第1弾の機能");
+      expect(notes).toContain("プレリリース第2弾の修正");
+      expect(notes).not.toContain("バージョンを v1.0.0 へ更新");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("本文が空のとき CLI は 0 バイトを出力する（[ ! -s ] 判定互換）", () => {
+    const dir = createTempRepo();
+    try {
+      writeFileSync(path.join(dir, "a.txt"), "1\n", "utf8");
+      runGitIn(dir, ["add", "a.txt"]);
+      runGitIn(dir, ["commit", "-m", "Dev: 内部設定のみ追加"]);
+      runGitIn(dir, ["tag", "-a", "v1.0.0", "-m", "Release v1.0.0"]);
+
+      const scriptPath = path.resolve(
+        import.meta.dir,
+        "..",
+        "tools",
+        "releaseNotes.ts",
+      );
+      const proc = Bun.spawnSync(
+        ["bun", "run", scriptPath, "--cwd", dir, "--tag", "v1.0.0"],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      expect(proc.exitCode).toBe(0);
+      expect(proc.stdout.byteLength).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

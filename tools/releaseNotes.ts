@@ -13,6 +13,7 @@ import {
   type ChangelogCategory,
   classifyCommitSubject,
 } from "./changelog.ts";
+import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 
 /** コミットの 1 行情報 */
@@ -149,7 +150,14 @@ export function generateReleaseNotesFromGit(options: {
         : "HEAD";
 
   let prevTag = options.prevTag?.trim() || "";
-  if (!prevTag && options.stableRange !== false && targetRef !== "HEAD") {
+  let isFirstStableRelease = false;
+
+  if (
+    !prevTag &&
+    options.stableRange !== false &&
+    targetRef !== "HEAD" &&
+    !isPrereleaseTag(targetRef)
+  ) {
     const mergedRaw =
       runGit(["tag", "--merged", resolvedRef, "--sort=-v:refname"], cwd) ?? "";
     const stablePrev = resolvePreviousStableTag(
@@ -158,16 +166,19 @@ export function generateReleaseNotesFromGit(options: {
     );
     if (stablePrev) {
       prevTag = stablePrev;
+    } else if (/^v\d+\.\d+\.\d+$/.test(targetRef)) {
+      // 初回安定版タグ（過去の安定版が 0 件）の場合は直前 pre タグへフォールバックせず全履歴を対象にする
+      isFirstStableRelease = true;
     }
   }
 
-  if (!prevTag) {
+  if (!prevTag && !isFirstStableRelease) {
     prevTag =
       runGit(["describe", "--tags", "--abbrev=0", `${resolvedRef}^`], cwd) ??
       "";
   }
 
-  const limit = options.limit ?? 20;
+  const limit = options.limit ?? (isFirstStableRelease ? 0 : 20);
   const logArgs = prevTag
     ? [
         "log",
@@ -178,8 +189,7 @@ export function generateReleaseNotesFromGit(options: {
     : [
         "log",
         "--no-merges",
-        "-n",
-        String(limit),
+        ...(limit > 0 ? ["-n", String(limit)] : []),
         resolvedRef,
         "--pretty=format:%h|%s",
       ];
@@ -191,12 +201,6 @@ export function generateReleaseNotesFromGit(options: {
     intro: options.intro ?? config?.intro,
     footer: options.footer ?? config?.footer,
   });
-}
-
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx < 0) return undefined;
-  return args[idx + 1];
 }
 
 /**
@@ -214,20 +218,39 @@ export function runReleaseNotesCli(argv: string[]): void {
     return;
   }
 
-  const checkPre = getFlagValue(argv, "--check-prerelease");
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--no-stable-range", "--help", "-h"],
+    valueFlags: [
+      "--check-prerelease",
+      "--cwd",
+      "--tag",
+      "--prev-tag",
+      "--intro",
+      "--footer",
+      "--limit",
+    ],
+  });
+
+  if (parsed.positionals.length > 0) {
+    throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
+  }
+
+  const checkPre = parsed.values.get("--check-prerelease");
   if (checkPre !== undefined) {
-    console.log(isPrereleaseTag(checkPre) ? "true" : "false");
+    process.stdout.write(`${isPrereleaseTag(checkPre) ? "true" : "false"}\n`);
     return;
   }
 
-  const cwd = getFlagValue(argv, "--cwd") ?? process.cwd();
-  const tag = getFlagValue(argv, "--tag");
-  const prevTag = getFlagValue(argv, "--prev-tag");
-  const intro = getFlagValue(argv, "--intro");
-  const footer = getFlagValue(argv, "--footer");
-  const limitRaw = getFlagValue(argv, "--limit");
-  const limit = limitRaw ? Number(limitRaw) : undefined;
-  const stableRange = !argv.includes("--no-stable-range");
+  const cwd = parsed.values.get("--cwd") ?? process.cwd();
+  const tag = parsed.values.get("--tag");
+  const prevTag = parsed.values.get("--prev-tag");
+  const intro = parsed.values.get("--intro");
+  const footer = parsed.values.get("--footer");
+  const limit = parseNonNegativeNumberOption(
+    parsed.values.get("--limit"),
+    "--limit",
+  );
+  const stableRange = !parsed.flags.has("--no-stable-range");
 
   const body = generateReleaseNotesFromGit({
     cwd,
@@ -235,11 +258,13 @@ export function runReleaseNotesCli(argv: string[]): void {
     prevTag,
     intro,
     footer,
-    limit: limit && Number.isFinite(limit) ? limit : undefined,
+    limit,
     stableRange,
   });
 
-  console.log(body);
+  if (body.trim().length > 0) {
+    process.stdout.write(`${body}\n`);
+  }
 }
 
 if (import.meta.main) {
