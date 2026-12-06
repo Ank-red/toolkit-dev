@@ -3,11 +3,16 @@
  * ANKRED 共通リリースノート生成ツール (`ank-release-notes`)
  *
  * 使い方:
- *   ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--cwd <dir>]
+ *   ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]
  *   ank-release-notes --check-prerelease <tag>
  */
 
 import path from "node:path";
+import {
+  CATEGORY_TITLES,
+  type ChangelogCategory,
+  classifyCommitSubject,
+} from "./changelog.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 
 /** コミットの 1 行情報 */
@@ -21,28 +26,6 @@ export interface FormatReleaseNotesOptions {
   intro?: string;
   footer?: string;
 }
-
-type CategoryKey = "add" | "change" | "fix" | "remove" | "other";
-
-const HIDDEN_PREFIXES = new Set(["dev", "chore", "ci", "test", "build"]);
-
-const CATEGORY_RULES: readonly { key: CategoryKey; prefixes: string[] }[] = [
-  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
-  {
-    key: "change",
-    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
-  },
-  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
-  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
-];
-
-const CATEGORY_TITLES: readonly [CategoryKey, string][] = [
-  ["add", "### ✨ 追加"],
-  ["change", "### 🛠️ 変更・改善"],
-  ["fix", "### 🐛 修正"],
-  ["remove", "### 🗑️ 削除"],
-  ["other", "### 📝 その他"],
-];
 
 /**
  * タグ名がプレリリースチャネルを示すかを判定する
@@ -80,7 +63,7 @@ export function formatReleaseNotes(
   commits: readonly ReleaseCommit[],
   options: FormatReleaseNotesOptions = {},
 ): string {
-  const groups: Record<CategoryKey, string[]> = {
+  const groups: Record<ChangelogCategory, string[]> = {
     add: [],
     change: [],
     fix: [],
@@ -89,28 +72,9 @@ export function formatReleaseNotes(
   };
 
   for (const { hash, subject } of commits) {
-    const subj = subject.trim();
-    if (
-      !subj ||
-      /^temp$/i.test(subj) ||
-      /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
-    ) {
-      continue;
-    }
-
-    const m = /^([a-zA-Z]+)(?:\([^)]+\))?\s*[:：]\s*(.+)$/.exec(subj);
-    let key: CategoryKey = "other";
-    let msg = subj;
-
-    if (m?.[1] && m[2]) {
-      const prefix = m[1].toLowerCase();
-      if (HIDDEN_PREFIXES.has(prefix)) continue;
-      msg = m[2].trim();
-      const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
-      if (hit) key = hit.key;
-    }
-
-    groups[key].push(`- ${msg} (\`${hash}\`)`);
+    const classified = classifyCommitSubject(subject);
+    if (!classified) continue;
+    groups[classified.category].push(`- ${classified.summary} (\`${hash}\`)`);
   }
 
   const out: string[] = [];
@@ -129,6 +93,27 @@ export function formatReleaseNotes(
   }
 
   return out.join("\n").trim();
+}
+
+/**
+ * 安定版タグ（`vX.Y.Z`）に対して直前の安定版タグを一覧から解決する
+ */
+export function resolvePreviousStableTag(
+  targetTag: string,
+  mergedTagsSortedDesc: readonly string[],
+): string | null {
+  const cleanTarget = targetTag.trim();
+  if (!/^v\d+\.\d+\.\d+$/.test(cleanTarget)) {
+    return null;
+  }
+  for (const raw of mergedTagsSortedDesc) {
+    const tag = raw.trim();
+    if (!tag || tag === cleanTarget) continue;
+    if (/^v\d+\.\d+\.\d+$/.test(tag)) {
+      return tag;
+    }
+  }
+  return null;
 }
 
 function runGit(args: string[], cwd: string): string | null {
@@ -151,13 +136,31 @@ export function generateReleaseNotesFromGit(options: {
   intro?: string;
   footer?: string;
   limit?: number;
+  stableRange?: boolean;
 }): string {
   const cwd = path.resolve(options.cwd);
   const config = loadToolkitDevConfig(cwd).releaseNotes;
   const targetRef = options.tag?.trim() || "HEAD";
-  const resolvedRef = targetRef === "HEAD" ? "HEAD" : `${targetRef}^{commit}`;
+  const resolvedRef =
+    targetRef === "HEAD"
+      ? "HEAD"
+      : runGit(["rev-parse", "--verify", `${targetRef}^{commit}`], cwd)
+        ? `${targetRef}^{commit}`
+        : "HEAD";
 
   let prevTag = options.prevTag?.trim() || "";
+  if (!prevTag && options.stableRange !== false && targetRef !== "HEAD") {
+    const mergedRaw =
+      runGit(["tag", "--merged", resolvedRef, "--sort=-v:refname"], cwd) ?? "";
+    const stablePrev = resolvePreviousStableTag(
+      targetRef,
+      mergedRaw.split(/\r?\n/),
+    );
+    if (stablePrev) {
+      prevTag = stablePrev;
+    }
+  }
+
   if (!prevTag) {
     prevTag =
       runGit(["describe", "--tags", "--abbrev=0", `${resolvedRef}^`], cwd) ??
@@ -204,7 +207,7 @@ export function runReleaseNotesCli(argv: string[]): void {
     console.log(
       [
         "使い方:",
-        "  ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--cwd <dir>]",
+        "  ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]",
         "  ank-release-notes --check-prerelease <tag>",
       ].join("\n"),
     );
@@ -224,6 +227,7 @@ export function runReleaseNotesCli(argv: string[]): void {
   const footer = getFlagValue(argv, "--footer");
   const limitRaw = getFlagValue(argv, "--limit");
   const limit = limitRaw ? Number(limitRaw) : undefined;
+  const stableRange = !argv.includes("--no-stable-range");
 
   const body = generateReleaseNotesFromGit({
     cwd,
@@ -232,6 +236,7 @@ export function runReleaseNotesCli(argv: string[]): void {
     intro,
     footer,
     limit: limit && Number.isFinite(limit) ? limit : undefined,
+    stableRange,
   });
 
   console.log(body);

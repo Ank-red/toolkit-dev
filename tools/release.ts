@@ -14,6 +14,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { generateChangelogFile } from "./changelog.ts";
 import { loadToolkitDevConfig, type ReleaseConfig } from "./config.ts";
 
 /** サポートするリリースサブコマンド */
@@ -553,6 +554,13 @@ export function runRelease(options: ReleaseOptions): void {
     ? path.relative(cwd, cargoLockPath).replace(/\\/g, "/")
     : null;
 
+  const changelogRel =
+    typeof config?.changelogFile === "string"
+      ? config.changelogFile.replace(/\\/g, "/")
+      : config?.changelogFile === true
+        ? "README/CHANGELOG.md"
+        : null;
+
   if (options.dryRun) {
     const planned = [...targetRelPaths];
     if (
@@ -562,6 +570,9 @@ export function runRelease(options: ReleaseOptions): void {
       !isGitIgnored(cwd, cargoLockRel)
     ) {
       planned.push(cargoLockRel);
+    }
+    if (changelogRel) {
+      planned.push(changelogRel);
     }
     console.log(
       `[release][dry-run] 更新予定ファイル: ${planned.join(", ")} (${currentVersion} -> ${nextVersion})`,
@@ -612,6 +623,12 @@ export function runRelease(options: ReleaseOptions): void {
       cwd: targets.cargoDir,
     });
     filesToStage.push(cargoLockRel);
+  }
+
+  if (changelogRel) {
+    console.log(`[release] ${changelogRel} を最新化しています...`);
+    generateChangelogFile({ cwd, outputFile: changelogRel });
+    filesToStage.push(changelogRel);
   }
 
   runCmd(["git", "add", ...filesToStage], { cwd });

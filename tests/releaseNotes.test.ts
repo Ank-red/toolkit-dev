@@ -3,6 +3,7 @@ import {
   formatReleaseNotes,
   isPrereleaseTag,
   parseCommitLines,
+  resolvePreviousStableTag,
 } from "../tools/releaseNotes.ts";
 
 describe("releaseNotes: isPrereleaseTag", () => {
@@ -34,6 +35,9 @@ describe("releaseNotes: formatReleaseNotes", () => {
       "f6a7b8c|1.0.2",
       "1111111|temp",
       "2222222|Remove: 旧設定ファイルを削除",
+      "3333333|Init",
+      "4444444|Initial commit",
+      "5555555|Init: リポジトリ初期化",
     ].join("\n");
 
     const commits = parseCommitLines(raw);
@@ -52,5 +56,13 @@ describe("releaseNotes: formatReleaseNotes", () => {
     expect(md).not.toContain("1.0.2");
     expect(md).not.toContain("temp");
     expect(md).toContain("詳細はドキュメントを参照してください。");
+  });
+});
+
+describe("releaseNotes: resolvePreviousStableTag", () => {
+  test("安定版タグに対してプレリリースを飛ばし直前の安定版タグを返す", () => {
+    const tags = ["v1.4.0", "v1.4.0-pre.2", "v1.4.0-pre.1", "v1.3.2", "v1.3.1"];
+    expect(resolvePreviousStableTag("v1.4.0", tags)).toBe("v1.3.2");
+    expect(resolvePreviousStableTag("v1.4.0-pre.2", tags)).toBeNull();
   });
 });

@@ -66,6 +66,43 @@ export interface GenerateContextResult {
   skippedFiles: string[];
 }
 
+/** 機密ファイル拡張子（無条件除外） */
+const FORBIDDEN_SECRET_EXTENSIONS = new Set([
+  ".pem",
+  ".key",
+  ".p12",
+  ".pfx",
+  ".jks",
+  ".keystore",
+]);
+
+/**
+ * 機密ファイル（`.env` / 秘密鍵等）に該当するか判定する
+ */
+export function isForbiddenSecretPath(filePath: string): boolean {
+  const normalized = filePath.replace(/\\/g, "/");
+  const base = path.basename(normalized).toLowerCase();
+  if (!base) return true;
+
+  if (
+    (base === ".env" || base.startsWith(".env.")) &&
+    base !== ".env.example" &&
+    base !== ".env.sample"
+  ) {
+    return true;
+  }
+
+  if (FORBIDDEN_SECRET_EXTENSIONS.has(path.extname(base))) {
+    return true;
+  }
+
+  if (base.includes("secret") || base.includes("credential")) {
+    return true;
+  }
+
+  return false;
+}
+
 /**
  * Git 管理下および未追跡（`.gitignore` 除外済み）のファイル一覧から対象パスを絞り込む
  */
@@ -81,6 +118,7 @@ export function filterTargetFiles(
     .map((line) => line.trim().replace(/\\/g, "/"))
     .filter((filePath) => {
       if (!filePath) return false;
+      if (isForbiddenSecretPath(filePath)) return false;
       const base = path.basename(filePath);
       if (/^context.*\.md$/i.test(base)) return false;
 

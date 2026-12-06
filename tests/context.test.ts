@@ -19,6 +19,10 @@ describe("context: filterTargetFiles", () => {
       "bun.lock",
       "Cargo.lock",
       "context_sample.md",
+      ".env",
+      ".env.local",
+      "certs/private.key",
+      "config/client_secret.json",
       "README.md",
     ];
 

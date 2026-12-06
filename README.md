@@ -5,12 +5,14 @@ ANKRED の各プロジェクト（Web / Tauri / Bun CLI・ライブラリ / Pure
 
 ## 提供機能
 
-| コマンド / サブパス                                      | 役割                                                                                                                                                 |
-| :------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ank-release` (`@ankred/toolkit-dev/release`)            | SemVer バージョン一括更新（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 自動検出）・事前検証ゲート・Git タグ作成＆push |
-| `ank-release-notes` (`@ankred/toolkit-dev/releaseNotes`) | Git コミット履歴からのリリースノート自動分類・プレリリースチャネル判定（`pre` / `alpha` / `beta` / `rc` / `canary` / `nightly` / `dev`）             |
-| `ank-context` (`@ankred/toolkit-dev/context`)            | AI コンテキスト用 Markdown 集約出力（256KB サイズ上限ガード・`cwd` 安全解決・除外パターン対応）                                                      |
-| `ank-dev`                                                | 上記すべてを束ねる統合 CLI ルーター（`ank-dev <release\|release-notes\|context>`）                                                                   |
+| コマンド / サブパス                                      | 役割                                                                                                                                                                     |
+| :------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ank-release` (`@ankred/toolkit-dev/release`)            | SemVer バージョン一括更新（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 自動検出）・事前検証ゲート・CHANGELOG 連動更新・Git タグ作成＆push |
+| `ank-release-notes` (`@ankred/toolkit-dev/releaseNotes`) | Git コミット履歴からのリリースノート自動分類・安定版タグ範囲自動解決・プレリリースチャネル判定                                                                           |
+| `ank-changelog` (`@ankred/toolkit-dev/changelog`)        | 外部バイナリ不要の `README/CHANGELOG.md` 自動生成およびタグ単位構造化履歴パーサー                                                                                        |
+| `ank-context` (`@ankred/toolkit-dev/context`)            | AI コンテキスト用 Markdown 集約出力（256KB サイズ上限ガード・機密ファイル自動除外・除外パターン対応）                                                                    |
+| `@ankred/toolkit-dev/vite`                               | `vite.config.ts` 向け `__APP_*__` メタ情報・`__APP_CHANGELOG__` 共通注入ヘルパー                                                                                         |
+| `ank-dev`                                                | 上記すべてを束ねる統合 CLI ルーター（`ank-dev <release\|release-notes\|changelog\|context>`）                                                                            |
 
 ## 導入例（`package.json`）
 

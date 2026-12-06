@@ -3,9 +3,10 @@
  * ANKRED 共通開発ツールキット統合 CLI ルーター (`ank-dev`)
  *
  * 使い方:
- *   ank-dev <release|release-notes|context> [引数...]
+ *   ank-dev <release|release-notes|changelog|context> [引数...]
  */
 
+import { runChangelogCli } from "./tools/changelog.ts";
 import { runContextCli } from "./tools/context.ts";
 import { runReleaseCli } from "./tools/release.ts";
 import { runReleaseNotesCli } from "./tools/releaseNotes.ts";
@@ -20,10 +21,11 @@ function printHelp(): void {
       "サブコマンド:",
       "  release        SemVer バージョン更新・事前検証・Git タグ作成＆push",
       "  release-notes  Git コミット履歴からリリースノート生成／プレリリース判定",
+      "  changelog      Git コミット履歴から README/CHANGELOG.md を生成",
       "  context        AI コンテキスト用 Markdown ファイル集約出力",
       "",
       "個別コマンド:",
-      "  ank-release / ank-release-notes / ank-context",
+      "  ank-release / ank-release-notes / ank-changelog / ank-context",
     ].join("\n"),
   );
 }
@@ -45,12 +47,15 @@ async function main(): Promise<void> {
     case "release-notes":
       runReleaseNotesCli(rest);
       return;
+    case "changelog":
+      runChangelogCli(rest);
+      return;
     case "context":
       await runContextCli(rest);
       return;
     default:
       throw new Error(
-        `未対応のサブコマンドです: ${sub}（release / release-notes / context を指定してください）`,
+        `未対応のサブコマンドです: ${sub}（release / release-notes / changelog / context を指定してください）`,
       );
   }
 }

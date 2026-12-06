@@ -4,21 +4,24 @@
   "private": true,
   "version": "1.0.0-pre.2",
   "type": "module",
-  "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・リリースノート生成・AI コンテキスト出力）",
+  "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
   "types": "./index.ts",
   "bin": {
     "ank-dev": "./cli.ts",
     "ank-release": "./tools/release.ts",
     "ank-context": "./tools/context.ts",
-    "ank-release-notes": "./tools/releaseNotes.ts"
+    "ank-release-notes": "./tools/releaseNotes.ts",
+    "ank-changelog": "./tools/changelog.ts"
   },
   "exports": {
     ".": "./index.ts",
     "./config": "./tools/config.ts",
     "./release": "./tools/release.ts",
     "./releaseNotes": "./tools/releaseNotes.ts",
-    "./context": "./tools/context.ts"
+    "./changelog": "./tools/changelog.ts",
+    "./context": "./tools/context.ts",
+    "./vite": "./tools/vite.ts"
   },
   "author": {
     "name": "ANKRED",
@@ -43,11 +46,17 @@
     "test": "bun test",
     "update": "bun update",
     "context": "bun run ./tools/context.ts",
+    "changelog": "bun run ./tools/changelog.ts",
     "release:patch": "bun run ./tools/release.ts patch",
     "release:minor": "bun run ./tools/release.ts minor",
     "release:major": "bun run ./tools/release.ts major",
     "release:pre": "bun run ./tools/release.ts pre",
     "release:r": "bun run ./tools/release.ts release"
+  },
+  "toolkitDev": {
+    "release": {
+      "changelogFile": "README/CHANGELOG.md"
+    }
   },
   "devDependencies": {
     "@types/bun": "^1.4.5"

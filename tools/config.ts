@@ -13,6 +13,8 @@ export interface ReleaseConfig {
   crateName?: string;
   /** プレリリース識別子の既定値（既定: "pre"） */
   defaultPreTag?: string;
+  /** バージョン更新コミット時に自動生成・ステージングする CHANGELOG パス（`true` で `README/CHANGELOG.md`） */
+  changelogFile?: string | boolean;
 }
 
 /** AI コンテキスト出力 (`ank-context`) 向け設定 */
@@ -37,11 +39,24 @@ export interface ReleaseNotesConfig {
   footer?: string;
 }
 
+/** バージョン履歴生成 (`ank-changelog`) 向け設定 */
+export interface ChangelogConfig {
+  /** 出力先 Markdown パス（既定: `README/CHANGELOG.md`） */
+  outputFile?: string;
+  /** 走査する最大コミット数（既定: 300） */
+  limit?: number;
+  /** プレリリースタグをリリース見出しに含めるか（既定: `true`） */
+  includePrereleaseTags?: boolean;
+  /** 未リリースコミットを含めるか（既定: `true`） */
+  includeUnreleased?: boolean;
+}
+
 /** `@ankred/toolkit-dev` のプロジェクト設定 */
 export interface ToolkitDevConfig {
   release?: ReleaseConfig;
   context?: ContextConfig;
   releaseNotes?: ReleaseNotesConfig;
+  changelog?: ChangelogConfig;
 }
 
 interface PackageJsonWithToolkit {
@@ -72,6 +87,9 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
           releaseNotes: pkg.toolkitDev.releaseNotes
             ? { ...pkg.toolkitDev.releaseNotes }
             : undefined,
+          changelog: pkg.toolkitDev.changelog
+            ? { ...pkg.toolkitDev.changelog }
+            : undefined,
         };
       }
     } catch {
@@ -96,6 +114,10 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
       releaseNotes:
         merged.releaseNotes || fileConfig.releaseNotes
           ? { ...merged.releaseNotes, ...fileConfig.releaseNotes }
+          : undefined,
+      changelog:
+        merged.changelog || fileConfig.changelog
+          ? { ...merged.changelog, ...fileConfig.changelog }
           : undefined,
     };
   }
