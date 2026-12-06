@@ -313,7 +313,7 @@ export function formatChangelogMarkdown(
     for (const [key, catTitle] of CATEGORY_TITLES) {
       const items = groups[key];
       if (items.length === 0) continue;
-      out.push(catTitle);
+      out.push(catTitle, "");
       for (const item of items) {
         const hashRef = repoUrl
           ? `[\`${item.hash}\`](${repoUrl}/commit/${item.hash})`
