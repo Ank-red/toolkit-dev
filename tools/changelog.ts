@@ -13,7 +13,9 @@
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import { compareSemver } from "./semver.ts";
 
 /** コミット変更履歴の分類カテゴリ */
 export type ChangelogCategory = "add" | "change" | "fix" | "remove" | "other";
@@ -62,6 +64,10 @@ export interface CollectGitChangelogOptions {
   limit?: number;
   includeUnreleased?: boolean;
   includePrereleaseTags?: boolean;
+  /** 未タグ HEAD 側コミット群に付与する予定リリースバージョン（例: `v1.0.0` または `1.0.0`） */
+  pendingReleaseTag?: string;
+  /** `pendingReleaseTag` 指定時に見出しへ記載する日付（YYYY-MM-DD、既定: 当日） */
+  pendingReleaseDate?: string;
 }
 
 /** Markdown フォーマットオプション */
@@ -78,6 +84,10 @@ export interface GenerateChangelogFileOptions {
   limit?: number;
   includeUnreleased?: boolean;
   includePrereleaseTags?: boolean;
+  /** 未タグ HEAD 側コミット群に付与する予定リリースバージョン（例: `v1.0.0` または `1.0.0`） */
+  pendingReleaseTag?: string;
+  /** `pendingReleaseTag` 指定時に見出しへ記載する日付（YYYY-MM-DD、既定: 当日） */
+  pendingReleaseDate?: string;
 }
 
 /** CHANGELOG ファイル生成結果 */
@@ -167,16 +177,60 @@ function runGit(args: string[], cwd: string): string | null {
   return new TextDecoder().decode(proc.stdout).trim();
 }
 
-function extractSemverTag(
+function formatTodayLocalDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeTagVersion(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+
+function compareTagSafely(a: string, b: string): number {
+  try {
+    return compareSemver(a, b);
+  } catch {
+    const aStable = !a.includes("-");
+    const bStable = !b.includes("-");
+    if (aStable !== bStable) return aStable ? 1 : -1;
+    return a.localeCompare(b);
+  }
+}
+
+/**
+ * `git log --format=%D` の ref 文字列から最も優先度の高い SemVer タグを抽出する
+ *
+ * 同一コミットに複数タグ（例: `v1.0.0-pre.4`, `v1.0.0`）が付いている場合は、
+ * `compareSemver` で最も高い（安定版優先の）タグを採用する。
+ */
+export function extractSemverTag(
   refs: string,
   includePrereleaseTags: boolean,
 ): string | null {
-  const pattern = includePrereleaseTags
-    ? /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/
-    : /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+)(?![0-9A-Za-z.-])/;
-  const match = pattern.exec(refs);
-  if (!match?.[1]) return null;
-  return `v${match[1]}`;
+  const pattern = /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
+  const candidates: string[] = [];
+
+  for (const match of refs.matchAll(pattern)) {
+    const rawVer = match[1];
+    if (!rawVer) continue;
+    if (!includePrereleaseTags && rawVer.includes("-")) continue;
+    candidates.push(`v${rawVer}`);
+  }
+
+  if (candidates.length === 0) return null;
+
+  let best = candidates[0] as string;
+  for (let i = 1; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (candidate && compareTagSafely(candidate, best) > 0) {
+      best = candidate;
+    }
+  }
+  return best;
 }
 
 /**
@@ -189,6 +243,11 @@ export function collectGitChangelog(
   const limit = options.limit ?? 300;
   const includeUnreleased = options.includeUnreleased ?? true;
   const includePrereleaseTags = options.includePrereleaseTags ?? true;
+  const pendingTag = options.pendingReleaseTag?.trim()
+    ? normalizeTagVersion(options.pendingReleaseTag)
+    : null;
+  const pendingDate =
+    options.pendingReleaseDate?.trim() || formatTodayLocalDate();
 
   const args = [
     "log",
@@ -222,8 +281,13 @@ export function collectGitChangelog(
       isCurrentUnreleased = false;
       releases.push(current);
     } else if (!current) {
-      current = { version: "開発中 (未リリース)", date, commits: [] };
-      isCurrentUnreleased = true;
+      if (pendingTag) {
+        current = { version: pendingTag, date: pendingDate, commits: [] };
+        isCurrentUnreleased = false;
+      } else {
+        current = { version: "開発中 (未リリース)", date, commits: [] };
+        isCurrentUnreleased = true;
+      }
       releases.push(current);
     }
 
@@ -327,6 +391,16 @@ export function formatChangelogMarkdown(
   return `${out.join("\n").trimEnd()}\n`;
 }
 
+function normalizeRepoUrl(raw: string): string | undefined {
+  const normalized = raw
+    .trim()
+    .replace(/^git\+/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/, "")
+    .replace(/\/+$/, "");
+  return normalized || undefined;
+}
+
 function detectRepoUrlFromPackageJson(cwd: string): string | undefined {
   const pkgPath = path.resolve(cwd, "package.json");
   if (!existsSync(pkgPath)) return undefined;
@@ -338,11 +412,47 @@ function detectRepoUrlFromPackageJson(cwd: string): string | undefined {
       typeof pkg.repository === "string"
         ? pkg.repository
         : (pkg.repository?.url ?? "");
-    const normalized = raw
-      .replace(/^git\+/, "")
-      .replace(/\.git$/, "")
-      .trim();
-    return normalized || undefined;
+    return normalizeRepoUrl(raw);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `Cargo.toml` テキストの `[package]` セクション内 `repository` から正規化済みリポジトリ URL を抽出する
+ */
+export function parseRepoUrlFromCargoToml(
+  cargoTomlContent: string,
+): string | undefined {
+  const lines = cargoTomlContent.split(/\r?\n/);
+  let inPackageSection = false;
+  const pattern = /^repository\s*=\s*(["'])([^"']+)\1/;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    if (trimmed.startsWith("[")) {
+      inPackageSection = trimmed === "[package]";
+      continue;
+    }
+    if (inPackageSection) {
+      const match = pattern.exec(trimmed);
+      if (match?.[2]) {
+        return normalizeRepoUrl(match[2]);
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * 指定ディレクトリの `Cargo.toml`（Pure Rust クレート等）からリポジトリ URL を検出する
+ */
+export function detectRepoUrlFromCargoToml(cwd: string): string | undefined {
+  const cargoPath = path.resolve(cwd, "Cargo.toml");
+  if (!existsSync(cargoPath)) return undefined;
+  try {
+    return parseRepoUrlFromCargoToml(readFileSync(cargoPath, "utf8"));
   } catch {
     return undefined;
   }
@@ -364,13 +474,18 @@ export function generateChangelogFile(
     options.includePrereleaseTags ?? config?.includePrereleaseTags ?? true;
   const includeUnreleased =
     options.includeUnreleased ?? config?.includeUnreleased ?? true;
-  const repoUrl = options.repoUrl ?? detectRepoUrlFromPackageJson(cwd);
+  const repoUrl =
+    options.repoUrl ??
+    detectRepoUrlFromPackageJson(cwd) ??
+    detectRepoUrlFromCargoToml(cwd);
 
   const releases = collectGitChangelog({
     cwd,
     limit,
     includeUnreleased,
     includePrereleaseTags,
+    pendingReleaseTag: options.pendingReleaseTag,
+    pendingReleaseDate: options.pendingReleaseDate,
   });
   const markdown = formatChangelogMarkdown(releases, { repoUrl });
 
@@ -384,12 +499,6 @@ export function generateChangelogFile(
   };
 }
 
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx < 0) return undefined;
-  return args[idx + 1];
-}
-
 /**
  * CLI 引数をパースして CHANGELOG 生成または JSON 出力を実行する
  */
@@ -401,8 +510,8 @@ export function runChangelogCli(argv: string[]): void {
         "",
         "オプション:",
         "  --out <FILE>       出力先 Markdown パス（既定: README/CHANGELOG.md）",
-        "  --repo-url <URL>   コミットリンク用リポジトリ URL（省略時は package.json から自動検出）",
-        "  --limit <N>        走査する最大コミット数（既定: 300）",
+        "  --repo-url <URL>   コミットリンク用リポジトリ URL（省略時は package.json / Cargo.toml から自動検出）",
+        "  --limit <N>        走査する最大コミット数（既定: 300、0 で無制限）",
         "  --no-pre           プレリリースタグをバージョン見出しから除外",
         "  --no-unreleased    未リリースのコミットを除外",
         "  --json             ファイル出力せず構造化 JSON を標準出力へ出力",
@@ -412,20 +521,37 @@ export function runChangelogCli(argv: string[]): void {
     return;
   }
 
-  const cwd = getFlagValue(argv, "--cwd") ?? process.cwd();
-  const outputFile = getFlagValue(argv, "--out");
-  const repoUrl = getFlagValue(argv, "--repo-url");
-  const limitRaw = getFlagValue(argv, "--limit");
-  const limit = limitRaw ? Number(limitRaw) : undefined;
-  const includePrereleaseTags = !argv.includes("--no-pre");
-  const includeUnreleased = !argv.includes("--no-unreleased");
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--no-pre", "--no-unreleased", "--json", "--help", "-h"],
+    valueFlags: ["--out", "--repo-url", "--limit", "--cwd"],
+  });
 
-  if (argv.includes("--json")) {
+  if (parsed.positionals.length > 0) {
+    throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
+  }
+
+  const cwd = parsed.values.get("--cwd") ?? process.cwd();
+  const outputFile = parsed.values.get("--out");
+  const repoUrl = parsed.values.get("--repo-url");
+  const limit = parseNonNegativeNumberOption(
+    parsed.values.get("--limit"),
+    "--limit",
+  );
+  const includePrereleaseTags = parsed.flags.has("--no-pre")
+    ? false
+    : undefined;
+  const includeUnreleased = parsed.flags.has("--no-unreleased")
+    ? false
+    : undefined;
+
+  if (parsed.flags.has("--json")) {
+    const config = loadToolkitDevConfig(path.resolve(cwd)).changelog;
     const releases = collectGitChangelog({
       cwd,
-      limit: limit && Number.isFinite(limit) ? limit : undefined,
-      includeUnreleased,
-      includePrereleaseTags,
+      limit: limit ?? config?.limit,
+      includeUnreleased: includeUnreleased ?? config?.includeUnreleased,
+      includePrereleaseTags:
+        includePrereleaseTags ?? config?.includePrereleaseTags,
     });
     console.log(JSON.stringify(releases, null, 2));
     return;
@@ -435,7 +561,7 @@ export function runChangelogCli(argv: string[]): void {
     cwd,
     outputFile,
     repoUrl,
-    limit: limit && Number.isFinite(limit) ? limit : undefined,
+    limit,
     includeUnreleased,
     includePrereleaseTags,
   });
