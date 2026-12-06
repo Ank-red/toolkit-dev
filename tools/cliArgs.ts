@@ -1,0 +1,146 @@
+/**
+ * 全 CLI ツール共通の厳格な引数パーサ
+ *
+ * - 未知フラグを即エラーにする
+ * - `--flag=value` 形式に対応する
+ * - 値を取るフラグの直後が末尾または `-` 始まり（別フラグ）の場合は値欠落エラーにする
+ * - オプションと位置引数の前後混在（例: `--dry-run pre`）を受理する
+ */
+
+/** CLI 引数パーサの仕様定義 */
+export interface CliArgSpec {
+  /** 値を取らない真偽値フラグ一覧（例: `["--dry-run", "--help", "-h"]`） */
+  booleanFlags?: readonly string[];
+  /** 単一値を取るフラグ一覧（例: `["--cwd", "--pre-tag"]`） */
+  valueFlags?: readonly string[];
+  /** 複数回指定可能な値を取るフラグ一覧（例: `["--ignore"]`） */
+  multiValueFlags?: readonly string[];
+}
+
+/** パース済み CLI 引数 */
+export interface ParsedCliArgs {
+  /** 指定された真偽値フラグの集合 */
+  flags: Set<string>;
+  /** 単一値フラグのマップ */
+  values: Map<string, string>;
+  /** 複数値フラグのマップ */
+  multiValues: Map<string, string[]>;
+  /** フラグ以外の位置引数配列 */
+  positionals: string[];
+}
+
+/**
+ * CLI 引数配列を厳格にパースする
+ */
+export function parseCliArgs(
+  argv: readonly string[],
+  spec: CliArgSpec,
+): ParsedCliArgs {
+  const booleanSet = new Set(spec.booleanFlags ?? []);
+  const valueSet = new Set(spec.valueFlags ?? []);
+  const multiValueSet = new Set(spec.multiValueFlags ?? []);
+
+  const flags = new Set<string>();
+  const values = new Map<string, string>();
+  const multiValues = new Map<string, string[]>();
+  const positionals: string[] = [];
+
+  let afterDoubleDash = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i];
+    if (token === undefined) continue;
+
+    if (afterDoubleDash) {
+      positionals.push(token);
+      continue;
+    }
+
+    if (token === "--") {
+      afterDoubleDash = true;
+      continue;
+    }
+
+    if (!token.startsWith("-") || token === "-") {
+      positionals.push(token);
+      continue;
+    }
+
+    // `--flag=value` 形式の処理
+    const eqIdx = token.indexOf("=");
+    if (eqIdx > 0) {
+      const flagName = token.slice(0, eqIdx);
+      const flagVal = token.slice(eqIdx + 1);
+
+      if (booleanSet.has(flagName)) {
+        throw new Error(
+          `オプション ${flagName} は値を受け取りません: ${token}`,
+        );
+      }
+      if (valueSet.has(flagName)) {
+        if (flagVal.length === 0) {
+          throw new Error(`オプション ${flagName} の値が空です`);
+        }
+        values.set(flagName, flagVal);
+        continue;
+      }
+      if (multiValueSet.has(flagName)) {
+        if (flagVal.length === 0) {
+          throw new Error(`オプション ${flagName} の値が空です`);
+        }
+        const list = multiValues.get(flagName) ?? [];
+        list.push(flagVal);
+        multiValues.set(flagName, list);
+        continue;
+      }
+
+      throw new Error(`未知のオプションです: ${flagName}`);
+    }
+
+    if (booleanSet.has(token)) {
+      flags.add(token);
+      continue;
+    }
+
+    if (valueSet.has(token) || multiValueSet.has(token)) {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("-")) {
+        throw new Error(`オプション ${token} に値が指定されていません`);
+      }
+      i++;
+      if (valueSet.has(token)) {
+        values.set(token, next);
+      } else {
+        const list = multiValues.get(token) ?? [];
+        list.push(next);
+        multiValues.set(token, list);
+      }
+      continue;
+    }
+
+    throw new Error(`未知のオプションです: ${token}`);
+  }
+
+  return { flags, values, multiValues, positionals };
+}
+
+/**
+ * 0 以上の数値オプション文字列を厳格にパースする（`0` を有効値として扱う）
+ */
+export function parseNonNegativeNumberOption(
+  raw: string | undefined,
+  flagName: string,
+): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new Error(`オプション ${flagName} に有効な数値を指定してください`);
+  }
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num < 0) {
+    throw new Error(
+      `オプション ${flagName} には 0 以上の数値を指定してください: ${raw}`,
+    );
+  }
+  return num;
+}
