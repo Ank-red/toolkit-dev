@@ -15,19 +15,18 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { generateChangelogFile } from "./changelog.ts";
+import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig, type ReleaseConfig } from "./config.ts";
+import {
+  assertValidPreTag,
+  type ParsedVersion,
+  parseSemver,
+} from "./semver.ts";
+
+export { parseSemver, type ParsedVersion };
 
 /** サポートするリリースサブコマンド */
 export type BumpCommand = "major" | "minor" | "patch" | "pre" | "release";
-
-/** パース済み SemVer 構造 */
-export interface ParsedVersion {
-  major: number;
-  minor: number;
-  patch: number;
-  preTag: string | null;
-  preNum: number | null;
-}
 
 /** プロジェクト内で検出されたバージョン管理対象ファイル */
 export interface DetectedVersionTargets {
@@ -78,26 +77,6 @@ function runCmd(
 }
 
 /**
- * SemVer 文字列をパースする（`MAJOR.MINOR.PATCH` または `MAJOR.MINOR.PATCH-<tag>.<num>`）
- */
-export function parseSemver(version: string): ParsedVersion {
-  const match =
-    /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
-      version.trim(),
-    );
-  if (!match) {
-    throw new Error(`サポートされていないバージョン形式です: ${version}`);
-  }
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    preTag: match[4] ?? null,
-    preNum: match[5] !== undefined ? Number(match[5]) : null,
-  };
-}
-
-/**
  * 現在バージョンとコマンドから次の SemVer バージョンを算出する
  *
  * - `major` / `minor`: 常に該当桁を繰り上げる（プレリリースからの昇格時も繰り上げ）
@@ -111,6 +90,11 @@ export function computeNextVersion(
   preTagOverride?: string,
 ): string {
   const v = parseSemver(current);
+  const validatedOverride =
+    preTagOverride !== undefined
+      ? assertValidPreTag(preTagOverride)
+      : undefined;
+
   switch (command) {
     case "major":
       return `${v.major + 1}.0.0`;
@@ -122,12 +106,12 @@ export function computeNextVersion(
         : `${v.major}.${v.minor}.${v.patch + 1}`;
     case "pre": {
       if (v.preTag && v.preNum !== null) {
-        if (preTagOverride && preTagOverride !== v.preTag) {
-          return `${v.major}.${v.minor}.${v.patch}-${preTagOverride}.1`;
+        if (validatedOverride && validatedOverride !== v.preTag) {
+          return `${v.major}.${v.minor}.${v.patch}-${validatedOverride}.1`;
         }
         return `${v.major}.${v.minor}.${v.patch}-${v.preTag}.${v.preNum + 1}`;
       }
-      const tag = preTagOverride || "pre";
+      const tag = validatedOverride || "pre";
       return `${v.major}.${v.minor}.${v.patch + 1}-${tag}.1`;
     }
     case "release":
@@ -144,17 +128,18 @@ export function readCargoPackageField(
 ): string | null {
   const lines = cargoTomlContent.split(/\r?\n/);
   let inPackageSection = false;
-  const pattern = new RegExp(`^${field}\\s*=\\s*"([^"]+)"`);
+  const pattern = new RegExp(`^${field}\\s*=\\s*(["'])([^"']+)\\1`);
 
   for (const line of lines) {
     const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
     if (trimmed.startsWith("[")) {
       inPackageSection = trimmed === "[package]";
       continue;
     }
     if (inPackageSection) {
       const m = pattern.exec(trimmed);
-      if (m?.[1]) return m[1];
+      if (m?.[2]) return m[2];
     }
   }
   return null;
@@ -162,6 +147,8 @@ export function readCargoPackageField(
 
 /**
  * Cargo.toml の `[package]` セクション内 `version` 行を書き換えた文字列を返す
+ *
+ * 元のインデント・引用符（`"` / `'`）・末尾インラインコメントを保持する。
  */
 export function replaceCargoTomlVersion(
   cargoTomlContent: string,
@@ -170,6 +157,7 @@ export function replaceCargoTomlVersion(
   const lines = cargoTomlContent.split(/\r?\n/);
   let inPackageSection = false;
   let replaced = false;
+  const versionLineRe = /^(\s*version\s*=\s*)(["'])([^"']+)\2(.*)$/;
 
   const updatedLines = lines.map((line) => {
     const trimmed = line.trim();
@@ -177,13 +165,12 @@ export function replaceCargoTomlVersion(
       inPackageSection = trimmed === "[package]";
       return line;
     }
-    if (
-      inPackageSection &&
-      !replaced &&
-      /^version\s*=\s*"[^"]+"/.test(trimmed)
-    ) {
-      replaced = true;
-      return `version = "${nextVersion}"`;
+    if (inPackageSection && !replaced && !trimmed.startsWith("#")) {
+      const match = versionLineRe.exec(line);
+      if (match) {
+        replaced = true;
+        return `${match[1]}${match[2]}${nextVersion}${match[2]}${match[4] ?? ""}`;
+      }
     }
     return line;
   });
@@ -323,6 +310,71 @@ export function detectVersionTargets(
   };
 }
 
+/**
+ * 存在するすべてのバージョンファイル間でバージョン文字列が一致していることを検証する
+ */
+export function assertConsistentVersions(
+  targets: DetectedVersionTargets,
+): string {
+  const entries: { label: string; version: string }[] = [];
+
+  if (targets.packageJsonPath) {
+    const pkg = JSON.parse(readFileSync(targets.packageJsonPath, "utf8")) as {
+      version?: unknown;
+    };
+    if (typeof pkg.version !== "string" || !pkg.version.trim()) {
+      throw new Error("package.json の version フィールドが不正です");
+    }
+    entries.push({ label: "package.json", version: pkg.version.trim() });
+  }
+
+  if (targets.tauriConfPath) {
+    const conf = JSON.parse(readFileSync(targets.tauriConfPath, "utf8")) as {
+      version?: unknown;
+    };
+    if (typeof conf.version !== "string" || !conf.version.trim()) {
+      throw new Error(
+        "src-tauri/tauri.conf.json の version フィールドが不正です",
+      );
+    }
+    entries.push({
+      label: "src-tauri/tauri.conf.json",
+      version: conf.version.trim(),
+    });
+  }
+
+  if (targets.cargoTomlPath) {
+    const version = readCargoPackageField(
+      readFileSync(targets.cargoTomlPath, "utf8"),
+      "version",
+    );
+    if (!version) {
+      throw new Error("Cargo.toml の [package] version が見つかりません");
+    }
+    entries.push({
+      label: targets.isTauriProject ? "src-tauri/Cargo.toml" : "Cargo.toml",
+      version: version.trim(),
+    });
+  }
+
+  if (entries.length === 0) {
+    throw new Error(
+      "現在のバージョン定義が見つかりません（package.json または Cargo.toml が必要です）",
+    );
+  }
+
+  const expected = entries[0] as { label: string; version: string };
+  const mismatched = entries.filter((e) => e.version !== expected.version);
+  if (mismatched.length > 0) {
+    const detail = entries.map((e) => `${e.label}=${e.version}`).join(", ");
+    throw new Error(
+      `バージョンファイル間でバージョンが一致しません（${detail}）。先にバージョンを同期してからリリースしてください。`,
+    );
+  }
+
+  return expected.version;
+}
+
 function readCurrentVersion(targets: DetectedVersionTargets): string {
   if (targets.packageJsonPath) {
     const pkg = JSON.parse(readFileSync(targets.packageJsonPath, "utf8")) as {
@@ -344,6 +396,52 @@ function readCurrentVersion(targets: DetectedVersionTargets): string {
   );
 }
 
+function ensureAttachedBranch(cwd: string): string {
+  const proc = Bun.spawnSync(["git", "symbolic-ref", "--short", "-q", "HEAD"], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const branch = new TextDecoder().decode(proc.stdout).trim();
+  if (proc.exitCode !== 0 || !branch) {
+    throw new Error(
+      "detached HEAD 状態ではリリースを実行できません。ブランチをチェックアウトしてから実行してください。",
+    );
+  }
+  return branch;
+}
+
+function ensureNoRemoteTag(cwd: string, tag: string): void {
+  const hasOrigin = Bun.spawnSync(["git", "remote", "get-url", "origin"], {
+    cwd,
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  if (hasOrigin.exitCode !== 0) return;
+
+  const proc = Bun.spawnSync(
+    ["git", "ls-remote", "--tags", "origin", `refs/tags/${tag}`],
+    {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
+  if (proc.exitCode !== 0) {
+    const stderr = new TextDecoder().decode(proc.stderr).trim();
+    console.warn(
+      `[release][警告] リモート origin のタグ重複確認をスキップしました: ${stderr || `exitCode=${proc.exitCode}`}`,
+    );
+    return;
+  }
+  const stdout = new TextDecoder().decode(proc.stdout).trim();
+  if (stdout.length > 0) {
+    throw new Error(
+      `リモート origin にタグ ${tag} は既に存在します。先にバージョンを上げてからリリースしてください。`,
+    );
+  }
+}
+
 function ensureCleanWorkingTree(cwd: string): void {
   const status = runCmd(["git", "status", "--porcelain"], {
     cwd,
@@ -357,12 +455,16 @@ function ensureCleanWorkingTree(cwd: string): void {
   }
 }
 
-interface PreflightStep {
+/** 事前検証ステップ定義 */
+export interface PreflightStep {
   cmd: string[];
   cwd: string;
 }
 
-function buildPreflightSteps(
+/**
+ * プロジェクト構成に応じた事前検証コマンド一覧を構築する
+ */
+export function buildPreflightSteps(
   cwd: string,
   targets: DetectedVersionTargets,
   config?: ReleaseConfig,
@@ -401,6 +503,7 @@ function buildPreflightSteps(
         cmd: ["cargo", "clippy", "--", "-D", "warnings"],
         cwd: targets.cargoDir,
       });
+      steps.push({ cmd: ["cargo", "test", "--lib"], cwd: targets.cargoDir });
     } else {
       steps.push({
         cmd: ["cargo", "clippy", "--all-targets", "--", "-D", "warnings"],
@@ -437,8 +540,41 @@ function runPreflightChecks(
   }
 }
 
-function isGitIgnored(cwd: string, relPath: string): boolean {
-  const proc = Bun.spawnSync(["git", "check-ignore", "-q", relPath], {
+function runPostBumpFormatAndCheck(
+  cwd: string,
+  targets: DetectedVersionTargets,
+  stagedFiles: readonly string[],
+  skipCheck: boolean,
+): void {
+  if (!targets.packageJsonPath) return;
+
+  const fmtTargets = stagedFiles.filter((file) =>
+    /\.(?:json|md|ts|tsx|js|jsx|mjs|cjs|yml|yaml|css|scss|html)$/i.test(file),
+  );
+  if (fmtTargets.length > 0) {
+    console.log(
+      `[release] 更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
+    );
+    runCmd(["bun", "fmt", "--no-script", ...fmtTargets], { cwd });
+  }
+
+  if (skipCheck) return;
+
+  const pkg = JSON.parse(readFileSync(targets.packageJsonPath, "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+  const scripts = pkg.scripts ?? {};
+  if (scripts["check:ci"]) {
+    console.log("[release] 更新後の最終検証: bun run check:ci...");
+    runCmd(["bun", "run", "check:ci"], { cwd });
+  } else if (fmtTargets.length > 0) {
+    console.log("[release] 更新後の最終検証: bun fmt --check...");
+    runCmd(["bun", "fmt", "--no-script", "--check", ...fmtTargets], { cwd });
+  }
+}
+
+function isGitTracked(cwd: string, relPath: string): boolean {
+  const proc = Bun.spawnSync(["git", "ls-files", "--error-unmatch", relPath], {
     cwd,
     stdout: "ignore",
     stderr: "ignore",
@@ -468,7 +604,14 @@ export function runRelease(options: ReleaseOptions): void {
   const config = loadToolkitDevConfig(cwd).release;
   const targets = detectVersionTargets(cwd, config);
   const currentVersion = readCurrentVersion(targets);
-  const preTag = options.preTag ?? config?.defaultPreTag;
+  const currentParsed = parseSemver(currentVersion);
+  // 現在が既にプレリリースかつ CLI で --pre-tag 未指定なら既存識別子を維持する
+  const preTag =
+    options.preTag !== undefined
+      ? assertValidPreTag(options.preTag)
+      : currentParsed.preTag !== null
+        ? undefined
+        : config?.defaultPreTag;
   const nextVersion = computeNextVersion(
     currentVersion,
     options.command,
@@ -486,6 +629,11 @@ export function runRelease(options: ReleaseOptions): void {
 
   if (!options.dryRun) {
     ensureCleanWorkingTree(cwd);
+  }
+
+  if (options.command === "release") {
+    ensureAttachedBranch(cwd);
+    assertConsistentVersions(targets);
   }
 
   if (!options.skipCheck) {
@@ -508,6 +656,7 @@ export function runRelease(options: ReleaseOptions): void {
       );
     }
 
+    ensureNoRemoteTag(cwd, tag);
     warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
 
     if (options.dryRun) {
@@ -567,7 +716,7 @@ export function runRelease(options: ReleaseOptions): void {
       cargoLockPath &&
       cargoLockRel &&
       existsSync(cargoLockPath) &&
-      !isGitIgnored(cwd, cargoLockRel)
+      isGitTracked(cwd, cargoLockRel)
     ) {
       planned.push(cargoLockRel);
     }
@@ -614,7 +763,7 @@ export function runRelease(options: ReleaseOptions): void {
     cargoLockPath &&
     cargoLockRel &&
     existsSync(cargoLockPath) &&
-    !isGitIgnored(cwd, cargoLockRel)
+    isGitTracked(cwd, cargoLockRel)
   ) {
     console.log(
       `[release] Cargo.lock (${targets.crateName}) を同期しています...`,
@@ -627,9 +776,15 @@ export function runRelease(options: ReleaseOptions): void {
 
   if (changelogRel) {
     console.log(`[release] ${changelogRel} を最新化しています...`);
-    generateChangelogFile({ cwd, outputFile: changelogRel });
+    generateChangelogFile({
+      cwd,
+      outputFile: changelogRel,
+      pendingReleaseTag: `v${nextVersion}`,
+    });
     filesToStage.push(changelogRel);
   }
+
+  runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
 
   runCmd(["git", "add", ...filesToStage], { cwd });
   runCmd(["git", "commit", "-m", `Dev: バージョンを v${nextVersion} へ更新`], {
@@ -649,12 +804,6 @@ export function runRelease(options: ReleaseOptions): void {
   console.log(
     "[release] 完了！リリースを公開するには続けて `bun run release:r`（または `ank-release release`）を実行してください。",
   );
-}
-
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx < 0) return undefined;
-  return args[idx + 1];
 }
 
 /**
@@ -677,23 +826,36 @@ export function runReleaseCli(argv: string[]): void {
     return;
   }
 
-  const command = argv[0] as BumpCommand | undefined;
-  if (!command || !VALID_COMMANDS.includes(command)) {
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--dry-run", "--skip-check", "--no-push", "--help", "-h"],
+    valueFlags: ["--pre-tag", "--cwd"],
+  });
+
+  if (parsed.positionals.length !== 1) {
     throw new Error(
       "使い方: ank-release <major|minor|patch|pre|release> [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]",
     );
   }
 
-  const preTag = getFlagValue(argv, "--pre-tag");
-  const cwd = getFlagValue(argv, "--cwd") ?? process.cwd();
+  const command = parsed.positionals[0] as BumpCommand | undefined;
+  if (!command || !VALID_COMMANDS.includes(command)) {
+    throw new Error(
+      `未対応のコマンドです: ${String(command)}（major / minor / patch / pre / release を指定してください）`,
+    );
+  }
+
+  const preTagRaw = parsed.values.get("--pre-tag");
+  const preTag =
+    preTagRaw !== undefined ? assertValidPreTag(preTagRaw) : undefined;
+  const cwd = parsed.values.get("--cwd") ?? process.cwd();
 
   runRelease({
     command,
     cwd,
     preTag,
-    dryRun: argv.includes("--dry-run"),
-    skipCheck: argv.includes("--skip-check"),
-    noPush: argv.includes("--no-push"),
+    dryRun: parsed.flags.has("--dry-run"),
+    skipCheck: parsed.flags.has("--skip-check"),
+    noPush: parsed.flags.has("--no-push"),
   });
 }
 
