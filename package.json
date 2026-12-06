@@ -12,7 +12,8 @@
     "ank-release": "./tools/release.ts",
     "ank-context": "./tools/context.ts",
     "ank-release-notes": "./tools/releaseNotes.ts",
-    "ank-changelog": "./tools/changelog.ts"
+    "ank-changelog": "./tools/changelog.ts",
+    "ank-update": "./tools/update.ts"
   },
   "exports": {
     ".": "./index.ts",
@@ -21,6 +22,7 @@
     "./releaseNotes": "./tools/releaseNotes.ts",
     "./changelog": "./tools/changelog.ts",
     "./context": "./tools/context.ts",
+    "./update": "./tools/update.ts",
     "./vite": "./tools/vite.ts"
   },
   "author": {
@@ -44,7 +46,7 @@
     "check": "bun check --no-script && bun fmt",
     "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",
-    "update": "bun update",
+    "update": "bun run ./tools/update.ts",
     "context": "bun run ./tools/context.ts",
     "changelog": "bun run ./tools/changelog.ts",
     "release:patch": "bun run ./tools/release.ts patch",

@@ -62,6 +62,23 @@ export {
   type ReleaseCommit,
 } from "./tools/releaseNotes.ts";
 export {
+  compareSemver,
+  findPinnedCargoDeps,
+  findPinnedPackageJsonDeps,
+  parseLsRemoteTags,
+  replacePinnedCargoTag,
+  replacePinnedPackageJsonTag,
+  runUpdate,
+  runUpdateCli,
+  selectLatestCompatibleTag,
+  type PinnedCargoDep,
+  type PinnedDepUpdateItem,
+  type PinnedPackageJsonDep,
+  type SelectLatestTagOptions,
+  type UpdateOptions,
+  type UpdateResult,
+} from "./tools/update.ts";
+export {
   createAppDefines,
   extractAppMeta,
   type AppMeta,
