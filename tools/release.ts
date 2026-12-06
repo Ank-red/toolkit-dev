@@ -194,6 +194,88 @@ export function replaceCargoTomlVersion(
   return updatedLines.join(eol);
 }
 
+function findJsonStringEnd(text: string, start: number): number {
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      return i + 1;
+    }
+    i++;
+  }
+  throw new Error("JSON 文字列リテラルが閉じられていません");
+}
+
+function skipWhitespace(text: string, start: number): number {
+  let i = start;
+  while (i < text.length && /\s/.test(text[i] ?? "")) {
+    i++;
+  }
+  return i;
+}
+
+/**
+ * JSON テキスト内のトップレベル `"version"` 文字列値のみを、
+ * 既存のインデント・改行コード・配列フォーマットを崩さずに置換する
+ */
+export function replaceJsonTopLevelVersion(
+  jsonContent: string,
+  nextVersion: string,
+): string {
+  const parsed: unknown = JSON.parse(jsonContent);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new Error("JSON のルートはオブジェクトである必要があります");
+  }
+
+  let depth = 0;
+  let i = 0;
+  while (i < jsonContent.length) {
+    const ch = jsonContent[i];
+    if (ch === "{" || ch === "[") {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === "}" || ch === "]") {
+      depth--;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      const strEnd = findJsonStringEnd(jsonContent, i);
+      if (depth === 1) {
+        const colonIdx = skipWhitespace(jsonContent, strEnd);
+        if (jsonContent[colonIdx] === ":") {
+          const key = JSON.parse(jsonContent.slice(i, strEnd)) as string;
+          if (key === "version") {
+            const valStart = skipWhitespace(jsonContent, colonIdx + 1);
+            if (jsonContent[valStart] !== '"') {
+              throw new Error(
+                'JSON のトップレベル "version" は文字列である必要があります',
+              );
+            }
+            const valEnd = findJsonStringEnd(jsonContent, valStart);
+            return (
+              jsonContent.slice(0, valStart) +
+              JSON.stringify(nextVersion) +
+              jsonContent.slice(valEnd)
+            );
+          }
+        }
+      }
+      i = strEnd;
+      continue;
+    }
+    i++;
+  }
+
+  throw new Error('JSON のトップレベル "version" フィールドが見つかりません');
+}
+
 /**
  * 対象ディレクトリ内のバージョン管理ファイルを自動検出する
  */
@@ -488,25 +570,19 @@ export function runRelease(options: ReleaseOptions): void {
   }
 
   if (targets.packageJsonPath) {
-    const pkg = JSON.parse(
-      readFileSync(targets.packageJsonPath, "utf8"),
-    ) as Record<string, unknown>;
-    pkg.version = nextVersion;
+    const raw = readFileSync(targets.packageJsonPath, "utf8");
     writeFileSync(
       targets.packageJsonPath,
-      `${JSON.stringify(pkg, null, 2)}\n`,
+      replaceJsonTopLevelVersion(raw, nextVersion),
       "utf8",
     );
   }
 
   if (targets.tauriConfPath) {
-    const conf = JSON.parse(
-      readFileSync(targets.tauriConfPath, "utf8"),
-    ) as Record<string, unknown>;
-    conf.version = nextVersion;
+    const raw = readFileSync(targets.tauriConfPath, "utf8");
     writeFileSync(
       targets.tauriConfPath,
-      `${JSON.stringify(conf, null, 2)}\n`,
+      replaceJsonTopLevelVersion(raw, nextVersion),
       "utf8",
     );
   }

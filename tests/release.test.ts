@@ -4,6 +4,7 @@ import {
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
+  replaceJsonTopLevelVersion,
 } from "../tools/release.ts";
 
 describe("release: parseSemver & computeNextVersion", () => {
@@ -52,5 +53,64 @@ serde = { version = "1.0", features = ["derive"] }
     const updated = replaceCargoTomlVersion(sampleCargo, "1.0.0-pre.1");
     expect(updated).toContain('version = "1.0.0-pre.1"');
     expect(updated).toContain('serde = { version = "1.0"');
+  });
+});
+
+describe("release: JSON バージョン置換", () => {
+  test("1 行配列やインデント・末尾改行を崩さずにトップレベルの version のみ更新する", () => {
+    const sample = `{
+  "productName": "Sample App",
+  "version": "1.3.1",
+  "bundle": {
+    "targets": ["nsis", "deb", "rpm", "appimage"],
+    "externalBin": ["binaries/ffmpeg"]
+  }
+}
+`;
+    const updated = replaceJsonTopLevelVersion(sample, "1.3.2-pre.1");
+    expect(updated).toBe(`{
+  "productName": "Sample App",
+  "version": "1.3.2-pre.1",
+  "bundle": {
+    "targets": ["nsis", "deb", "rpm", "appimage"],
+    "externalBin": ["binaries/ffmpeg"]
+  }
+}
+`);
+  });
+
+  test("ネストされた version キーや値文字列に干渉せずトップレベルの version のみ更新する", () => {
+    const sample = `{
+  "description": "version",
+  "dependencies": {
+    "version": "0.0.1"
+  },
+  "version": "1.0.0"
+}
+`;
+    const updated = replaceJsonTopLevelVersion(sample, "2.0.0");
+    expect(updated).toContain('"description": "version"');
+    expect(updated).toContain('"version": "0.0.1"');
+    expect(updated).toContain('"version": "2.0.0"');
+  });
+
+  test("CRLF 改行コードを保持する", () => {
+    const sample = '{\r\n  "name": "app",\r\n  "version": "1.0.0"\r\n}\r\n';
+    const updated = replaceJsonTopLevelVersion(sample, "1.0.1");
+    expect(updated).toBe(
+      '{\r\n  "name": "app",\r\n  "version": "1.0.1"\r\n}\r\n',
+    );
+  });
+
+  test("トップレベルに version が無い場合や文字列でない場合はエラーを投げる", () => {
+    expect(() =>
+      replaceJsonTopLevelVersion(
+        '{ "nested": { "version": "1.0.0" } }',
+        "2.0.0",
+      ),
+    ).toThrow();
+    expect(() =>
+      replaceJsonTopLevelVersion('{ "version": 123 }', "2.0.0"),
+    ).toThrow();
   });
 });

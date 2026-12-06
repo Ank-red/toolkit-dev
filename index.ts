@@ -20,6 +20,7 @@ export {
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
+  replaceJsonTopLevelVersion,
   runRelease,
   runReleaseCli,
   type BumpCommand,
