@@ -88,4 +88,4 @@ bun run context     # AI コンテキスト用 Markdown 出力
 
 ## ライセンス
 
-[GPL-3.0-only](./LICENSE)
+本プロジェクトは [GNU General Public License v3.0 (`GPL-3.0-only`)](./LICENSE) の下で公開されています。
