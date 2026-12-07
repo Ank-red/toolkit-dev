@@ -23,6 +23,8 @@ export interface ContextConfig {
   outputFile?: string;
   /** 1 ファイルあたりの最大サイズ上限 KB（既定: 256） */
   maxFileSizeKb?: number;
+  /** 出力 Markdown 全体の最大サイズ上限 KB（既定: 1024、0 で無制限） */
+  maxTotalSizeKb?: number;
   /** 追加の除外パスパターン（前方一致または完全一致） */
   extraIgnore?: string[];
   /** パス深さに関係なく除外するファイル名 */
@@ -59,8 +61,21 @@ export interface ToolkitDevConfig {
   changelog?: ChangelogConfig;
 }
 
-interface PackageJsonWithToolkit {
-  toolkitDev?: ToolkitDevConfig;
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function mergeConfigSection<T>(
+  base: T | undefined,
+  override: unknown,
+): T | undefined {
+  const hasBase = isPlainObject(base);
+  const hasOverride = isPlainObject(override);
+  if (!hasBase && !hasOverride) return undefined;
+  return {
+    ...(hasBase ? (base as Record<string, unknown>) : {}),
+    ...(hasOverride ? override : {}),
+  } as T;
 }
 
 /**
@@ -73,23 +88,20 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
   const pkgPath = path.resolve(cwd, "package.json");
   if (existsSync(pkgPath)) {
     try {
-      const pkg = JSON.parse(
-        readFileSync(pkgPath, "utf8"),
-      ) as PackageJsonWithToolkit;
-      if (pkg.toolkitDev && typeof pkg.toolkitDev === "object") {
+      const pkg: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+      if (isPlainObject(pkg) && isPlainObject(pkg.toolkitDev)) {
+        const td = pkg.toolkitDev;
         merged = {
-          release: pkg.toolkitDev.release
-            ? { ...pkg.toolkitDev.release }
-            : undefined,
-          context: pkg.toolkitDev.context
-            ? { ...pkg.toolkitDev.context }
-            : undefined,
-          releaseNotes: pkg.toolkitDev.releaseNotes
-            ? { ...pkg.toolkitDev.releaseNotes }
-            : undefined,
-          changelog: pkg.toolkitDev.changelog
-            ? { ...pkg.toolkitDev.changelog }
-            : undefined,
+          release: mergeConfigSection<ReleaseConfig>(undefined, td.release),
+          context: mergeConfigSection<ContextConfig>(undefined, td.context),
+          releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
+            undefined,
+            td.releaseNotes,
+          ),
+          changelog: mergeConfigSection<ChangelogConfig>(
+            undefined,
+            td.changelog,
+          ),
         };
       }
     } catch {
@@ -99,27 +111,29 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
 
   const configJsonPath = path.resolve(cwd, "toolkit-dev.config.json");
   if (existsSync(configJsonPath)) {
-    const fileConfig = JSON.parse(
+    const fileConfig: unknown = JSON.parse(
       readFileSync(configJsonPath, "utf8"),
-    ) as ToolkitDevConfig;
-    merged = {
-      release:
-        merged.release || fileConfig.release
-          ? { ...merged.release, ...fileConfig.release }
-          : undefined,
-      context:
-        merged.context || fileConfig.context
-          ? { ...merged.context, ...fileConfig.context }
-          : undefined,
-      releaseNotes:
-        merged.releaseNotes || fileConfig.releaseNotes
-          ? { ...merged.releaseNotes, ...fileConfig.releaseNotes }
-          : undefined,
-      changelog:
-        merged.changelog || fileConfig.changelog
-          ? { ...merged.changelog, ...fileConfig.changelog }
-          : undefined,
-    };
+    );
+    if (isPlainObject(fileConfig)) {
+      merged = {
+        release: mergeConfigSection<ReleaseConfig>(
+          merged.release,
+          fileConfig.release,
+        ),
+        context: mergeConfigSection<ContextConfig>(
+          merged.context,
+          fileConfig.context,
+        ),
+        releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
+          merged.releaseNotes,
+          fileConfig.releaseNotes,
+        ),
+        changelog: mergeConfigSection<ChangelogConfig>(
+          merged.changelog,
+          fileConfig.changelog,
+        ),
+      };
+    }
   }
 
   return merged;

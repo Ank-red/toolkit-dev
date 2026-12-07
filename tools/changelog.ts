@@ -11,11 +11,12 @@
  *   ank-changelog [--out <file>] [--repo-url <url>] [--limit <n>] [--no-pre] [--no-unreleased] [--json] [--cwd <dir>]
  */
 
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
+import { parseCliArgs, parseNonNegativeIntegerOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
-import { compareSemver } from "./semver.ts";
+import { compareSemver, resolveSafeRepoPath } from "./semver.ts";
 
 /** コミット変更履歴の分類カテゴリ */
 export type ChangelogCategory = "add" | "change" | "fix" | "remove" | "other";
@@ -167,14 +168,32 @@ export function classifyCommitSubject(
   };
 }
 
-function runGit(args: string[], cwd: string): string | null {
-  const proc = Bun.spawnSync(["git", ...args], {
+interface GitRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+function runGitRaw(args: string[], cwd: string): GitRunResult {
+  const proc = spawnSync("git", args, {
     cwd,
-    stdout: "pipe",
-    stderr: "pipe",
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
   });
-  if (proc.exitCode !== 0) return null;
-  return new TextDecoder().decode(proc.stdout).trim();
+  return {
+    status: proc.status,
+    stdout: typeof proc.stdout === "string" ? proc.stdout : "",
+    stderr: typeof proc.stderr === "string" ? proc.stderr : "",
+    error: proc.error,
+  };
+}
+
+function formatGitError(res: GitRunResult): string {
+  if (res.error) return res.error.message;
+  const stderr = res.stderr.trim();
+  if (stderr) return stderr;
+  return `exitCode=${String(res.status)}`;
 }
 
 function formatTodayLocalDate(): string {
@@ -241,6 +260,11 @@ export function collectGitChangelog(
 ): ChangelogRelease[] {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const limit = options.limit ?? 300;
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new Error(
+      `limit には 0 以上の整数を指定してください: ${String(limit)}`,
+    );
+  }
   const includeUnreleased = options.includeUnreleased ?? true;
   const includePrereleaseTags = options.includePrereleaseTags ?? true;
   const pendingTag = options.pendingReleaseTag?.trim()
@@ -249,13 +273,59 @@ export function collectGitChangelog(
   const pendingDate =
     options.pendingReleaseDate?.trim() || formatTodayLocalDate();
 
+  const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
+  if (
+    workTreeRes.error ||
+    workTreeRes.status !== 0 ||
+    workTreeRes.stdout.trim() !== "true"
+  ) {
+    throw new Error(
+      `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
+    );
+  }
+
+  const headRes = runGitRaw(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
+    cwd,
+  );
+  if (headRes.error) {
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+  if (headRes.status !== 0) {
+    // 未コミットの空リポジトリ（unborn HEAD）のみ空配列を返し、それ以外の実エラーは送出する
+    const symbolicRes = runGitRaw(
+      ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
+      cwd,
+    );
+    if (
+      !symbolicRes.error &&
+      symbolicRes.status === 0 &&
+      symbolicRes.stdout.trim().startsWith("refs/heads/") &&
+      headRes.stderr.trim() === ""
+    ) {
+      return [];
+    }
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+
   const args = [
     "log",
     "--no-merges",
     ...(limit > 0 ? ["-n", String(limit)] : []),
     "--format=%h%x1f%cs%x1f%D%x1f%s%x1e",
+    "--end-of-options",
+    "HEAD",
+    "--",
   ];
-  const raw = runGit(args, cwd);
+  const logRes = runGitRaw(args, cwd);
+  if (logRes.error || logRes.status !== 0) {
+    throw new Error(`git log の実行に失敗しました: ${formatGitError(logRes)}`);
+  }
+  const raw = logRes.stdout.trim();
   if (!raw) return [];
 
   const releases: ChangelogRelease[] = [];
@@ -405,13 +475,26 @@ function detectRepoUrlFromPackageJson(cwd: string): string | undefined {
   const pkgPath = path.resolve(cwd, "package.json");
   if (!existsSync(pkgPath)) return undefined;
   try {
-    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as {
-      repository?: string | { url?: string };
-    };
-    const raw =
-      typeof pkg.repository === "string"
-        ? pkg.repository
-        : (pkg.repository?.url ?? "");
+    const parsed: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+    if (
+      typeof parsed !== "object" ||
+      parsed === null ||
+      Array.isArray(parsed)
+    ) {
+      return undefined;
+    }
+    const pkg = parsed as { repository?: unknown };
+    let raw = "";
+    if (typeof pkg.repository === "string") {
+      raw = pkg.repository;
+    } else if (
+      typeof pkg.repository === "object" &&
+      pkg.repository !== null &&
+      !Array.isArray(pkg.repository) &&
+      typeof (pkg.repository as { url?: unknown }).url === "string"
+    ) {
+      raw = (pkg.repository as { url: string }).url;
+    }
     return normalizeRepoUrl(raw);
   } catch {
     return undefined;
@@ -469,6 +552,7 @@ export function generateChangelogFile(
 
   const outputFile =
     options.outputFile ?? config?.outputFile ?? "README/CHANGELOG.md";
+  const outputPath = resolveSafeRepoPath(cwd, outputFile, "--out");
   const limit = options.limit ?? config?.limit ?? 300;
   const includePrereleaseTags =
     options.includePrereleaseTags ?? config?.includePrereleaseTags ?? true;
@@ -489,7 +573,6 @@ export function generateChangelogFile(
   });
   const markdown = formatChangelogMarkdown(releases, { repoUrl });
 
-  const outputPath = path.resolve(cwd, outputFile);
   mkdirSync(path.dirname(outputPath), { recursive: true });
   writeFileSync(outputPath, markdown, "utf8");
 
@@ -503,7 +586,12 @@ export function generateChangelogFile(
  * CLI 引数をパースして CHANGELOG 生成または JSON 出力を実行する
  */
 export function runChangelogCli(argv: string[]): void {
-  if (argv.includes("--help") || argv.includes("-h")) {
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--no-pre", "--no-unreleased", "--json", "--help", "-h"],
+    valueFlags: ["--out", "--repo-url", "--limit", "--cwd"],
+  });
+
+  if (parsed.flags.has("--help") || parsed.flags.has("-h")) {
     console.log(
       [
         "使い方: ank-changelog [オプション]",
@@ -521,11 +609,6 @@ export function runChangelogCli(argv: string[]): void {
     return;
   }
 
-  const parsed = parseCliArgs(argv, {
-    booleanFlags: ["--no-pre", "--no-unreleased", "--json", "--help", "-h"],
-    valueFlags: ["--out", "--repo-url", "--limit", "--cwd"],
-  });
-
   if (parsed.positionals.length > 0) {
     throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
   }
@@ -533,7 +616,7 @@ export function runChangelogCli(argv: string[]): void {
   const cwd = parsed.values.get("--cwd") ?? process.cwd();
   const outputFile = parsed.values.get("--out");
   const repoUrl = parsed.values.get("--repo-url");
-  const limit = parseNonNegativeNumberOption(
+  const limit = parseNonNegativeIntegerOption(
     parsed.values.get("--limit"),
     "--limit",
   );

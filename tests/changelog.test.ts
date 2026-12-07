@@ -255,4 +255,52 @@ describe("changelog: Git 連携回帰テスト", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("小数・負数の --limit や危険な --out パスを拒否し、非 Git ディレクトリでは既存 CHANGELOG を空上書きせずエラーにする", () => {
+    const nonGitDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-nongit-"));
+    const emptyGitDir = createTempGitRepo();
+    try {
+      // 小数・負数 --limit 拒否
+      expect(() =>
+        runChangelogCli(["--cwd", emptyGitDir, "--limit", "1.5"]),
+      ).toThrow(/0 以上の整数/);
+      expect(() =>
+        runChangelogCli(["--cwd", emptyGitDir, "--limit", "0.5"]),
+      ).toThrow(/0 以上の整数/);
+      expect(() =>
+        collectGitChangelog({ cwd: emptyGitDir, limit: 1.5 }),
+      ).toThrow(/0 以上の整数/);
+      expect(() =>
+        collectGitChangelog({ cwd: emptyGitDir, limit: -1 }),
+      ).toThrow(/0 以上の整数/);
+
+      // 危険な outputFile パス拒否
+      expect(() =>
+        generateChangelogFile({ cwd: emptyGitDir, outputFile: "../escape.md" }),
+      ).toThrow();
+      expect(() =>
+        generateChangelogFile({
+          cwd: emptyGitDir,
+          outputFile: ".git/hooks/pre-commit",
+        }),
+      ).toThrow();
+
+      // 未コミットの空リポジトリ（unborn HEAD）は安全に空配列を返す
+      expect(collectGitChangelog({ cwd: emptyGitDir })).toEqual([]);
+
+      // 非 Git ディレクトリでは既存 CHANGELOG を空上書きせず明示エラーを投げる
+      const existingPath = path.join(nonGitDir, "CHANGELOG.md");
+      writeFileSync(existingPath, "# 既存履歴を保護\n", "utf8");
+      expect(() =>
+        generateChangelogFile({
+          cwd: nonGitDir,
+          outputFile: "CHANGELOG.md",
+        }),
+      ).toThrow(/Git リポジトリの確認に失敗しました/);
+      expect(readFileSync(existingPath, "utf8")).toBe("# 既存履歴を保護\n");
+    } finally {
+      rmSync(nonGitDir, { recursive: true, force: true });
+      rmSync(emptyGitDir, { recursive: true, force: true });
+    }
+  });
 });

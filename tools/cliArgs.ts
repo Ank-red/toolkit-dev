@@ -30,6 +30,27 @@ export interface ParsedCliArgs {
 }
 
 /**
+ * `--` より前に `--help` / `-h` フラグが含まれているかを安全に判定する
+ */
+export function hasHelpFlag(
+  argv: readonly string[],
+  spec?: CliArgSpec,
+): boolean {
+  const allowed = spec
+    ? new Set(
+        (spec.booleanFlags ?? []).filter((f) => f === "--help" || f === "-h"),
+      )
+    : new Set(["--help", "-h"]);
+  if (allowed.size === 0) return false;
+
+  for (const token of argv) {
+    if (token === "--") break;
+    if (allowed.has(token)) return true;
+  }
+  return false;
+}
+
+/**
  * CLI 引数配列を厳格にパースする
  */
 export function parseCliArgs(
@@ -44,6 +65,15 @@ export function parseCliArgs(
   const values = new Map<string, string>();
   const multiValues = new Map<string, string[]>();
   const positionals: string[] = [];
+
+  // `--` より前に許可された `--help` / `-h` が含まれる場合は未知フラグ検査より先に短絡返却する
+  for (const token of argv) {
+    if (token === "--") break;
+    if ((token === "--help" || token === "-h") && booleanSet.has(token)) {
+      flags.add(token);
+      return { flags, values, multiValues, positionals };
+    }
+  }
 
   let afterDoubleDash = false;
 
@@ -140,6 +170,29 @@ export function parseNonNegativeNumberOption(
   if (!Number.isFinite(num) || num < 0) {
     throw new Error(
       `オプション ${flagName} には 0 以上の数値を指定してください: ${raw}`,
+    );
+  }
+  return num;
+}
+
+/**
+ * 0 以上の整数オプション文字列を厳格にパースする（`0` を有効値として扱い、小数・負数・非数値は拒否する）
+ */
+export function parseNonNegativeIntegerOption(
+  raw: string | undefined,
+  flagName: string,
+): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `オプション ${flagName} には 0 以上の整数を指定してください: ${raw}`,
+    );
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num)) {
+    throw new Error(
+      `オプション ${flagName} には安全な範囲の整数を指定してください: ${raw}`,
     );
   }
   return num;

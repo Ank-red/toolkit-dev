@@ -6,10 +6,17 @@
  *   ank-context [--out <file>] [--max-kb <n>] [--ignore <pattern>] [--ignore-basename <name>] [--cwd <dir>]
  */
 
-import { existsSync } from "node:fs";
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  type Stats,
+} from "node:fs";
 import path from "node:path";
 import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import { resolveSafeRepoPath } from "./semver.ts";
 
 /** 既定の対象拡張子とシンタックスハイライト言語の対応表 */
 export const DEFAULT_EXT_LANG_MAP: Readonly<Record<string, string>> = {
@@ -77,6 +84,8 @@ export interface GenerateContextOptions {
   cwd: string;
   outputFile?: string;
   maxFileSizeKb?: number;
+  /** 出力 Markdown 全体の最大サイズ上限 KB（既定: 1024、0 で無制限） */
+  maxTotalSizeKb?: number;
   extraIgnore?: string[];
   ignoreBasenames?: string[];
   extLangMap?: Record<string, string>;
@@ -97,21 +106,86 @@ const FORBIDDEN_SECRET_EXTENSIONS = new Set([
   ".pfx",
   ".jks",
   ".keystore",
+  ".age",
+  ".kdbx",
+  ".asc",
+  ".gpg",
 ]);
 
+/** 機密・保護ディレクトリ名（セグメント単位で無条件除外） */
+const FORBIDDEN_SECRET_DIRS = new Set([
+  ".git",
+  ".worktrees",
+  ".wrangler",
+  "secrets",
+  "private",
+  "credentials",
+]);
+
+/** 機密ファイル名（無条件除外） */
+const FORBIDDEN_SECRET_BASENAMES = new Set([
+  ".envrc",
+  ".npmrc",
+  ".pypirc",
+  ".netrc",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+]);
+
+/** 本文読込時に自動スキップする秘密鍵ヘッダパターン */
+const SECRET_CONTENT_PATTERNS: readonly RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
+  /AGE-SECRET-KEY-1[0-9A-Z]{50,}/,
+];
+
+function containsSecretContent(content: string): boolean {
+  return SECRET_CONTENT_PATTERNS.some((pattern) => pattern.test(content));
+}
+
 /**
- * 機密ファイル（`.env` / 秘密鍵等）に該当するか判定する
+ * 機密ファイル（`.env` / `.dev.vars` / 秘密鍵 / 機密ディレクトリ等）に該当するか判定する
  */
 export function isForbiddenSecretPath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
-  const base = path.basename(normalized).toLowerCase();
+  const segments = normalized
+    .split("/")
+    .filter((seg) => seg.length > 0 && seg !== ".");
+  if (segments.length === 0) return true;
+
+  // ディレクトリセグメント検査
+  for (let i = 0; i < segments.length - 1; i++) {
+    const dirSeg = (segments[i] ?? "").toLowerCase();
+    if (FORBIDDEN_SECRET_DIRS.has(dirSeg)) {
+      return true;
+    }
+  }
+
+  const base = (segments[segments.length - 1] ?? "").toLowerCase();
   if (!base) return true;
 
+  const isExampleOrSample =
+    base.endsWith(".example") || base.endsWith(".sample");
+
   if (
-    (base === ".env" || base.startsWith(".env.")) &&
-    base !== ".env.example" &&
-    base !== ".env.sample"
+    (base === ".env" ||
+      base.startsWith(".env.") ||
+      base.endsWith(".env") ||
+      base.includes(".env.")) &&
+    !isExampleOrSample
   ) {
+    return true;
+  }
+
+  if (
+    (base === ".dev.vars" || base.startsWith(".dev.vars.")) &&
+    !isExampleOrSample
+  ) {
+    return true;
+  }
+
+  if (FORBIDDEN_SECRET_BASENAMES.has(base)) {
     return true;
   }
 
@@ -126,6 +200,33 @@ export function isForbiddenSecretPath(filePath: string): boolean {
   return false;
 }
 
+function matchesIgnorePattern(filePath: string, rawPattern: string): boolean {
+  const normalized = rawPattern
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\/)+/, "");
+  if (!normalized) return false;
+
+  const isDirOnly = normalized.endsWith("/");
+  const clean = normalized.replace(/\/+$/, "");
+  if (!clean) return false;
+
+  if (isDirOnly) {
+    return filePath.startsWith(`${clean}/`);
+  }
+  return filePath === clean || filePath.startsWith(`${clean}/`);
+}
+
+function isOutsideRootPath(relativePath: string): boolean {
+  return (
+    relativePath.length === 0 ||
+    relativePath === ".." ||
+    relativePath.startsWith(`..${path.sep}`) ||
+    relativePath.startsWith("../") ||
+    path.isAbsolute(relativePath)
+  );
+}
+
 /**
  * Git 管理下および未追跡（`.gitignore` 除外済み）のファイル一覧から対象パスを絞り込む
  */
@@ -138,7 +239,12 @@ export function filterTargetFiles(
   },
 ): string[] {
   return filePaths
-    .map((line) => line.trim().replace(/\\/g, "/"))
+    .map((line) =>
+      line
+        .trim()
+        .replace(/\\/g, "/")
+        .replace(/^(?:\.\/)+/, ""),
+    )
     .filter((filePath) => {
       if (!filePath) return false;
       if (isForbiddenSecretPath(filePath)) return false;
@@ -151,8 +257,8 @@ export function filterTargetFiles(
       if (DEFAULT_IGNORE_BASENAMES.has(base)) return false;
       if (options.ignoreBasenames.has(base)) return false;
 
-      const isExtraIgnored = options.extraIgnore.some(
-        (pattern) => filePath.startsWith(pattern) || filePath === pattern,
+      const isExtraIgnored = options.extraIgnore.some((pattern) =>
+        matchesIgnorePattern(filePath, pattern),
       );
       return !isExtraIgnored;
     })
@@ -171,11 +277,27 @@ export async function generateContextMarkdown(
   const repoName = path.basename(cwd);
   const outputFile =
     options.outputFile ?? config?.outputFile ?? `context_${repoName}.md`;
-  const normalizedOutputFile = outputFile
-    .replace(/\\/g, "/")
-    .replace(/^(?:\.\/)+/, "");
+  const outputPath = resolveSafeRepoPath(cwd, outputFile, "--out");
+  const normalizedOutputFile = path
+    .relative(cwd, outputPath)
+    .replace(/\\/g, "/");
+
   const maxFileSizeKb = options.maxFileSizeKb ?? config?.maxFileSizeKb ?? 256;
+  if (!Number.isFinite(maxFileSizeKb) || maxFileSizeKb < 0) {
+    throw new Error(
+      `maxFileSizeKb には 0 以上の数値を指定してください: ${String(maxFileSizeKb)}`,
+    );
+  }
   const maxBytes = maxFileSizeKb > 0 ? maxFileSizeKb * 1024 : Infinity;
+
+  const maxTotalSizeKb =
+    options.maxTotalSizeKb ?? config?.maxTotalSizeKb ?? 1024;
+  if (!Number.isFinite(maxTotalSizeKb) || maxTotalSizeKb < 0) {
+    throw new Error(
+      `maxTotalSizeKb には 0 以上の数値を指定してください: ${String(maxTotalSizeKb)}`,
+    );
+  }
+  const maxTotalBytes = maxTotalSizeKb > 0 ? maxTotalSizeKb * 1024 : Infinity;
 
   const extLangMap: Record<string, string> = {
     ...DEFAULT_EXT_LANG_MAP,
@@ -196,7 +318,16 @@ export async function generateContextMarkdown(
   ]);
 
   const proc = Bun.spawnSync(
-    ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+    [
+      "git",
+      "-c",
+      "core.quotePath=false",
+      "ls-files",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+    ],
     {
       cwd,
       stdout: "pipe",
@@ -215,34 +346,93 @@ export async function generateContextMarkdown(
     ignoreBasenames,
   });
 
-  let output =
+  const realCwd = realpathSync(cwd);
+  const header =
     "# ※以前のコード差分は無視して、以下の最新コードを前提にしてください\n\n";
+  let output = header;
+  let totalBytes = Buffer.byteLength(header, "utf8");
   let fileCount = 0;
   const skippedFiles: string[] = [];
 
   for (const relPath of matchedFiles) {
     const absPath = path.resolve(cwd, relPath);
-    if (!existsSync(absPath)) continue;
+    const lexRel = path.relative(cwd, absPath);
+    if (isOutsideRootPath(lexRel)) {
+      console.warn(`⚠️ スキップ (リポジトリ外パス): ${relPath}`);
+      skippedFiles.push(relPath);
+      continue;
+    }
 
-    const file = Bun.file(absPath);
-    if (file.size > maxBytes) {
+    let stat: Stats;
+    try {
+      stat = lstatSync(absPath);
+    } catch {
+      continue;
+    }
+
+    if (stat.isSymbolicLink()) {
+      console.warn(`⚠️ スキップ (シンボリックリンク): ${relPath}`);
+      skippedFiles.push(relPath);
+      continue;
+    }
+    if (!stat.isFile()) {
+      continue;
+    }
+
+    let realPath: string;
+    try {
+      realPath = realpathSync(absPath);
+    } catch {
+      continue;
+    }
+
+    const realRel = path.relative(realCwd, realPath);
+    if (isOutsideRootPath(realRel)) {
+      console.warn(`⚠️ スキップ (リポジトリ外実体パス): ${relPath}`);
+      skippedFiles.push(relPath);
+      continue;
+    }
+    if (isForbiddenSecretPath(realRel)) {
+      console.warn(`⚠️ スキップ (機密実体パス): ${relPath}`);
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    if (stat.size > maxBytes) {
       console.warn(
-        `⚠️ スキップ (サイズ超過 ${(file.size / 1024).toFixed(1)}KB > ${maxFileSizeKb}KB): ${relPath}`,
+        `⚠️ スキップ (サイズ超過 ${(stat.size / 1024).toFixed(1)}KB > ${maxFileSizeKb}KB): ${relPath}`,
       );
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    const content = readFileSync(realPath, "utf8");
+    if (containsSecretContent(content)) {
+      console.warn(`⚠️ スキップ (秘密鍵コンテンツ検出): ${relPath}`);
       skippedFiles.push(relPath);
       continue;
     }
 
     const ext = path.extname(relPath).toLowerCase();
     const lang = extLangMap[ext] ?? "";
-    const content = await file.text();
-
     const fence = buildMarkdownFence(content);
-    output += `## ${relPath}\n\n${fence}${lang}\n${content.trimEnd()}\n${fence}\n\n`;
+    const section = `## ${relPath}\n\n${fence}${lang}\n${content.trimEnd()}\n${fence}\n\n`;
+    const sectionBytes = Buffer.byteLength(section, "utf8");
+
+    if (totalBytes + sectionBytes > maxTotalBytes) {
+      console.warn(
+        `⚠️ スキップ (総出力サイズ上限超過 ${((totalBytes + sectionBytes) / 1024).toFixed(1)}KB > ${maxTotalSizeKb}KB): ${relPath}`,
+      );
+      skippedFiles.push(relPath);
+      continue;
+    }
+
+    output += section;
+    totalBytes += sectionBytes;
     fileCount++;
   }
 
-  const outputPath = path.resolve(cwd, outputFile);
+  mkdirSync(path.dirname(outputPath), { recursive: true });
   await Bun.write(outputPath, output);
   console.log(`✅ ${fileCount} 個のファイルを ${outputFile} に出力しました`);
 
@@ -253,7 +443,13 @@ export async function generateContextMarkdown(
  * CLI 引数をパースして `generateContextMarkdown` を実行する
  */
 export async function runContextCli(argv: string[]): Promise<void> {
-  if (argv.includes("--help") || argv.includes("-h")) {
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--help", "-h"],
+    valueFlags: ["--cwd", "--out", "--max-kb", "--max-total-kb"],
+    multiValueFlags: ["--ignore", "--ignore-basename"],
+  });
+
+  if (parsed.flags.has("--help") || parsed.flags.has("-h")) {
     console.log(
       [
         "使い方: ank-context [オプション]",
@@ -261,6 +457,7 @@ export async function runContextCli(argv: string[]): Promise<void> {
         "オプション:",
         "  --out <FILE>              出力先 Markdown ファイル名（既定: context_<ディレクトリ名>.md）",
         "  --max-kb <KB>             1 ファイルあたりの上限サイズ KB（既定: 256、0 で無制限）",
+        "  --max-total-kb <KB>       総出力サイズ上限 KB（既定: 1024、0 で無制限）",
         "  --ignore <PATTERN>        追加除外パターン（複数回指定可）",
         "  --ignore-basename <NAME>  除外ファイル名（複数回指定可）",
         "  --cwd <DIR>               対象リポジトリディレクトリ（既定: カレントディレクトリ）",
@@ -268,12 +465,6 @@ export async function runContextCli(argv: string[]): Promise<void> {
     );
     return;
   }
-
-  const parsed = parseCliArgs(argv, {
-    booleanFlags: ["--help", "-h"],
-    valueFlags: ["--cwd", "--out", "--max-kb"],
-    multiValueFlags: ["--ignore", "--ignore-basename"],
-  });
 
   if (parsed.positionals.length > 0) {
     throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
@@ -285,6 +476,10 @@ export async function runContextCli(argv: string[]): Promise<void> {
     parsed.values.get("--max-kb"),
     "--max-kb",
   );
+  const maxTotalSizeKb = parseNonNegativeNumberOption(
+    parsed.values.get("--max-total-kb"),
+    "--max-total-kb",
+  );
   const extraIgnore = parsed.multiValues.get("--ignore") ?? [];
   const ignoreBasenames = parsed.multiValues.get("--ignore-basename") ?? [];
 
@@ -292,6 +487,7 @@ export async function runContextCli(argv: string[]): Promise<void> {
     cwd,
     outputFile,
     maxFileSizeKb,
+    maxTotalSizeKb,
     extraIgnore: extraIgnore.length > 0 ? extraIgnore : undefined,
     ignoreBasenames: ignoreBasenames.length > 0 ? ignoreBasenames : undefined,
   });

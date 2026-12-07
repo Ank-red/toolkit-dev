@@ -13,8 +13,9 @@ import {
   type ChangelogCategory,
   classifyCommitSubject,
 } from "./changelog.ts";
-import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
+import { parseCliArgs, parseNonNegativeIntegerOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import { assertSafeGitRef, compareSemver, parseSemver } from "./semver.ts";
 
 /** コミットの 1 行情報 */
 export interface ReleaseCommit {
@@ -29,15 +30,15 @@ export interface FormatReleaseNotesOptions {
 }
 
 /**
- * タグ名がプレリリースチャネルを示すかを判定する
- *
- * 単純なハイフン有無ではなく、明示的なプレリリース識別子
- * (`pre` / `alpha` / `beta` / `rc` / `canary` / `nightly` / `dev`) のみを対象とする。
+ * タグ名が SemVer プレリリース形式（`[v]MAJOR.MINOR.PATCH-<tag>.<num>`）かを `parseSemver` ベースで判定する
  */
 export function isPrereleaseTag(tag: string): boolean {
-  return /-(?:pre|alpha|beta|rc|canary|nightly|dev)(?:[.-][0-9A-Za-z.-]*)?$/i.test(
-    tag.trim(),
-  );
+  const normalized = tag.trim().replace(/^v/, "");
+  try {
+    return parseSemver(normalized).preTag !== null;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -97,7 +98,7 @@ export function formatReleaseNotes(
 }
 
 /**
- * 安定版タグ（`vX.Y.Z`）に対して直前の安定版タグを一覧から解決する
+ * 安定版タグ（`vX.Y.Z`）に対して対象タグより古い直前の安定版タグを一覧から解決する
  */
 export function resolvePreviousStableTag(
   targetTag: string,
@@ -107,14 +108,17 @@ export function resolvePreviousStableTag(
   if (!/^v\d+\.\d+\.\d+$/.test(cleanTarget)) {
     return null;
   }
+  let best: string | null = null;
   for (const raw of mergedTagsSortedDesc) {
     const tag = raw.trim();
     if (!tag || tag === cleanTarget) continue;
-    if (/^v\d+\.\d+\.\d+$/.test(tag)) {
-      return tag;
+    if (!/^v\d+\.\d+\.\d+$/.test(tag)) continue;
+    if (compareSemver(tag, cleanTarget) >= 0) continue;
+    if (best === null || compareSemver(tag, best) > 0) {
+      best = tag;
     }
   }
-  return null;
+  return best;
 }
 
 function runGit(args: string[], cwd: string): string | null {
@@ -141,15 +145,42 @@ export function generateReleaseNotesFromGit(options: {
 }): string {
   const cwd = path.resolve(options.cwd);
   const config = loadToolkitDevConfig(cwd).releaseNotes;
-  const targetRef = options.tag?.trim() || "HEAD";
+
+  if (
+    options.limit !== undefined &&
+    (!Number.isInteger(options.limit) || options.limit < 0)
+  ) {
+    throw new Error(
+      `limit には 0 以上の整数を指定してください: ${String(options.limit)}`,
+    );
+  }
+
+  const rawTag = options.tag;
+  const targetRef =
+    rawTag === undefined || rawTag === ""
+      ? "HEAD"
+      : assertSafeGitRef(rawTag, "--tag");
+
   const resolvedRef =
     targetRef === "HEAD"
       ? "HEAD"
-      : runGit(["rev-parse", "--verify", `${targetRef}^{commit}`], cwd)
+      : runGit(
+            [
+              "rev-parse",
+              "--verify",
+              "--end-of-options",
+              `${targetRef}^{commit}`,
+            ],
+            cwd,
+          )
         ? `${targetRef}^{commit}`
         : "HEAD";
 
-  let prevTag = options.prevTag?.trim() || "";
+  const rawPrevTag = options.prevTag;
+  let prevTag =
+    rawPrevTag === undefined || rawPrevTag === ""
+      ? ""
+      : assertSafeGitRef(rawPrevTag, "--prev-tag");
   let isFirstStableRelease = false;
 
   if (
@@ -159,13 +190,21 @@ export function generateReleaseNotesFromGit(options: {
     !isPrereleaseTag(targetRef)
   ) {
     const mergedRaw =
-      runGit(["tag", "--merged", resolvedRef, "--sort=-v:refname"], cwd) ?? "";
+      runGit(
+        [
+          "tag",
+          "--sort=-v:refname",
+          `--merged=${resolvedRef}`,
+          "--end-of-options",
+        ],
+        cwd,
+      ) ?? "";
     const stablePrev = resolvePreviousStableTag(
       targetRef,
       mergedRaw.split(/\r?\n/),
     );
     if (stablePrev) {
-      prevTag = stablePrev;
+      prevTag = assertSafeGitRef(stablePrev, "直前安定版タグ");
     } else if (/^v\d+\.\d+\.\d+$/.test(targetRef)) {
       // 初回安定版タグ（過去の安定版が 0 件）の場合は直前 pre タグへフォールバックせず全履歴を対象にする
       isFirstStableRelease = true;
@@ -173,9 +212,20 @@ export function generateReleaseNotesFromGit(options: {
   }
 
   if (!prevTag && !isFirstStableRelease) {
-    prevTag =
-      runGit(["describe", "--tags", "--abbrev=0", `${resolvedRef}^`], cwd) ??
-      "";
+    const described =
+      runGit(
+        [
+          "describe",
+          "--tags",
+          "--abbrev=0",
+          "--end-of-options",
+          `${resolvedRef}^`,
+        ],
+        cwd,
+      ) ?? "";
+    if (described) {
+      prevTag = assertSafeGitRef(described, "直前タグ");
+    }
   }
 
   const limit = options.limit ?? (isFirstStableRelease ? 0 : 20);
@@ -183,15 +233,19 @@ export function generateReleaseNotesFromGit(options: {
     ? [
         "log",
         "--no-merges",
-        `${prevTag}..${resolvedRef}`,
         "--pretty=format:%h|%s",
+        "--end-of-options",
+        `${prevTag}..${resolvedRef}`,
+        "--",
       ]
     : [
         "log",
         "--no-merges",
         ...(limit > 0 ? ["-n", String(limit)] : []),
-        resolvedRef,
         "--pretty=format:%h|%s",
+        "--end-of-options",
+        resolvedRef,
+        "--",
       ];
 
   const raw = runGit(logArgs, cwd) ?? "";
@@ -207,17 +261,6 @@ export function generateReleaseNotesFromGit(options: {
  * CLI 引数をパースしてリリースノート生成またはプレリリース判定を実行する
  */
 export function runReleaseNotesCli(argv: string[]): void {
-  if (argv.includes("--help") || argv.includes("-h")) {
-    console.log(
-      [
-        "使い方:",
-        "  ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]",
-        "  ank-release-notes --check-prerelease <tag>",
-      ].join("\n"),
-    );
-    return;
-  }
-
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--no-stable-range", "--help", "-h"],
     valueFlags: [
@@ -230,6 +273,17 @@ export function runReleaseNotesCli(argv: string[]): void {
       "--limit",
     ],
   });
+
+  if (parsed.flags.has("--help") || parsed.flags.has("-h")) {
+    console.log(
+      [
+        "使い方:",
+        "  ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]",
+        "  ank-release-notes --check-prerelease <tag>",
+      ].join("\n"),
+    );
+    return;
+  }
 
   if (parsed.positionals.length > 0) {
     throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
@@ -246,7 +300,7 @@ export function runReleaseNotesCli(argv: string[]): void {
   const prevTag = parsed.values.get("--prev-tag");
   const intro = parsed.values.get("--intro");
   const footer = parsed.values.get("--footer");
-  const limit = parseNonNegativeNumberOption(
+  const limit = parseNonNegativeIntegerOption(
     parsed.values.get("--limit"),
     "--limit",
   );

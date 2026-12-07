@@ -50,6 +50,10 @@ export interface UpdateOptions {
   includePrerelease?: boolean;
   allowMajor?: boolean;
   internalOnly?: boolean;
+  /** リモートタグ取得処理の差し替えフック（テスト・オフライン検証用） */
+  fetchTags?: (gitUrl: string, cwd: string) => string[];
+  /** パッケージマネージャ更新コマンド実行の差し替えフック（テスト用） */
+  runCommand?: (cmd: string[], cwd: string) => void;
 }
 
 /** 個別タグ固定依存の解決結果 */
@@ -93,7 +97,7 @@ const CARGO_DEP_SECTION_RE =
   /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\]$/;
 
 const CARGO_DEP_SUBTABLE_RE =
-  /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\.([A-Za-z0-9_-]+)\]$/;
+  /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\.(?:["']([A-Za-z0-9_-]+)["']|([A-Za-z0-9_-]+))\]$/;
 
 const CARGO_GIT_RE =
   /\bgit\s*=\s*["'](https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?)["']/;
@@ -109,7 +113,10 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function stripTomlInlineComment(line: string): string {
+function splitTomlCodeAndComment(line: string): {
+  code: string;
+  comment: string;
+} {
   let inSingle = false;
   let inDouble = false;
   for (let i = 0; i < line.length; i++) {
@@ -127,10 +134,14 @@ function stripTomlInlineComment(line: string): string {
       continue;
     }
     if (ch === "#" && !inSingle && !inDouble) {
-      return line.slice(0, i);
+      return { code: line.slice(0, i), comment: line.slice(i) };
     }
   }
-  return line;
+  return { code: line, comment: "" };
+}
+
+function stripTomlInlineComment(line: string): string {
+  return splitTomlCodeAndComment(line).code;
 }
 
 function countBraceDelta(line: string): number {
@@ -350,15 +361,17 @@ export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
   };
 
   for (const line of lines) {
-    const trimmed = line.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
+    const code = stripTomlInlineComment(line);
+    const trimmed = code.trim();
+    if (!trimmed) continue;
 
     if (inlineName === null && trimmed.startsWith("[")) {
       flushSubtable();
       const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
-      if (subMatch?.[1]) {
+      const subName = subMatch?.[1] ?? subMatch?.[2];
+      if (subName) {
         mode = "subtable";
-        subtableName = subMatch[1];
+        subtableName = subName;
       } else if (CARGO_DEP_SECTION_RE.test(trimmed)) {
         mode = "section";
       } else {
@@ -368,10 +381,9 @@ export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
     }
 
     if (mode === "subtable") {
-      const code = stripTomlInlineComment(trimmed);
-      const gitMatch = CARGO_GIT_RE.exec(code);
+      const gitMatch = CARGO_GIT_RE.exec(trimmed);
       if (gitMatch?.[1]) subtableGit = gitMatch[1];
-      const tagMatch = CARGO_TAG_RE.exec(code);
+      const tagMatch = CARGO_TAG_RE.exec(trimmed);
       if (tagMatch?.[1]) subtableTag = tagMatch[1];
       continue;
     }
@@ -379,7 +391,7 @@ export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
     if (mode !== "section") continue;
 
     if (inlineName !== null) {
-      inlineBuffer += ` ${stripTomlInlineComment(trimmed)}`;
+      inlineBuffer += ` ${trimmed}`;
       inlineBraceDepth += countBraceDelta(trimmed);
       if (inlineBraceDepth <= 0) {
         flushInline();
@@ -387,13 +399,13 @@ export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
       continue;
     }
 
-    const code = stripTomlInlineComment(trimmed);
-    const eqIdx = code.indexOf("=");
+    const eqIdx = trimmed.indexOf("=");
     if (eqIdx < 0) continue;
-    const depName = code.slice(0, eqIdx).trim();
+    const rawDepName = trimmed.slice(0, eqIdx).trim();
+    const depName = rawDepName.replace(/^(["'])([A-Za-z0-9_-]+)\1$/, "$2");
     if (!depName || depName.includes(" ")) continue;
 
-    const rhs = code.slice(eqIdx + 1);
+    const rhs = trimmed.slice(eqIdx + 1);
     const braceDelta = countBraceDelta(rhs);
     if (braceDelta > 0) {
       inlineName = depName;
@@ -417,7 +429,9 @@ export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
 /**
  * `Cargo.toml` 文字列内の指定依存の `tag = "<oldTag>"` のみをピンポイント置換する
  *
- * 単一行インラインテーブル・複数行インラインテーブル・`[dependencies.<name>]` サブテーブルのすべてに対応する。
+ * - 単一行インラインテーブル・複数行インラインテーブル・`[dependencies.<name>]` サブテーブルのすべてに対応する
+ * - 同一クレートが複数セクション／複数行に存在する場合は全箇所を安全に置換する
+ * - コメント行およびインラインコメント（`# ...` 以降）は一切書き換えない
  */
 export function replacePinnedCargoTag(
   cargoContent: string,
@@ -432,19 +446,39 @@ export function replacePinnedCargoTag(
   let inlineBraceDepth = 0;
   let replaced = false;
 
-  const depLineRe = new RegExp(`^\\s*${escapeRegExp(depName)}\\s*=`);
+  const escapedDep = escapeRegExp(depName);
+  const depLineRe = new RegExp(
+    `^\\s*(?:${escapedDep}|"${escapedDep}"|'${escapedDep}')\\s*=`,
+  );
   const tagValueRe = new RegExp(
-    `(\\btag\\s*=\\s*["'])${escapeRegExp(oldTag)}(["'])`,
+    `(\\btag\\s*=\\s*)(["'])${escapeRegExp(oldTag)}\\2`,
   );
 
+  const replaceTagInCode = (code: string): string => {
+    if (!tagValueRe.test(code)) return code;
+    replaced = true;
+    return code.replace(
+      tagValueRe,
+      (_match, prefix: string, quote: string) =>
+        `${prefix}${quote}${nextTag}${quote}`,
+    );
+  };
+
   const updatedLines = lines.map((line) => {
-    const trimmed = line.trim();
-    if (!inTargetInline && trimmed.startsWith("[")) {
-      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
-      if (subMatch?.[1]) {
+    const { code, comment } = splitTomlCodeAndComment(line);
+    const trimmedCode = code.trim();
+
+    if (trimmedCode.length === 0) {
+      return line;
+    }
+
+    if (inlineBraceDepth === 0 && trimmedCode.startsWith("[")) {
+      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmedCode);
+      const subName = subMatch?.[1] ?? subMatch?.[2];
+      if (subName) {
         mode = "subtable";
-        currentSubtableName = subMatch[1];
-      } else if (CARGO_DEP_SECTION_RE.test(trimmed)) {
+        currentSubtableName = subName;
+      } else if (CARGO_DEP_SECTION_RE.test(trimmedCode)) {
         mode = "section";
         currentSubtableName = null;
       } else {
@@ -454,47 +488,35 @@ export function replacePinnedCargoTag(
       return line;
     }
 
-    if (trimmed.startsWith("#")) {
-      return line;
-    }
-
     if (mode === "subtable" && currentSubtableName === depName) {
-      if (tagValueRe.test(line)) {
-        replaced = true;
-        return line.replace(tagValueRe, `$1${nextTag}$2`);
-      }
-      return line;
+      const updatedCode = replaceTagInCode(code);
+      return `${updatedCode}${comment}`;
     }
 
     if (mode === "section") {
-      if (inTargetInline) {
-        let nextLine = line;
-        if (tagValueRe.test(line)) {
-          replaced = true;
-          nextLine = line.replace(tagValueRe, `$1${nextTag}$2`);
-        }
-        inlineBraceDepth += countBraceDelta(line);
+      if (inlineBraceDepth > 0) {
+        const updatedCode = inTargetInline ? replaceTagInCode(code) : code;
+        inlineBraceDepth += countBraceDelta(code);
         if (inlineBraceDepth <= 0) {
           inTargetInline = false;
           inlineBraceDepth = 0;
         }
-        return nextLine;
+        return `${updatedCode}${comment}`;
       }
 
-      if (depLineRe.test(line)) {
-        const braceDelta = countBraceDelta(line);
-        if (tagValueRe.test(line)) {
-          replaced = true;
-          if (braceDelta > 0) {
-            inTargetInline = true;
-            inlineBraceDepth = braceDelta;
-          }
-          return line.replace(tagValueRe, `$1${nextTag}$2`);
-        }
+      const braceDelta = countBraceDelta(code);
+      if (depLineRe.test(code)) {
+        const updatedCode = replaceTagInCode(code);
         if (braceDelta > 0) {
           inTargetInline = true;
           inlineBraceDepth = braceDelta;
         }
+        return `${updatedCode}${comment}`;
+      }
+
+      if (braceDelta > 0) {
+        inTargetInline = false;
+        inlineBraceDepth = braceDelta;
       }
     }
 
@@ -523,11 +545,14 @@ function runCmd(cmd: string[], cwd: string): void {
 }
 
 function fetchRemoteTags(gitUrl: string, cwd: string): string[] {
-  const proc = Bun.spawnSync(["git", "ls-remote", "--tags", "--refs", gitUrl], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const proc = Bun.spawnSync(
+    ["git", "ls-remote", "--tags", "--refs", "--", gitUrl],
+    {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  );
   if (proc.exitCode !== 0) {
     const stderr = new TextDecoder().decode(proc.stderr).trim();
     throw new Error(stderr || `exitCode=${proc.exitCode}`);
@@ -543,6 +568,8 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
   const cwd = path.resolve(options.cwd);
   const dryRun = options.dryRun === true;
   const internalOnly = options.internalOnly === true;
+  const fetchTagsFn = options.fetchTags ?? fetchRemoteTags;
+  const execCmdFn = options.runCommand ?? runCmd;
 
   const pkgCandidate = path.resolve(cwd, "package.json");
   const packageJsonPath = existsSync(pkgCandidate) ? pkgCandidate : null;
@@ -556,8 +583,20 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
       ? rootCargoCandidate
       : null;
 
-  let pkgContent = packageJsonPath ? readFileSync(packageJsonPath, "utf8") : "";
-  let cargoContent = cargoTomlPath ? readFileSync(cargoTomlPath, "utf8") : "";
+  // 失敗時の確実なロールバック用に実行前スナップショットを退避
+  const originalPkgSnapshot = packageJsonPath
+    ? readFileSync(packageJsonPath)
+    : null;
+  const originalCargoSnapshot = cargoTomlPath
+    ? readFileSync(cargoTomlPath)
+    : null;
+
+  let pkgContent = originalPkgSnapshot
+    ? originalPkgSnapshot.toString("utf8")
+    : "";
+  let cargoContent = originalCargoSnapshot
+    ? originalCargoSnapshot.toString("utf8")
+    : "";
 
   const pkgDeps = packageJsonPath ? findPinnedPackageJsonDeps(pkgContent) : [];
   const cargoDeps = cargoTomlPath ? findPinnedCargoDeps(cargoContent) : [];
@@ -570,7 +609,7 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
       return cached;
     }
     try {
-      const tags = fetchRemoteTags(gitUrl, cwd);
+      const tags = fetchTagsFn(gitUrl, cwd);
       remoteTagCache.set(gitUrl, tags);
       return tags;
     } catch (err) {
@@ -590,6 +629,7 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
   let packageJsonUpdated = false;
   let cargoTomlUpdated = false;
   const replacedPkgSpecs = new Set<string>();
+  const replacedCargoKeys = new Set<string>();
 
   for (const dep of pkgDeps) {
     try {
@@ -660,13 +700,15 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
         console.log(
           `[update] Cargo.toml: ${dep.name} ${dep.currentTag} -> ${nextTag}`,
         );
-        if (!dryRun) {
+        const cargoKey = `${dep.name}\0${dep.currentTag}`;
+        if (!dryRun && !replacedCargoKeys.has(cargoKey)) {
           cargoContent = replacePinnedCargoTag(
             cargoContent,
             dep.name,
             dep.currentTag,
             nextTag,
           );
+          replacedCargoKeys.add(cargoKey);
           cargoTomlUpdated = true;
         }
         items.push({
@@ -751,36 +793,69 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
     };
   }
 
-  if (packageJsonPath && packageJsonUpdated) {
-    writeFileSync(packageJsonPath, pkgContent, "utf8");
-    console.log("[update] package.json を更新しました。");
-  }
-
-  if (cargoTomlPath && cargoTomlUpdated) {
-    writeFileSync(cargoTomlPath, cargoContent, "utf8");
-    console.log(
-      `[update] ${path.relative(cwd, cargoTomlPath).replace(/\\/g, "/")} を更新しました。`,
-    );
-  }
-
-  if (internalOnly) {
+  try {
     if (packageJsonPath && packageJsonUpdated) {
-      console.log("[update] bun install を実行して bun.lock を同期します...");
-      runCmd(["bun", "install"], cwd);
+      writeFileSync(packageJsonPath, pkgContent, "utf8");
+      console.log("[update] package.json を更新しました。");
     }
+
     if (cargoTomlPath && cargoTomlUpdated) {
-      console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
-      runCmd(cargoUpdateCmd, cwd);
+      writeFileSync(cargoTomlPath, cargoContent, "utf8");
+      console.log(
+        `[update] ${path.relative(cwd, cargoTomlPath).replace(/\\/g, "/")} を更新しました。`,
+      );
     }
-  } else {
-    if (packageJsonPath) {
-      console.log("[update] bun update を実行します...");
-      runCmd(["bun", "update"], cwd);
+
+    if (internalOnly) {
+      if (packageJsonPath && packageJsonUpdated) {
+        console.log("[update] bun install を実行して bun.lock を同期します...");
+        execCmdFn(["bun", "install"], cwd);
+      }
+      if (cargoTomlPath && cargoTomlUpdated) {
+        console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
+        execCmdFn(cargoUpdateCmd, cwd);
+      }
+    } else {
+      if (packageJsonPath) {
+        console.log("[update] bun update を実行します...");
+        execCmdFn(["bun", "update"], cwd);
+      }
+      if (cargoTomlPath) {
+        console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
+        execCmdFn(cargoUpdateCmd, cwd);
+      }
     }
-    if (cargoTomlPath) {
-      console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
-      runCmd(cargoUpdateCmd, cwd);
+  } catch (err) {
+    // コマンド実行失敗時は退避済みスナップショットから確実にロールバックしてからエラーを再送出する
+    const rollbackErrors: string[] = [];
+    if (packageJsonPath && originalPkgSnapshot !== null) {
+      try {
+        writeFileSync(packageJsonPath, originalPkgSnapshot);
+      } catch (restoreErr) {
+        rollbackErrors.push(
+          `package.json: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+        );
+      }
     }
+    if (cargoTomlPath && originalCargoSnapshot !== null) {
+      try {
+        writeFileSync(cargoTomlPath, originalCargoSnapshot);
+      } catch (restoreErr) {
+        rollbackErrors.push(
+          `Cargo.toml: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+        );
+      }
+    }
+    if (rollbackErrors.length > 0) {
+      console.error(
+        `[update][エラー] ロールバック中に一部ファイルの復元に失敗しました: ${rollbackErrors.join("; ")}`,
+      );
+    } else {
+      console.warn(
+        "[update] 依存更新コマンドに失敗したため package.json / Cargo.toml を元状態へロールバックしました。",
+      );
+    }
+    throw err;
   }
 
   return {
@@ -798,7 +873,19 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
  * CLI 引数をパースして `runUpdate` を実行する
  */
 export function runUpdateCli(argv: string[]): void {
-  if (argv.includes("--help") || argv.includes("-h")) {
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: [
+      "--dry-run",
+      "--pre",
+      "--major",
+      "--internal-only",
+      "--help",
+      "-h",
+    ],
+    valueFlags: ["--cwd"],
+  });
+
+  if (parsed.flags.has("--help") || parsed.flags.has("-h")) {
     console.log(
       [
         "使い方: ank-update [オプション]",
@@ -813,18 +900,6 @@ export function runUpdateCli(argv: string[]): void {
     );
     return;
   }
-
-  const parsed = parseCliArgs(argv, {
-    booleanFlags: [
-      "--dry-run",
-      "--pre",
-      "--major",
-      "--internal-only",
-      "--help",
-      "-h",
-    ],
-    valueFlags: ["--cwd"],
-  });
 
   if (parsed.positionals.length > 0) {
     throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
