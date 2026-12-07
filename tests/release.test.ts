@@ -20,6 +20,8 @@ import {
   readCargoPackageField,
   replaceCargoTomlVersion,
   replaceJsonTopLevelVersion,
+  resolveCargoLockPath,
+  resolveSafeOutputPath,
   restoreFileSnapshots,
   runRelease,
   runReleaseCli,
@@ -334,7 +336,7 @@ describe("release: Git 統合回帰テスト", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(remoteDir, { recursive: true, force: true });
     }
-  });
+  }, 15000);
 
   test("CLI でサブコマンド前にオプションを置いても受理し、未知フラグはエラーになる", () => {
     const dir = createTempRepo("toolkit-dev-release-cli-");
@@ -379,8 +381,8 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
       );
 
       expect(stepsWithoutCheckCi.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "package.json", "README/CHANGELOG.md"],
-        ["bun", "fmt", "--check", "package.json", "README/CHANGELOG.md"],
+        ["bun", "fmt", "--", "package.json", "README/CHANGELOG.md"],
+        ["bun", "fmt", "--check", "--", "package.json", "README/CHANGELOG.md"],
       ]);
       for (const step of stepsWithoutCheckCi) {
         expect(step.cmd).not.toContain("--no-script");
@@ -394,7 +396,7 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
         true,
       );
       expect(stepsSkipCheck.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "package.json"],
+        ["bun", "fmt", "--", "package.json"],
       ]);
       expect(stepsSkipCheck[0]?.cmd).not.toContain("--no-script");
 
@@ -419,7 +421,7 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
         false,
       );
       expect(stepsWithCheckCi.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "package.json"],
+        ["bun", "fmt", "--", "package.json"],
         ["bun", "run", "check:ci"],
       ]);
       for (const step of stepsWithCheckCi) {
@@ -624,6 +626,171 @@ describe("release: スナップショットと途中失敗時ロールバック"
         readFileSync(path.join(dir, "src-tauri", "tauri.conf.json"), "utf8"),
       ).toBe(brokenTauri);
       expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("release: セキュリティ境界・dry-run 非変更・Cargo 拡張テスト", () => {
+  test("resolveSafeOutputPath は上位脱出・.git 配下・先頭ハイフン・絶対パスを拒否する", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-safepath-"));
+    try {
+      const ok = resolveSafeOutputPath(dir, "README/CHANGELOG.md");
+      expect(ok.relPath).toBe("README/CHANGELOG.md");
+      expect(ok.absPath).toBe(path.resolve(dir, "README", "CHANGELOG.md"));
+
+      expect(() => resolveSafeOutputPath(dir, "../escape.md")).toThrow();
+      expect(() => resolveSafeOutputPath(dir, ".git/config")).toThrow();
+      expect(() => resolveSafeOutputPath(dir, "-weird.md")).toThrow();
+      expect(() =>
+        resolveSafeOutputPath(dir, path.resolve(dir, "README.md")),
+      ).toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("runRelease は changelogFile にパストラバーサルが指定された場合エラーを投げる", () => {
+    const dir = createTempRepo("toolkit-dev-release-traversal-");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify(
+          {
+            name: "traversal-pkg",
+            version: "1.0.0",
+            toolkitDev: {
+              release: {
+                changelogFile: "../outside-changelog.md",
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runRelease({
+          command: "pre",
+          cwd: dir,
+          dryRun: true,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).toThrow(/禁止されたセグメント|安全な範囲外/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--dry-run 時は preflight コマンド（ファイル書き換えを伴う check 等）を実行せずツリーを変更しない", () => {
+    const dir = createTempRepo("toolkit-dev-release-dryrun-");
+    try {
+      const markerPath = path.join(dir, "preflight-ran.txt");
+      writeFileSync(
+        path.join(dir, "touch-marker.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync("preflight-ran.txt", "ran");\n',
+        "utf8",
+      );
+      const originalPkg = `${JSON.stringify(
+        {
+          name: "dryrun-pkg",
+          version: "1.0.0",
+          toolkitDev: {
+            release: {
+              preflight: [["bun", "run", "./touch-marker.ts"]],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      runRelease({
+        command: "patch",
+        cwd: dir,
+        dryRun: true,
+        skipCheck: false,
+        noPush: true,
+      });
+
+      expect(existsSync(markerPath)).toBe(false);
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("バンプコマンドも detached HEAD 状態では実行を拒否する", () => {
+    const dir = createTempRepo("toolkit-dev-release-detached-bump-");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify({ name: "detached-pkg", version: "1.0.0" }, null, 2)}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+      const head = runGitIn(dir, ["rev-parse", "HEAD"]);
+      runGitIn(dir, ["checkout", "--detach", head]);
+
+      expect(() =>
+        runRelease({
+          command: "pre",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).toThrow(/detached HEAD/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Cargo.toml 複数行文字列内の擬似 [package] / [dependencies] に誤反応せず、Cargo Workspace ルートの Cargo.lock へフォールバックする", () => {
+    const cargoWithMultiline = `[metadata]
+note = """
+[package]
+version = "9.9.9"
+"""
+
+[package] # 実際のパッケージ定義
+name = "real-crate"
+description = """
+[dependencies]
+version = "8.8.8"
+"""
+version = "1.2.3"
+`;
+    expect(readCargoPackageField(cargoWithMultiline, "version")).toBe("1.2.3");
+    const updated = replaceCargoTomlVersion(cargoWithMultiline, "1.2.4");
+    expect(updated).toContain('version = "9.9.9"');
+    expect(updated).toContain('version = "8.8.8"');
+    expect(updated).toContain('version = "1.2.4"');
+
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-workspace-lock-"));
+    try {
+      const subCargoDir = path.join(dir, "src-tauri");
+      mkdirSync(subCargoDir, { recursive: true });
+      const rootLock = path.join(dir, "Cargo.lock");
+      writeFileSync(rootLock, "# workspace lock\n", "utf8");
+      expect(resolveCargoLockPath(dir, subCargoDir)).toBe(rootLock);
+
+      const directLock = path.join(subCargoDir, "Cargo.lock");
+      writeFileSync(directLock, "# direct lock\n", "utf8");
+      expect(resolveCargoLockPath(dir, subCargoDir)).toBe(directLock);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

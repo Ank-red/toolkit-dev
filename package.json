@@ -18,13 +18,22 @@
   },
   "exports": {
     ".": "./index.ts",
+    "./semver": "./tools/semver.ts",
+    "./cliArgs": "./tools/cliArgs.ts",
     "./config": "./tools/config.ts",
     "./release": "./tools/release.ts",
     "./releaseNotes": "./tools/releaseNotes.ts",
     "./changelog": "./tools/changelog.ts",
     "./context": "./tools/context.ts",
     "./update": "./tools/update.ts",
-    "./vite": "./tools/vite.ts"
+    "./readme": {
+      "types": "./dist/readme.d.ts",
+      "default": "./dist/readme.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "default": "./dist/vite.js"
+    }
   },
   "author": {
     "name": "ANKRED",
@@ -44,6 +53,7 @@
   },
   "license": "GPL-3.0-only",
   "scripts": {
+    "build:exports": "bun run ./tools/buildExports.ts",
     "check": "bun check --no-script && bun fmt",
     "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",

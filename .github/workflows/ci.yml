@@ -11,6 +11,9 @@ on:
       - prime
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   verify:
     name: Typecheck, Format & Test

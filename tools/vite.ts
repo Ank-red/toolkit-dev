@@ -1,11 +1,15 @@
 /**
- * Vite 向けアプリメタ情報・変更履歴注入ヘルパー (`@ankred/toolkit-dev/vite`)
+ * Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)
  *
- * `vite` 自体にはランタイム依存せず、`vite.config.ts` の `define` や HTML 置換で
- * そのまま利用できる純粋なオブジェクトを生成する。
+ * `vite` 自体にも `Bun.` グローバル API にもランタイム依存せず、
+ * Node.js / Bun いずれの `vite.config.ts` でもそのまま利用できる純粋な定義オブジェクトを生成する。
  */
 
-import { collectGitChangelog, toFlatChangelogEntries } from "./changelog.ts";
+import { loadAndRenderAppReadme } from "./readme.ts";
+import {
+  collectNodeSafeGitChangelog,
+  toFlatNodeSafeEntries,
+} from "./viteChangelog.ts";
 
 /** 正規化済みアプリメタ情報 */
 export interface AppMeta {
@@ -23,7 +27,7 @@ export interface AppMeta {
 /** `createAppDefines` の入力オプション */
 export interface CreateAppDefinesOptions {
   packageJson: Record<string, unknown>;
-  /** Git 履歴の参照ディレクトリ（既定: `process.cwd()`） */
+  /** Git 履歴および README の参照ディレクトリ（既定: `process.cwd()`） */
   cwd?: string;
   /** `__APP_CHANGELOG__` を自動注入するか（既定: `false`） */
   includeChangelog?: boolean;
@@ -35,6 +39,12 @@ export interface CreateAppDefinesOptions {
   includeUnreleased?: boolean;
   /** プレリリースタグをリリース区切りに含めるか（既定: `true`） */
   includePrereleaseTags?: boolean;
+  /** `__APP_README_HTML__` と `__APP_README_TOC__` を自動注入するか（既定: `false`） */
+  includeReadme?: boolean;
+  /** 読み込む README の相対ファイルパス（既定: `"README.md"`） */
+  readmeFile?: string;
+  /** README 内相対画像のベース URL（`https://` / `http://` または `/` 始まり） */
+  readmeImageBaseUrl?: string;
   /** 任意のメタ情報上書き */
   overrides?: Partial<AppMeta>;
 }
@@ -43,6 +53,44 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : undefined;
+}
+
+function normalizeRepositoryUrl(rawRepoUrl: string): string {
+  let normalized = rawRepoUrl.trim();
+  if (!normalized) return "";
+
+  normalized = normalized.replace(/^git\+/, "");
+
+  // github:Owner/Repo または github:Owner/Repo#tag 短縮形式を HTTPS URL へ変換
+  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
+    normalized,
+  );
+  if (ghShort?.[1] && ghShort[2]) {
+    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
+  }
+
+  // git@github.com:Owner/Repo.git 等の SCP 形式 SSH URL を HTTPS URL へ変換
+  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+    normalized,
+  );
+  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
+    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
+  }
+
+  // ssh://git@github.com/Owner/Repo.git 形式を HTTPS URL へ変換
+  const protoSsh =
+    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+      normalized,
+    );
+  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
+    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
+  }
+
+  return normalized
+    .replace(/#.*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
 }
 
 /**
@@ -66,12 +114,7 @@ export function extractAppMeta(
     rawRepoUrl = (rawRepo as { url: string }).url;
   }
 
-  const normalizedRepoUrl = rawRepoUrl
-    .trim()
-    .replace(/^git\+/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "")
-    .replace(/\/+$/, "");
+  const normalizedRepoUrl = normalizeRepositoryUrl(rawRepoUrl);
 
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
@@ -127,7 +170,7 @@ export function createAppDefines(
 
   if (options.includeChangelog) {
     try {
-      const releases = collectGitChangelog({
+      const releases = collectNodeSafeGitChangelog({
         cwd: options.cwd ?? process.cwd(),
         limit: options.changelogLimit ?? 120,
         includeUnreleased: options.includeUnreleased ?? true,
@@ -135,11 +178,26 @@ export function createAppDefines(
       });
       const payload =
         options.changelogFormat === "flat"
-          ? toFlatChangelogEntries(releases)
+          ? toFlatNodeSafeEntries(releases)
           : releases;
       defines.__APP_CHANGELOG__ = JSON.stringify(payload);
     } catch {
       defines.__APP_CHANGELOG__ = "[]";
+    }
+  }
+
+  if (options.includeReadme) {
+    try {
+      const rendered = loadAndRenderAppReadme({
+        cwd: options.cwd ?? process.cwd(),
+        readmeFile: options.readmeFile,
+        imageBaseUrl: options.readmeImageBaseUrl,
+      });
+      defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
+      defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
+    } catch {
+      defines.__APP_README_HTML__ = '""';
+      defines.__APP_README_TOC__ = "[]";
     }
   }
 

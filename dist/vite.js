@@ -1,0 +1,1298 @@
+// tools/readme.ts
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import path from "node:path";
+var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+var FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
+var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
+var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
+var MAX_INLINE_DEPTH = 8;
+var MAX_BLOCK_DEPTH = 8;
+function escapeHtml(text) {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+function hasUnsafeRelativeSegment(rawPath) {
+  const pathOnly = rawPath.split(/[?#]/, 1)[0] ?? "";
+  const segments = pathOnly.split("/");
+  for (const seg of segments) {
+    if (seg === "..") return true;
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return true;
+    }
+    if (
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      CONTROL_CHARS_RE.test(decoded)
+    ) {
+      CONTROL_CHARS_RE.lastIndex = 0;
+      return true;
+    }
+    CONTROL_CHARS_RE.lastIndex = 0;
+  }
+  return false;
+}
+function normalizeImageBaseUrl(rawBase) {
+  const cleaned = rawBase.replace(CONTROL_CHARS_RE, "").trim();
+  if (!cleaned) return "";
+  if (cleaned.includes("\\") || cleaned.startsWith("//")) return null;
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return null;
+      }
+      return cleaned.replace(/\/+$/, "");
+    } catch {
+      return null;
+    }
+  }
+  if (cleaned.startsWith("/")) {
+    if (hasUnsafeRelativeSegment(cleaned)) return null;
+    return cleaned === "/" ? "/" : cleaned.replace(/\/+$/, "");
+  }
+  return null;
+}
+function decodeNumericHtmlEntities(text) {
+  return text
+    .replace(/&#x([0-9a-f]{1,6});?/gi, (_m, hex) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code <= 1114111
+        ? String.fromCodePoint(code)
+        : "";
+    })
+    .replace(/&#(\d{1,7});?/g, (_m, dec) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code <= 1114111
+        ? String.fromCodePoint(code)
+        : "";
+    });
+}
+function sanitizeReadmeUrl(rawUrl, options = {}) {
+  const cleaned = rawUrl.replace(CONTROL_CHARS_RE, "").trim();
+  if (!cleaned) return null;
+  if (cleaned.includes("\\")) return null;
+  const compactLower = cleaned.replace(/\s+/g, "").toLowerCase();
+  if (compactLower.startsWith("//")) return null;
+  if (FORBIDDEN_SCHEME_RE.test(compactLower)) return null;
+  const decodedCompact = decodeNumericHtmlEntities(cleaned)
+    .replace(CONTROL_CHARS_RE, "")
+    .replace(/\s+/g, "")
+    .toLowerCase();
+  if (
+    decodedCompact.startsWith("//") ||
+    FORBIDDEN_SCHEME_RE.test(decodedCompact)
+  ) {
+    return null;
+  }
+  if (cleaned.startsWith("#")) {
+    return cleaned;
+  }
+  if (/^https?:\/\//i.test(cleaned)) {
+    try {
+      const parsed = new URL(cleaned);
+      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+        return null;
+      }
+      return cleaned;
+    } catch {
+      return null;
+    }
+  }
+  const firstDelimiter = cleaned.search(/[/?#]/);
+  const head =
+    firstDelimiter === -1 ? cleaned : cleaned.slice(0, firstDelimiter);
+  if (head.includes(":")) return null;
+  const allowRelative = options.allowRelative ?? true;
+  if (!allowRelative) return null;
+  if (hasUnsafeRelativeSegment(cleaned)) return null;
+  if (options.imageBaseUrl !== undefined) {
+    const base = normalizeImageBaseUrl(options.imageBaseUrl);
+    if (base === null) return null;
+    if (base.length > 0) {
+      if (cleaned.startsWith("/")) {
+        if (/^https?:\/\//i.test(base)) {
+          return `${base}${cleaned}`;
+        }
+        return cleaned;
+      }
+      const stripped = cleaned.replace(/^(?:\.\/)+/, "");
+      if (!stripped) return null;
+      if (base === "/") return `/${stripped}`;
+      return `${base}/${stripped}`;
+    }
+  }
+  return cleaned;
+}
+function stripHtmlCommentsOutsideFences(markdown) {
+  const lines = markdown.split(`
+`);
+  const out = [];
+  let inFenceLen = 0;
+  let inComment = false;
+  for (const line of lines) {
+    if (inFenceLen > 0) {
+      out.push(line);
+      const closeMatch = /^ {0,3}(`{3,})\s*$/.exec(line);
+      if (closeMatch?.[1] && closeMatch[1].length >= inFenceLen) {
+        inFenceLen = 0;
+      }
+      continue;
+    }
+    if (!inComment) {
+      const openMatch = /^ {0,3}(`{3,})([^`]*)$/.exec(line);
+      if (openMatch?.[1]) {
+        inFenceLen = openMatch[1].length;
+        out.push(line);
+        continue;
+      }
+    }
+    let result = "";
+    let i = 0;
+    while (i < line.length) {
+      if (inComment) {
+        const endIdx = line.indexOf("-->", i);
+        if (endIdx === -1) {
+          i = line.length;
+          break;
+        }
+        inComment = false;
+        i = endIdx + 3;
+        continue;
+      }
+      if (line[i] === "`") {
+        let tickEnd = i;
+        while (tickEnd < line.length && line[tickEnd] === "`") {
+          tickEnd++;
+        }
+        const ticks = line.slice(i, tickEnd);
+        const closeTick = line.indexOf(ticks, tickEnd);
+        if (closeTick !== -1) {
+          result += line.slice(i, closeTick + ticks.length);
+          i = closeTick + ticks.length;
+          continue;
+        }
+        result += ticks;
+        i = tickEnd;
+        continue;
+      }
+      if (line.startsWith("<!--", i)) {
+        const endIdx = line.indexOf("-->", i + 4);
+        if (endIdx === -1) {
+          inComment = true;
+          break;
+        }
+        i = endIdx + 3;
+        continue;
+      }
+      result += line[i] ?? "";
+      i++;
+    }
+    if (result.length === 0 && line.trim().length > 0) {
+      continue;
+    }
+    out.push(result);
+  }
+  return out.join(`
+`);
+}
+function findMatchingBracket(text, openIdx) {
+  let depth = 0;
+  let i = openIdx;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let tickEnd = i;
+      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
+      const ticks = text.slice(i, tickEnd);
+      const closeTick = text.indexOf(ticks, tickEnd);
+      if (closeTick !== -1) {
+        i = closeTick + ticks.length;
+        continue;
+      }
+      i = tickEnd;
+      continue;
+    }
+    if (ch === "[") {
+      depth++;
+    } else if (ch === "]") {
+      depth--;
+      if (depth === 0) return i;
+    }
+    i++;
+  }
+  return -1;
+}
+function parseLinkDestination(text, openParenIdx) {
+  if (text[openParenIdx] !== "(") return null;
+  let i = openParenIdx + 1;
+  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+  let url = "";
+  if (text[i] === "<") {
+    const closeAngle = text.indexOf(">", i + 1);
+    if (closeAngle === -1) return null;
+    url = text.slice(i + 1, closeAngle);
+    i = closeAngle + 1;
+  } else {
+    let parenDepth = 0;
+    const urlStart = i;
+    while (i < text.length) {
+      const ch = text[i];
+      if (ch === "\\") {
+        i += 2;
+        continue;
+      }
+      if (ch === "(") {
+        parenDepth++;
+        i++;
+        continue;
+      }
+      if (ch === ")") {
+        if (parenDepth === 0) break;
+        parenDepth--;
+        i++;
+        continue;
+      }
+      if (/\s/.test(ch ?? "")) break;
+      i++;
+    }
+    url = text.slice(urlStart, i);
+  }
+  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+  let title;
+  if (text[i] === '"' || text[i] === "'") {
+    const quote = text[i];
+    i++;
+    const titleStart = i;
+    while (i < text.length && text[i] !== quote) {
+      if (text[i] === "\\") i++;
+      i++;
+    }
+    if (text[i] !== quote) return null;
+    title = text.slice(titleStart, i);
+    i++;
+    while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+  }
+  if (text[i] !== ")") return null;
+  return { url, title, endIdx: i };
+}
+function findInlineClosingDelimiter(text, startIdx, delim) {
+  let i = startIdx;
+  while (i < text.length) {
+    if (text[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (text[i] === "`") {
+      let tickEnd = i;
+      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
+      const ticks = text.slice(i, tickEnd);
+      const closeTick = text.indexOf(ticks, tickEnd);
+      if (closeTick !== -1) {
+        i = closeTick + ticks.length;
+        continue;
+      }
+      i = tickEnd;
+      continue;
+    }
+    if (text.startsWith(delim, i)) {
+      const prev = text[i - 1] ?? "";
+      if (i > startIdx && !/\s/.test(prev)) {
+        return i;
+      }
+    }
+    i++;
+  }
+  return -1;
+}
+function isWordChar(ch) {
+  return Boolean(ch && /[0-9A-Za-z_]/.test(ch));
+}
+function renderInline(text, options, depth = 0) {
+  if (depth > MAX_INLINE_DEPTH) {
+    return escapeHtml(text);
+  }
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (ch === "\\" && i + 1 < text.length) {
+      const next = text[i + 1] ?? "";
+      if (/^[\\`*_{}[\]()#+\-.!~|<>]$/.test(next)) {
+        out += escapeHtml(next);
+        i += 2;
+        continue;
+      }
+    }
+    if (ch === "`") {
+      let tickEnd = i;
+      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
+      const ticks = text.slice(i, tickEnd);
+      let searchFrom = tickEnd;
+      let closeIdx = -1;
+      while (searchFrom < text.length) {
+        const candidate = text.indexOf(ticks, searchFrom);
+        if (candidate === -1) break;
+        const beforeOk = candidate === 0 || text[candidate - 1] !== "`";
+        const afterOk =
+          candidate + ticks.length >= text.length ||
+          text[candidate + ticks.length] !== "`";
+        if (beforeOk && afterOk) {
+          closeIdx = candidate;
+          break;
+        }
+        searchFrom = candidate + 1;
+      }
+      if (closeIdx !== -1) {
+        let code = text.slice(tickEnd, closeIdx);
+        if (
+          code.length >= 2 &&
+          code.startsWith(" ") &&
+          code.endsWith(" ") &&
+          code.trim().length > 0
+        ) {
+          code = code.slice(1, -1);
+        }
+        out += `<code>${escapeHtml(code)}</code>`;
+        i = closeIdx + ticks.length;
+        continue;
+      }
+      out += escapeHtml(ticks);
+      i = tickEnd;
+      continue;
+    }
+    if (ch === "!" && text[i + 1] === "[") {
+      const closeBracket = findMatchingBracket(text, i + 1);
+      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
+        const dest = parseLinkDestination(text, closeBracket + 1);
+        if (dest) {
+          const alt = text.slice(i + 2, closeBracket);
+          const safeSrc = sanitizeReadmeUrl(dest.url, {
+            allowRelative: true,
+            imageBaseUrl: options.imageBaseUrl,
+          });
+          if (safeSrc === null) {
+            out += `<span class="readme-blocked-image">${escapeHtml(alt)}</span>`;
+          } else {
+            const titleAttr = dest.title
+              ? ` title="${escapeHtml(dest.title)}"`
+              : "";
+            out += `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy"${titleAttr} />`;
+          }
+          i = dest.endIdx + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "[") {
+      const closeBracket = findMatchingBracket(text, i);
+      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
+        const dest = parseLinkDestination(text, closeBracket + 1);
+        if (dest) {
+          const label = text.slice(i + 1, closeBracket);
+          const renderedLabel = renderInline(label, options, depth + 1);
+          const safeHref = sanitizeReadmeUrl(dest.url, { allowRelative: true });
+          if (safeHref === null) {
+            out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
+          } else {
+            const isExternal = /^https?:\/\//i.test(safeHref);
+            const relAttrs = isExternal
+              ? ' target="_blank" rel="noopener noreferrer"'
+              : "";
+            const titleAttr = dest.title
+              ? ` title="${escapeHtml(dest.title)}"`
+              : "";
+            out += `<a href="${escapeHtml(safeHref)}"${relAttrs}${titleAttr}>${renderedLabel}</a>`;
+          }
+          i = dest.endIdx + 1;
+          continue;
+        }
+      }
+    }
+    if (ch === "<") {
+      const closeAngle = text.indexOf(">", i + 1);
+      if (closeAngle !== -1) {
+        const candidate = text.slice(i + 1, closeAngle);
+        if (/^https?:\/\/[^\s<>]+$/i.test(candidate)) {
+          const safeHref = sanitizeReadmeUrl(candidate, {
+            allowRelative: false,
+          });
+          if (safeHref) {
+            out += `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeHref)}</a>`;
+            i = closeAngle + 1;
+            continue;
+          }
+        }
+      }
+    }
+    if (text.startsWith("~~", i) && !/\s/.test(text[i + 2] ?? "")) {
+      const closeIdx = findInlineClosingDelimiter(text, i + 2, "~~");
+      if (closeIdx !== -1) {
+        out += `<del>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</del>`;
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (text.startsWith("***", i) && !/\s/.test(text[i + 3] ?? "")) {
+      const closeIdx = findInlineClosingDelimiter(text, i + 3, "***");
+      if (closeIdx !== -1) {
+        out += `<strong><em>${renderInline(text.slice(i + 3, closeIdx), options, depth + 1)}</em></strong>`;
+        i = closeIdx + 3;
+        continue;
+      }
+    }
+    if (
+      (text.startsWith("**", i) ||
+        (text.startsWith("__", i) && !isWordChar(text[i - 1]))) &&
+      !/\s/.test(text[i + 2] ?? "")
+    ) {
+      const delim = text.slice(i, i + 2);
+      const closeIdx = findInlineClosingDelimiter(text, i + 2, delim);
+      if (
+        closeIdx !== -1 &&
+        (delim === "**" || !isWordChar(text[closeIdx + 2]))
+      ) {
+        out += `<strong>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</strong>`;
+        i = closeIdx + 2;
+        continue;
+      }
+    }
+    if (
+      (ch === "*" || (ch === "_" && !isWordChar(text[i - 1]))) &&
+      text[i + 1] !== ch &&
+      !/\s/.test(text[i + 1] ?? "")
+    ) {
+      const closeIdx = findInlineClosingDelimiter(text, i + 1, ch);
+      if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
+        out += `<em>${renderInline(text.slice(i + 1, closeIdx), options, depth + 1)}</em>`;
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    out += escapeHtml(ch);
+    i++;
+  }
+  return out;
+}
+function extractPlainText(markdownInline) {
+  return markdownInline
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/`+([^`]+)`+/g, "$1")
+    .replace(/(\*\*\*|\*\*|\*|___|__|_|~~)/g, "")
+    .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function slugifyHeading(plainText) {
+  const slug = plainText
+    .normalize("NFKC")
+    .toLowerCase()
+    .trim()
+    .replace(/[\s_]+/g, "-")
+    .replace(/[^\p{L}\p{N}-]+/gu, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug || "section";
+}
+function allocateHeadingId(plainText, usedIds) {
+  const base = slugifyHeading(plainText);
+  if (!usedIds.has(base)) {
+    usedIds.add(base);
+    return base;
+  }
+  let suffix = 2;
+  while (usedIds.has(`${base}-${suffix}`)) {
+    suffix++;
+  }
+  const unique = `${base}-${suffix}`;
+  usedIds.add(unique);
+  return unique;
+}
+function splitTableRow(line) {
+  let trimmed = line.trim();
+  if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);
+  if (trimmed.endsWith("|") && !trimmed.endsWith("\\|")) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  const cells = [];
+  let current = "";
+  let i = 0;
+  while (i < trimmed.length) {
+    const ch = trimmed[i] ?? "";
+    if (ch === "\\" && trimmed[i + 1] === "|") {
+      current += "|";
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let tickEnd = i;
+      while (tickEnd < trimmed.length && trimmed[tickEnd] === "`") tickEnd++;
+      const ticks = trimmed.slice(i, tickEnd);
+      const closeTick = trimmed.indexOf(ticks, tickEnd);
+      if (closeTick !== -1) {
+        current += trimmed
+          .slice(i, closeTick + ticks.length)
+          .replace(/\\\|/g, "|");
+        i = closeTick + ticks.length;
+        continue;
+      }
+      current += ticks;
+      i = tickEnd;
+      continue;
+    }
+    if (ch === "|") {
+      cells.push(current.trim());
+      current = "";
+      i++;
+      continue;
+    }
+    current += ch;
+    i++;
+  }
+  cells.push(current.trim());
+  return cells;
+}
+function parseTableDelimiterRow(line) {
+  if (!line.includes("|")) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  const alignments = [];
+  for (const cell of cells) {
+    if (!/^:?-{3,}:?$/.test(cell)) return null;
+    const left = cell.startsWith(":");
+    const right = cell.endsWith(":");
+    if (left && right) {
+      alignments.push("center");
+    } else if (right) {
+      alignments.push("right");
+    } else if (left) {
+      alignments.push("left");
+    } else {
+      alignments.push(null);
+    }
+  }
+  return alignments;
+}
+function matchListItem(line) {
+  const ulMatch = /^(\s*)[-*+]\s+(.*)$/.exec(line);
+  if (ulMatch?.[1] !== undefined && ulMatch[2] !== undefined) {
+    return {
+      indent: ulMatch[1].replace(/\t/g, "  ").length,
+      ordered: false,
+      body: ulMatch[2],
+    };
+  }
+  const olMatch = /^(\s*)\d+\.\s+(.*)$/.exec(line);
+  if (olMatch?.[1] !== undefined && olMatch[2] !== undefined) {
+    return {
+      indent: olMatch[1].replace(/\t/g, "  ").length,
+      ordered: true,
+      body: olMatch[2],
+    };
+  }
+  return null;
+}
+function isHorizontalRule(line) {
+  return /^ {0,3}(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line);
+}
+function isBlockStart(lines, index) {
+  const line = lines[index] ?? "";
+  if (!line.trim()) return true;
+  if (/^ {0,3}`{3,}[^`]*$/.test(line)) return true;
+  if (/^ {0,3}#{1,6}\s+/.test(line)) return true;
+  if (isHorizontalRule(line)) return true;
+  if (/^ {0,3}>\s?/.test(line)) return true;
+  if (matchListItem(line) !== null) return true;
+  if (
+    index + 1 < lines.length &&
+    line.includes("|") &&
+    parseTableDelimiterRow(lines[index + 1] ?? "") !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+function renderListBlock(lines, startIdx, ctx) {
+  const first = matchListItem(lines[startIdx] ?? "");
+  if (!first) return { html: "", nextIdx: startIdx };
+  const baseIndent = first.indent;
+  const tag = first.ordered ? "ol" : "ul";
+  const items = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (!line.trim()) {
+      const nextLine = lines[i + 1];
+      const nextMatch = nextLine ? matchListItem(nextLine) : null;
+      if (
+        nextMatch &&
+        nextMatch.indent === baseIndent &&
+        nextMatch.ordered === first.ordered
+      ) {
+        i++;
+        continue;
+      }
+      break;
+    }
+    const itemMatch = matchListItem(line);
+    if (
+      !itemMatch ||
+      itemMatch.indent < baseIndent ||
+      (itemMatch.indent === baseIndent && itemMatch.ordered !== first.ordered)
+    ) {
+      break;
+    }
+    if (itemMatch.indent > baseIndent) {
+      const nested = renderListBlock(lines, i, ctx);
+      const lastIdx = items.length - 1;
+      if (lastIdx >= 0 && items[lastIdx]) {
+        items[lastIdx] = items[lastIdx].replace(
+          /<\/li>$/,
+          `
+${nested.html}
+</li>`,
+        );
+      } else {
+        items.push(`<li>${nested.html}</li>`);
+      }
+      i = nested.nextIdx;
+      continue;
+    }
+    const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(itemMatch.body);
+    if (taskMatch?.[1] !== undefined && taskMatch[2] !== undefined) {
+      const checked = taskMatch[1].toLowerCase() === "x";
+      const checkedAttr = checked ? " checked" : "";
+      items.push(
+        `<li class="task-list-item"><input type="checkbox" disabled${checkedAttr} /> ${renderInline(taskMatch[2], ctx.options)}</li>`,
+      );
+    } else {
+      items.push(`<li>${renderInline(itemMatch.body, ctx.options)}</li>`);
+    }
+    i++;
+  }
+  return {
+    html: `<${tag}>
+${items.join(`
+`)}
+</${tag}>`,
+    nextIdx: i,
+  };
+}
+function renderBlocks(lines, ctx) {
+  if (ctx.depth > MAX_BLOCK_DEPTH) {
+    return `<p>${escapeHtml(
+      lines.join(`
+`),
+    )}</p>`;
+  }
+  const blocks = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i] ?? "";
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+    const fenceOpen = /^ {0,3}(`{3,})([^`]*)$/.exec(line);
+    if (fenceOpen?.[1]) {
+      const fenceLen = fenceOpen[1].length;
+      const rawLang = (fenceOpen[2] ?? "").trim().split(/\s+/)[0] ?? "";
+      const langClass = SAFE_LANG_RE.test(rawLang)
+        ? ` class="language-${escapeHtml(rawLang)}"`
+        : "";
+      const codeLines = [];
+      i++;
+      while (i < lines.length) {
+        const cur = lines[i] ?? "";
+        const fenceClose = /^ {0,3}(`{3,})\s*$/.exec(cur);
+        if (fenceClose?.[1] && fenceClose[1].length >= fenceLen) {
+          i++;
+          break;
+        }
+        codeLines.push(cur);
+        i++;
+      }
+      blocks.push(
+        `<pre><code${langClass}>${escapeHtml(
+          codeLines.join(`
+`),
+        )}</code></pre>`,
+      );
+      continue;
+    }
+    const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (headingMatch?.[1] && headingMatch[2] !== undefined) {
+      const level = headingMatch[1].length;
+      const rawText = headingMatch[2].trim();
+      const plainText = extractPlainText(rawText);
+      const id = allocateHeadingId(plainText, ctx.usedIds);
+      if (ctx.collectToc && level <= 4) {
+        ctx.toc.push({
+          level,
+          id,
+          text: plainText,
+        });
+      }
+      if (!ctx.title && level === 1) {
+        ctx.title = plainText;
+      }
+      blocks.push(
+        `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`,
+      );
+      i++;
+      continue;
+    }
+    if (isHorizontalRule(line)) {
+      blocks.push("<hr />");
+      i++;
+      continue;
+    }
+    if (/^ {0,3}>\s?/.test(line)) {
+      const quoteLines = [];
+      while (i < lines.length) {
+        const cur = lines[i] ?? "";
+        const qm = /^ {0,3}>\s?(.*)$/.exec(cur);
+        if (!qm) break;
+        quoteLines.push(qm[1] ?? "");
+        i++;
+      }
+      const firstQuoteLine = (quoteLines[0] ?? "").trim();
+      const alertMatch = ALERT_HEADER_RE.exec(firstQuoteLine);
+      if (alertMatch?.[1]) {
+        const alertType = alertMatch[1].toUpperCase();
+        const alertClass = alertType.toLowerCase();
+        const bodyHtml = renderBlocks(quoteLines.slice(1), {
+          ...ctx,
+          collectToc: false,
+          depth: ctx.depth + 1,
+        });
+        blocks.push(`<div class="markdown-alert markdown-alert-${alertClass}" data-alert="${alertType}">
+<p class="markdown-alert-title">${alertType}</p>${
+          bodyHtml
+            ? `
+${bodyHtml}`
+            : ""
+        }
+</div>`);
+      } else {
+        const innerHtml = renderBlocks(quoteLines, {
+          ...ctx,
+          collectToc: false,
+          depth: ctx.depth + 1,
+        });
+        blocks.push(`<blockquote>
+${innerHtml}
+</blockquote>`);
+      }
+      continue;
+    }
+    if (i + 1 < lines.length && line.includes("|")) {
+      const alignments = parseTableDelimiterRow(lines[i + 1] ?? "");
+      if (alignments) {
+        const headerCells = splitTableRow(line);
+        const colCount = Math.max(headerCells.length, alignments.length);
+        const renderCell = (tag, content, colIdx) => {
+          const align = alignments[colIdx] ?? null;
+          const styleAttr = align ? ` style="text-align:${align}"` : "";
+          return `<${tag}${styleAttr}>${renderInline(content, ctx.options)}</${tag}>`;
+        };
+        const headerHtml = Array.from({ length: colCount }, (_, idx) =>
+          renderCell("th", headerCells[idx] ?? "", idx),
+        ).join("");
+        i += 2;
+        const bodyRows = [];
+        while (i < lines.length) {
+          const rowLine = lines[i] ?? "";
+          if (!rowLine.trim() || !rowLine.includes("|")) break;
+          const rowCells = splitTableRow(rowLine);
+          const rowHtml = Array.from({ length: colCount }, (_, idx) =>
+            renderCell("td", rowCells[idx] ?? "", idx),
+          ).join("");
+          bodyRows.push(`<tr>${rowHtml}</tr>`);
+          i++;
+        }
+        const tbodyHtml =
+          bodyRows.length > 0
+            ? `
+<tbody>
+${bodyRows.join(`
+`)}
+</tbody>`
+            : "";
+        blocks.push(`<table>
+<thead>
+<tr>${headerHtml}</tr>
+</thead>${tbodyHtml}
+</table>`);
+        continue;
+      }
+    }
+    if (matchListItem(line) !== null) {
+      const rendered = renderListBlock(lines, i, ctx);
+      if (rendered.html) {
+        blocks.push(rendered.html);
+      }
+      i = rendered.nextIdx;
+      continue;
+    }
+    const paraLines = [];
+    while (i < lines.length) {
+      const cur = lines[i] ?? "";
+      if (!cur.trim()) break;
+      if (paraLines.length > 0 && isBlockStart(lines, i)) break;
+      paraLines.push(cur);
+      i++;
+    }
+    const paraHtml = paraLines
+      .map((pl, idx) => {
+        const isLast = idx === paraLines.length - 1;
+        const hasHardBreak = /(?: {2,}|\\)$/.test(pl);
+        const content = hasHardBreak ? pl.replace(/(?: {2,}|\\)$/, "") : pl;
+        const rendered = renderInline(content.trim(), ctx.options);
+        if (isLast) return rendered;
+        return hasHardBreak
+          ? `${rendered}<br />`
+          : `${rendered}
+`;
+      })
+      .join("");
+    blocks.push(`<p>${paraHtml}</p>`);
+  }
+  return blocks.join(`
+`);
+}
+function renderSafeReadmeMarkdown(markdown, options = {}) {
+  const normalized = markdown.replace(
+    /\r\n?/g,
+    `
+`,
+  );
+  const withoutComments = stripHtmlCommentsOutsideFences(normalized);
+  const lines = withoutComments.split(`
+`);
+  const ctx = {
+    options,
+    toc: [],
+    usedIds: new Set(),
+    collectToc: true,
+    title: "",
+    depth: 0,
+  };
+  const html = renderBlocks(lines, ctx);
+  const title = ctx.title || ctx.toc[0]?.text || "";
+  return {
+    title,
+    html,
+    toc: ctx.toc,
+  };
+}
+function resolveSafeReadmeFile(cwd, readmeFile) {
+  const trimmed = readmeFile.trim();
+  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+    CONTROL_CHARS_RE.lastIndex = 0;
+    throw new Error(`不正な README ファイルパスです: ${readmeFile}`);
+  }
+  CONTROL_CHARS_RE.lastIndex = 0;
+  if (path.isAbsolute(trimmed)) {
+    throw new Error(`README ファイルに絶対パスは指定できません: ${readmeFile}`);
+  }
+  const normalizedRel = trimmed.replace(/\\/g, "/");
+  const segments = normalizedRel.split("/");
+  if (segments.some((seg) => seg === "..")) {
+    throw new Error(
+      `README ファイルパスで上位ディレクトリ参照 (..) は禁止されています: ${readmeFile}`,
+    );
+  }
+  const resolvedCwd = path.resolve(cwd);
+  const resolvedPath = path.resolve(resolvedCwd, normalizedRel);
+  const rel = path.relative(resolvedCwd, resolvedPath).replace(/\\/g, "/");
+  if (
+    !rel ||
+    rel === "." ||
+    rel === ".." ||
+    rel.startsWith("../") ||
+    path.isAbsolute(rel)
+  ) {
+    throw new Error(
+      `README ファイルパスが基準ディレクトリ外を指しています: ${readmeFile}`,
+    );
+  }
+  return resolvedPath;
+}
+function loadAndRenderAppReadme(options = {}) {
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const readmeFile = options.readmeFile ?? "README.md";
+  const resolvedPath = resolveSafeReadmeFile(cwd, readmeFile);
+  if (!existsSync(resolvedPath)) {
+    return { title: "", html: "", toc: [] };
+  }
+  const realCwd = realpathSync(cwd);
+  const realTarget = realpathSync(resolvedPath);
+  const realRel = path.relative(realCwd, realTarget).replace(/\\/g, "/");
+  if (
+    !realRel ||
+    realRel === "." ||
+    realRel === ".." ||
+    realRel.startsWith("../") ||
+    path.isAbsolute(realRel)
+  ) {
+    throw new Error(
+      `シンボリックリンクにより基準ディレクトリ外を参照しています: ${readmeFile}`,
+    );
+  }
+  if (!statSync(realTarget).isFile()) {
+    return { title: "", html: "", toc: [] };
+  }
+  const markdown = readFileSync(realTarget, "utf8");
+  return renderSafeReadmeMarkdown(markdown, {
+    imageBaseUrl: options.imageBaseUrl,
+  });
+}
+
+// tools/viteChangelog.ts
+import { spawnSync } from "node:child_process";
+import path2 from "node:path";
+
+// tools/semver.ts
+function parseSemver(version) {
+  const match =
+    /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
+      version.trim(),
+    );
+  if (!match) {
+    throw new Error(`サポートされていないバージョン形式です: ${version}`);
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    preTag: match[4] ?? null,
+    preNum: match[5] !== undefined ? Number(match[5]) : null,
+  };
+}
+function compareSemver(a, b) {
+  const va = parseSemver(a.trim().replace(/^v/, ""));
+  const vb = parseSemver(b.trim().replace(/^v/, ""));
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  if (va.patch !== vb.patch) return va.patch - vb.patch;
+  const aIsStable = va.preTag === null;
+  const bIsStable = vb.preTag === null;
+  if (aIsStable && bIsStable) return 0;
+  if (aIsStable) return 1;
+  if (bIsStable) return -1;
+  const aTag = va.preTag ?? "";
+  const bTag = vb.preTag ?? "";
+  if (aTag !== bTag) return aTag < bTag ? -1 : 1;
+  return (va.preNum ?? 0) - (vb.preNum ?? 0);
+}
+
+// tools/viteChangelog.ts
+var HIDDEN_PREFIXES = new Set(["dev", "chore", "ci", "test", "build", "init"]);
+var IGNORED_STANDALONE_SUBJECT = /^(?:temp|init|initial(?:\s+commit)?)$/i;
+var CATEGORY_RULES = [
+  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
+  {
+    key: "change",
+    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
+  },
+  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
+  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
+];
+function classifySubject(subject) {
+  const subj = subject.trim();
+  if (
+    !subj ||
+    IGNORED_STANDALONE_SUBJECT.test(subj) ||
+    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
+  ) {
+    return null;
+  }
+  const m = /^([a-zA-Z]+)(?:\([^)]+\))?!?\s*[:：]\s*(.+)$/.exec(subj);
+  let category = "other";
+  let summary = subj;
+  if (m?.[1] && m[2]) {
+    const prefix = m[1].toLowerCase();
+    if (HIDDEN_PREFIXES.has(prefix)) return null;
+    summary = m[2].trim();
+    const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
+    if (hit) category = hit.key;
+  }
+  return {
+    category,
+    summary,
+    rawSubject: subj,
+  };
+}
+function runNodeGit(args, cwd) {
+  const proc = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  if (proc.error || proc.status !== 0) return null;
+  return (proc.stdout ?? "").trim();
+}
+function formatTodayLocalDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function normalizeTagVersion(tag) {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+function compareTagSafely(a, b) {
+  try {
+    return compareSemver(a, b);
+  } catch {
+    const aStable = !a.includes("-");
+    const bStable = !b.includes("-");
+    if (aStable !== bStable) return aStable ? 1 : -1;
+    return a.localeCompare(b);
+  }
+}
+function extractSemverTag(refs, includePrereleaseTags) {
+  const pattern = /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
+  const candidates = [];
+  for (const match of refs.matchAll(pattern)) {
+    const rawVer = match[1];
+    if (!rawVer) continue;
+    if (!includePrereleaseTags && rawVer.includes("-")) continue;
+    candidates.push(`v${rawVer}`);
+  }
+  if (candidates.length === 0) return null;
+  let best = candidates[0];
+  for (let i = 1; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    if (candidate && compareTagSafely(candidate, best) > 0) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+function collectNodeSafeGitChangelog(options = {}) {
+  const cwd = path2.resolve(options.cwd ?? process.cwd());
+  const limit = options.limit ?? 300;
+  const includeUnreleased = options.includeUnreleased ?? true;
+  const includePrereleaseTags = options.includePrereleaseTags ?? true;
+  const pendingTag = options.pendingReleaseTag?.trim()
+    ? normalizeTagVersion(options.pendingReleaseTag)
+    : null;
+  const pendingDate =
+    options.pendingReleaseDate?.trim() || formatTodayLocalDate();
+  const args = [
+    "log",
+    "--no-merges",
+    ...(limit > 0 ? ["-n", String(limit)] : []),
+    "--format=%h%x1f%cs%x1f%D%x1f%s%x1e",
+  ];
+  const raw = runNodeGit(args, cwd);
+  if (!raw) return [];
+  const releases = [];
+  let current = null;
+  let isCurrentUnreleased = false;
+  for (const record of raw.split("\x1E")) {
+    const trimmed = record.trim();
+    if (!trimmed) continue;
+    const parts = trimmed.split("\x1F");
+    if (parts.length < 4) continue;
+    const hash = (parts[0] ?? "").trim();
+    const date = (parts[1] ?? "").trim();
+    const refs = (parts[2] ?? "").trim();
+    const subject = parts.slice(3).join("\x1F").trim();
+    if (!hash || !subject) continue;
+    const tagName = extractSemverTag(refs, includePrereleaseTags);
+    if (tagName) {
+      current = { version: tagName, date, commits: [] };
+      isCurrentUnreleased = false;
+      releases.push(current);
+    } else if (!current) {
+      if (pendingTag) {
+        current = { version: pendingTag, date: pendingDate, commits: [] };
+        isCurrentUnreleased = false;
+      } else {
+        current = { version: "開発中 (未リリース)", date, commits: [] };
+        isCurrentUnreleased = true;
+      }
+      releases.push(current);
+    }
+    if (isCurrentUnreleased && !includeUnreleased) {
+      continue;
+    }
+    const classified = classifySubject(subject);
+    if (!classified) continue;
+    current.commits.push({
+      hash,
+      date,
+      category: classified.category,
+      message: classified.rawSubject,
+      summary: classified.summary,
+    });
+  }
+  return releases.filter((rel) => rel.commits.length > 0);
+}
+function toFlatNodeSafeEntries(releases) {
+  const entries = [];
+  for (const rel of releases) {
+    const bareVersion = rel.version.startsWith("v")
+      ? rel.version.slice(1)
+      : undefined;
+    const isStable = bareVersion !== undefined && !bareVersion.includes("-");
+    for (let i = 0; i < rel.commits.length; i++) {
+      const c = rel.commits[i];
+      if (!c) continue;
+      entries.push({
+        hash: c.hash,
+        date: c.date,
+        subject: c.message,
+        ...(i === 0 && isStable && bareVersion
+          ? { versionTag: bareVersion }
+          : {}),
+      });
+    }
+  }
+  return entries;
+}
+
+// tools/vite.ts
+function asNonEmptyString(value) {
+  return typeof value === "string" && value.trim().length > 0
+    ? value.trim()
+    : undefined;
+}
+function normalizeRepositoryUrl(rawRepoUrl) {
+  let normalized = rawRepoUrl.trim();
+  if (!normalized) return "";
+  normalized = normalized.replace(/^git\+/, "");
+  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
+    normalized,
+  );
+  if (ghShort?.[1] && ghShort[2]) {
+    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
+  }
+  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+    normalized,
+  );
+  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
+    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
+  }
+  const protoSsh =
+    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+      normalized,
+    );
+  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
+    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
+  }
+  return normalized
+    .replace(/#.*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+}
+function extractAppMeta(packageJson, overrides = {}) {
+  const pkgName = asNonEmptyString(packageJson.name) ?? "app";
+  const rawRepo = packageJson.repository;
+  let rawRepoUrl = "";
+  if (typeof rawRepo === "string") {
+    rawRepoUrl = rawRepo;
+  } else if (
+    rawRepo &&
+    typeof rawRepo === "object" &&
+    "url" in rawRepo &&
+    typeof rawRepo.url === "string"
+  ) {
+    rawRepoUrl = rawRepo.url;
+  }
+  const normalizedRepoUrl = normalizeRepositoryUrl(rawRepoUrl);
+  const repoNameFromUrl = normalizedRepoUrl
+    ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
+    : pkgName;
+  const rawAuthor = packageJson.author;
+  let authorName = "ANKRED";
+  let authorUrl = "https://ank.red";
+  if (typeof rawAuthor === "string" && rawAuthor.trim()) {
+    authorName = rawAuthor.trim();
+  } else if (rawAuthor && typeof rawAuthor === "object") {
+    const a = rawAuthor;
+    authorName = asNonEmptyString(a.name) ?? authorName;
+    authorUrl = asNonEmptyString(a.url) ?? authorUrl;
+  }
+  const base = {
+    APP_TITLE: asNonEmptyString(packageJson.appTitle) ?? pkgName,
+    APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
+    APP_HOMEPAGE: asNonEmptyString(packageJson.homepage) ?? normalizedRepoUrl,
+    APP_DESCRIPTION: asNonEmptyString(packageJson.description) ?? "",
+    APP_AUTHOR_NAME: authorName,
+    APP_AUTHOR_URL: authorUrl,
+    APP_REPOSITORY_URL: normalizedRepoUrl,
+    APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
+    APP_LICENSE: asNonEmptyString(packageJson.license) ?? "GPL-3.0-only",
+  };
+  return {
+    ...base,
+    ...overrides,
+  };
+}
+function createAppDefines(options) {
+  const meta = extractAppMeta(options.packageJson, options.overrides);
+  const defines = {
+    __APP_TITLE__: JSON.stringify(meta.APP_TITLE),
+    __APP_VERSION__: JSON.stringify(meta.APP_VERSION),
+    __APP_HOMEPAGE__: JSON.stringify(meta.APP_HOMEPAGE),
+    __APP_DESCRIPTION__: JSON.stringify(meta.APP_DESCRIPTION),
+    __APP_AUTHOR_NAME__: JSON.stringify(meta.APP_AUTHOR_NAME),
+    __APP_AUTHOR_URL__: JSON.stringify(meta.APP_AUTHOR_URL),
+    __APP_REPOSITORY_URL__: JSON.stringify(meta.APP_REPOSITORY_URL),
+    __APP_REPOSITORY_NAME__: JSON.stringify(meta.APP_REPOSITORY_NAME),
+    __APP_LICENSE__: JSON.stringify(meta.APP_LICENSE),
+  };
+  if (options.includeChangelog) {
+    try {
+      const releases = collectNodeSafeGitChangelog({
+        cwd: options.cwd ?? process.cwd(),
+        limit: options.changelogLimit ?? 120,
+        includeUnreleased: options.includeUnreleased ?? true,
+        includePrereleaseTags: options.includePrereleaseTags ?? true,
+      });
+      const payload =
+        options.changelogFormat === "flat"
+          ? toFlatNodeSafeEntries(releases)
+          : releases;
+      defines.__APP_CHANGELOG__ = JSON.stringify(payload);
+    } catch {
+      defines.__APP_CHANGELOG__ = "[]";
+    }
+  }
+  if (options.includeReadme) {
+    try {
+      const rendered = loadAndRenderAppReadme({
+        cwd: options.cwd ?? process.cwd(),
+        readmeFile: options.readmeFile,
+        imageBaseUrl: options.readmeImageBaseUrl,
+      });
+      defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
+      defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
+    } catch {
+      defines.__APP_README_HTML__ = '""';
+      defines.__APP_README_TOC__ = "[]";
+    }
+  }
+  return defines;
+}
+export { createAppDefines, extractAppMeta };

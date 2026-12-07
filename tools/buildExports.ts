@@ -1,0 +1,252 @@
+#!/usr/bin/env bun
+/**
+ * Node.js / Bun 互換 ESM サブパス出力ビルダー (`dist/vite.js`, `dist/readme.js` + `.d.ts`)
+ *
+ * Node.js 環境（Vite 設定ローダー・VS Code 拡張・GitHub Actions 等）から
+ * `node_modules/@ankred/toolkit-dev` 配下を直接読み込む際の
+ * `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` を防ぐため、
+ * `tools/vite.ts` および `tools/readme.ts` を純粋 ESM `.js` + 型定義 `.d.ts` へ生成する。
+ */
+
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+/** `buildNodeCompatibleExports` の実行オプション */
+export interface BuildExportsOptions {
+  /** `dist/` ディレクトリへ書き出すか（既定: `true`、`false` 時は一時領域でビルドしメモリ返却） */
+  write?: boolean;
+  /** 生成後に `bun fmt` で整形するか（既定: `true`） */
+  format?: boolean;
+}
+
+const README_DTS = `/** 抽出された見出し目次項目 */
+export interface ReadmeTocItem {
+  level: 1 | 2 | 3 | 4;
+  id: string;
+  text: string;
+}
+
+/** Markdown 変換結果 */
+export interface RenderedReadmeResult {
+  title: string;
+  html: string;
+  toc: ReadmeTocItem[];
+}
+
+/** \`renderSafeReadmeMarkdown\` のオプション */
+export interface RenderReadmeOptions {
+  /** 相対画像パスを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  imageBaseUrl?: string;
+}
+
+/** \`loadAndRenderAppReadme\` のオプション */
+export interface LoadAppReadmeOptions extends RenderReadmeOptions {
+  /** 基準ディレクトリ（既定: \`process.cwd()\`） */
+  cwd?: string;
+  /** 読み込む README の相対ファイルパス（既定: \`"README.md"\`） */
+  readmeFile?: string;
+}
+
+/** \`sanitizeReadmeUrl\` のオプション */
+export interface SanitizeReadmeUrlOptions {
+  /** 相対パス（\`./README/img/...\` 等）を許可するか（既定: \`true\`） */
+  allowRelative?: boolean;
+  /** 相対パス解決用のベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  imageBaseUrl?: string;
+}
+
+/** README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は \`null\` を返す */
+export declare function sanitizeReadmeUrl(
+  rawUrl: string,
+  options?: SanitizeReadmeUrlOptions,
+): string | null;
+
+/** Markdown 文字列を XSS 遮断付きの安全な HTML 断片と目次（TOC）へ変換する */
+export declare function renderSafeReadmeMarkdown(
+  markdown: string,
+  options?: RenderReadmeOptions,
+): RenderedReadmeResult;
+
+/** 指定ディレクトリ配下の \`README.md\` を安全に読み込み、HTML と TOC へ変換する */
+export declare function loadAndRenderAppReadme(
+  options?: LoadAppReadmeOptions,
+): RenderedReadmeResult;
+`;
+
+const VITE_DTS = `/** 正規化済みアプリメタ情報 */
+export interface AppMeta {
+  APP_TITLE: string;
+  APP_VERSION: string;
+  APP_HOMEPAGE: string;
+  APP_DESCRIPTION: string;
+  APP_AUTHOR_NAME: string;
+  APP_AUTHOR_URL: string;
+  APP_REPOSITORY_URL: string;
+  APP_REPOSITORY_NAME: string;
+  APP_LICENSE: string;
+}
+
+/** \`createAppDefines\` の入力オプション */
+export interface CreateAppDefinesOptions {
+  packageJson: Record<string, unknown>;
+  /** Git 履歴および README の参照ディレクトリ（既定: \`process.cwd()\`） */
+  cwd?: string;
+  /** \`__APP_CHANGELOG__\` を自動注入するか（既定: \`false\`） */
+  includeChangelog?: boolean;
+  /** \`__APP_CHANGELOG__\` の出力形式（\`"releases"\`: タグ単位配列 / \`"flat"\`: フラット配列） */
+  changelogFormat?: "releases" | "flat";
+  /** 変更履歴として読み込む最大コミット数（既定: 120） */
+  changelogLimit?: number;
+  /** 未リリースコミットを含めるか（既定: \`true\`） */
+  includeUnreleased?: boolean;
+  /** プレリリースタグをリリース区切りに含めるか（既定: \`true\`） */
+  includePrereleaseTags?: boolean;
+  /** \`__APP_README_HTML__\` と \`__APP_README_TOC__\` を自動注入するか（既定: \`false\`） */
+  includeReadme?: boolean;
+  /** 読み込む README の相対ファイルパス（既定: \`"README.md"\`） */
+  readmeFile?: string;
+  /** README 内相対画像のベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  readmeImageBaseUrl?: string;
+  /** 任意のメタ情報上書き */
+  overrides?: Partial<AppMeta>;
+}
+
+/** \`package.json\` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
+export declare function extractAppMeta(
+  packageJson: Record<string, unknown>,
+  overrides?: Partial<AppMeta>,
+): AppMeta;
+
+/** Vite の \`define\` オプションへそのまま展開できる \`__APP_*__\` 定数マップを生成する */
+export declare function createAppDefines(
+  options: CreateAppDefinesOptions,
+): Record<string, string>;
+`;
+
+/** 出力対象のファイル名一覧 */
+export const EXPORT_ARTIFACT_FILES = [
+  "vite.js",
+  "vite.d.ts",
+  "readme.js",
+  "readme.d.ts",
+] as const;
+
+function normalizeBuiltSource(source: string): string {
+  // Windows と Linux CI・任意 cwd 間で Bun.build のソースコメントに差分が出ないよう統一
+  return source
+    .replace(/\r\n/g, "\n")
+    .replace(
+      /^\/\/\s+.*(?:[\\/]|^)tools[\\/]([A-Za-z0-9_.-]+\.ts)$/gm,
+      (_m, fileName: string) => `// tools/${fileName}`,
+    );
+}
+
+function assertNodeSafeBundle(fileName: string, content: string): void {
+  if (/\bBun\./.test(content)) {
+    throw new Error(
+      `生成された ${fileName} に Bun グローバル参照が残っています`,
+    );
+  }
+  if (/\bfrom\s+["'][^"']+\.ts["']/.test(content)) {
+    throw new Error(`生成された ${fileName} に .ts import が残っています`);
+  }
+}
+
+/**
+ * `tools/vite.ts` と `tools/readme.ts` から Node/Bun 互換の ESM `.js` + `.d.ts` を生成する
+ */
+export async function buildNodeCompatibleExports(
+  rootDir: string = path.resolve(import.meta.dir, ".."),
+  options: BuildExportsOptions = {},
+): Promise<Record<string, string>> {
+  const root = path.resolve(rootDir);
+  const shouldWrite = options.write ?? true;
+  const shouldFormat = options.format ?? true;
+
+  const targetDir = shouldWrite
+    ? path.resolve(root, "dist")
+    : mkdtempSync(path.join(tmpdir(), "toolkit-dev-exports-"));
+
+  try {
+    mkdirSync(targetDir, { recursive: true });
+
+    const buildResult = await Bun.build({
+      entrypoints: [
+        path.resolve(root, "tools", "vite.ts"),
+        path.resolve(root, "tools", "readme.ts"),
+      ],
+      outdir: targetDir,
+      target: "node",
+      format: "esm",
+      minify: false,
+      sourcemap: "none",
+    });
+
+    if (!buildResult.success) {
+      const detail = buildResult.logs.map((l) => l.message).join("\n");
+      throw new Error(`ESM エクスポートのビルドに失敗しました:\n${detail}`);
+    }
+
+    for (const jsName of ["vite.js", "readme.js"] as const) {
+      const jsPath = path.resolve(targetDir, jsName);
+      const normalized = normalizeBuiltSource(readFileSync(jsPath, "utf8"));
+      assertNodeSafeBundle(jsName, normalized);
+      writeFileSync(jsPath, normalized, "utf8");
+    }
+
+    writeFileSync(path.resolve(targetDir, "vite.d.ts"), VITE_DTS, "utf8");
+    writeFileSync(path.resolve(targetDir, "readme.d.ts"), README_DTS, "utf8");
+
+    if (shouldFormat) {
+      const fmtProc = Bun.spawnSync(
+        ["bun", "fmt", "--", ...EXPORT_ARTIFACT_FILES],
+        {
+          cwd: targetDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      if (fmtProc.exitCode !== 0) {
+        const stderr = new TextDecoder().decode(fmtProc.stderr).trim();
+        throw new Error(
+          `生成ファイルの bun fmt に失敗しました: ${stderr || `exitCode=${fmtProc.exitCode}`}`,
+        );
+      }
+    }
+
+    const outputs: Record<string, string> = {};
+    for (const fileName of EXPORT_ARTIFACT_FILES) {
+      outputs[fileName] = readFileSync(
+        path.resolve(targetDir, fileName),
+        "utf8",
+      ).replace(/\r\n/g, "\n");
+    }
+    return outputs;
+  } finally {
+    if (!shouldWrite) {
+      rmSync(targetDir, { recursive: true, force: true });
+    }
+  }
+}
+
+if (import.meta.main) {
+  try {
+    const outputs = await buildNodeCompatibleExports();
+    const names = Object.keys(outputs).join(", ");
+    console.log(
+      `✅ Node/Bun 互換 ESM エクスポートを生成しました (dist/): ${names}`,
+    );
+  } catch (err) {
+    console.error(
+      `[build:exports][エラー] ${err instanceof Error ? err.message : String(err)}`,
+    );
+    process.exit(1);
+  }
+}
