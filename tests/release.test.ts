@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -10,13 +11,16 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   assertConsistentVersions,
+  buildPostBumpSteps,
   buildPreflightSteps,
+  captureFileSnapshots,
   computeNextVersion,
   detectVersionTargets,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
   replaceJsonTopLevelVersion,
+  restoreFileSnapshots,
   runRelease,
   runReleaseCli,
 } from "../tools/release.ts";
@@ -350,6 +354,276 @@ describe("release: Git 統合回帰テスト", () => {
       expect(() => runReleaseCli(["pre", "--dryrun"])).toThrow(
         /未知のオプション/,
       );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
+  test("bun fmt コマンド生成に --no-script が含まれない（check:ci 無し／有り両対応）", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-postbump-"));
+    try {
+      // 1. check:ci が無い場合: bun fmt と bun fmt --check の両方に --no-script が付かない
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({ name: "no-check-ci", version: "1.0.0" }, null, 2),
+        "utf8",
+      );
+      const targets = detectVersionTargets(dir);
+      const stepsWithoutCheckCi = buildPostBumpSteps(
+        dir,
+        targets,
+        ["package.json", "README/CHANGELOG.md"],
+        false,
+      );
+
+      expect(stepsWithoutCheckCi.map((s) => s.cmd)).toEqual([
+        ["bun", "fmt", "package.json", "README/CHANGELOG.md"],
+        ["bun", "fmt", "--check", "package.json", "README/CHANGELOG.md"],
+      ]);
+      for (const step of stepsWithoutCheckCi) {
+        expect(step.cmd).not.toContain("--no-script");
+      }
+
+      // 2. skipCheck: true の場合は bun fmt のみ実行され --no-script が付かない
+      const stepsSkipCheck = buildPostBumpSteps(
+        dir,
+        targets,
+        ["package.json"],
+        true,
+      );
+      expect(stepsSkipCheck.map((s) => s.cmd)).toEqual([
+        ["bun", "fmt", "package.json"],
+      ]);
+      expect(stepsSkipCheck[0]?.cmd).not.toContain("--no-script");
+
+      // 3. check:ci がある場合は bun fmt 後に bun run check:ci が生成され --no-script が付かない
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify(
+          {
+            name: "with-check-ci",
+            version: "1.0.0",
+            scripts: { "check:ci": "bun check --no-script && bun fmt --check" },
+          },
+          null,
+          2,
+        ),
+        "utf8",
+      );
+      const stepsWithCheckCi = buildPostBumpSteps(
+        dir,
+        targets,
+        ["package.json"],
+        false,
+      );
+      expect(stepsWithCheckCi.map((s) => s.cmd)).toEqual([
+        ["bun", "fmt", "package.json"],
+        ["bun", "run", "check:ci"],
+      ]);
+      for (const step of stepsWithCheckCi) {
+        expect(step.cmd).not.toContain("--no-script");
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("release: スナップショットと途中失敗時ロールバック", () => {
+  test("captureFileSnapshots / restoreFileSnapshots で既存ファイル復元と新規ファイル削除が行われる", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-snapshot-"));
+    try {
+      const existingFile = path.join(dir, "package.json");
+      const originalRaw =
+        '{\r\n  "name": "snap",\r\n  "version": "1.0.0"\r\n}\r\n';
+      writeFileSync(existingFile, originalRaw, "utf8");
+
+      const createdFile = path.join(dir, "README", "nested", "CHANGELOG.md");
+      const snapshots = captureFileSnapshots([existingFile, createdFile]);
+
+      writeFileSync(existingFile, '{"version":"9.9.9"}\n', "utf8");
+      mkdirSync(path.dirname(createdFile), { recursive: true });
+      writeFileSync(createdFile, "# 更新履歴\n", "utf8");
+
+      restoreFileSnapshots(snapshots);
+
+      expect(readFileSync(existingFile, "utf8")).toBe(originalRaw);
+      expect(existsSync(createdFile)).toBe(false);
+      expect(existsSync(path.join(dir, "README", "nested"))).toBe(false);
+      expect(existsSync(path.join(dir, "README"))).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("事後検証失敗時にバージョンファイル群が復元され新規生成 CHANGELOG も削除される", () => {
+    const dir = createTempRepo("toolkit-dev-rollback-new-");
+    try {
+      const originalPkg = `${JSON.stringify(
+        {
+          name: "rollback-app",
+          version: "1.0.0",
+          scripts: {
+            "check:ci": "bun run ./fail-check.ts",
+          },
+          toolkitDev: {
+            release: {
+              preflight: [],
+              changelogFile: "README/CHANGELOG.md",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      const originalTauri = `${JSON.stringify({ productName: "RollbackApp", version: "1.0.0" }, null, 2)}\n`;
+      const originalCargo =
+        '[package]\nname = "rollback-app"\nversion = "1.0.0"\n';
+
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      writeFileSync(
+        path.join(dir, "fail-check.ts"),
+        'throw new Error("post-bump check failed");\n',
+        "utf8",
+      );
+      mkdirSync(path.join(dir, "src-tauri"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "src-tauri", "tauri.conf.json"),
+        originalTauri,
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src-tauri", "Cargo.toml"),
+        originalCargo,
+        "utf8",
+      );
+
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: 初期構成を追加"]);
+
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/コマンド実行に失敗しました/);
+
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(
+        readFileSync(path.join(dir, "src-tauri", "tauri.conf.json"), "utf8"),
+      ).toBe(originalTauri);
+      expect(
+        readFileSync(path.join(dir, "src-tauri", "Cargo.toml"), "utf8"),
+      ).toBe(originalCargo);
+      expect(existsSync(path.join(dir, "README", "CHANGELOG.md"))).toBe(false);
+      expect(existsSync(path.join(dir, "README"))).toBe(false);
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("既存 CHANGELOG 更新後の事後検証失敗時も package.json と CHANGELOG が元内容へ復元される", () => {
+    const dir = createTempRepo("toolkit-dev-rollback-existing-");
+    try {
+      const originalPkg = `${JSON.stringify(
+        {
+          name: "rollback-existing",
+          version: "1.0.0",
+          scripts: {
+            "check:ci": "bun run ./fail-check.ts",
+          },
+          toolkitDev: {
+            release: {
+              preflight: [],
+              changelogFile: "README/CHANGELOG.md",
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      const originalChangelog = "# 更新履歴\n\n## [1.0.0] - 2026-01-01\n";
+
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      writeFileSync(
+        path.join(dir, "fail-check.ts"),
+        'throw new Error("post-bump check failed");\n',
+        "utf8",
+      );
+      mkdirSync(path.join(dir, "README"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "README", "CHANGELOG.md"),
+        originalChangelog,
+        "utf8",
+      );
+
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: 既存履歴付き構成を追加"]);
+
+      expect(() =>
+        runRelease({
+          command: "minor",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/コマンド実行に失敗しました/);
+
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(
+        readFileSync(path.join(dir, "README", "CHANGELOG.md"), "utf8"),
+      ).toBe(originalChangelog);
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("複数ファイル書き換え途中でエラーになった場合も先行変更ファイルが元状態へ復元される", () => {
+    const dir = createTempRepo("toolkit-dev-rollback-partial-");
+    try {
+      const originalPkg = `${JSON.stringify({ name: "partial-pkg", version: "1.0.0" }, null, 2)}\n`;
+      const brokenTauri = `${JSON.stringify({ productName: "Broken" }, null, 2)}\n`;
+
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      mkdirSync(path.join(dir, "src-tauri"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "src-tauri", "tauri.conf.json"),
+        brokenTauri,
+        "utf8",
+      );
+
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: 途中失敗検証用ファイル"]);
+
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).toThrow(/トップレベル "version" フィールドが見つかりません/);
+
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(
+        readFileSync(path.join(dir, "src-tauri", "tauri.conf.json"), "utf8"),
+      ).toBe(brokenTauri);
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

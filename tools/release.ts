@@ -12,7 +12,15 @@
  *   4. 既存タグ重複チェック・Tauri Updater pubkey 未設定警告・注釈付きタグ作成＆push
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { generateChangelogFile } from "./changelog.ts";
 import { parseCliArgs } from "./cliArgs.ts";
@@ -540,36 +548,184 @@ function runPreflightChecks(
   }
 }
 
-function runPostBumpFormatAndCheck(
+/** バージョン更新後の整形・検証ステップ定義 */
+export interface PostBumpStep {
+  cmd: string[];
+  cwd: string;
+  description: string;
+}
+
+/** ロールバック用の単一ファイルスナップショット */
+export interface FileSnapshot {
+  filePath: string;
+  existed: boolean;
+  content: Buffer | null;
+  /** スナップショット取得時点で存在しなかった作成対象ディレクトリ（子から親の順） */
+  createdDirs: string[];
+}
+
+function collectMissingParentDirs(filePath: string): string[] {
+  const missing: string[] = [];
+  let current = path.dirname(path.resolve(filePath));
+  while (!existsSync(current)) {
+    missing.push(current);
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  return missing;
+}
+
+/**
+ * 書き換え・新規生成される可能性があるファイル群の実行前状態をメモリへ保存する
+ */
+export function captureFileSnapshots(
+  filePaths: readonly (string | null | undefined)[],
+): FileSnapshot[] {
+  const seen = new Set<string>();
+  const snapshots: FileSnapshot[] = [];
+
+  for (const rawPath of filePaths) {
+    if (!rawPath) continue;
+    const filePath = path.resolve(rawPath);
+    if (seen.has(filePath)) continue;
+    seen.add(filePath);
+
+    const existed = existsSync(filePath);
+    snapshots.push({
+      filePath,
+      existed,
+      content: existed ? readFileSync(filePath) : null,
+      createdDirs: existed ? [] : collectMissingParentDirs(filePath),
+    });
+  }
+
+  return snapshots;
+}
+
+/**
+ * 保存したスナップショットから全対象ファイルを元状態へ復元（または新規ファイルを削除）する
+ */
+export function restoreFileSnapshots(snapshots: readonly FileSnapshot[]): void {
+  const errors: Error[] = [];
+  const dirsToCleanup: string[] = [];
+
+  for (const snapshot of snapshots) {
+    try {
+      if (snapshot.existed) {
+        mkdirSync(path.dirname(snapshot.filePath), { recursive: true });
+        writeFileSync(snapshot.filePath, snapshot.content ?? Buffer.alloc(0));
+      } else {
+        if (existsSync(snapshot.filePath)) {
+          rmSync(snapshot.filePath, { force: true });
+        }
+        dirsToCleanup.push(...snapshot.createdDirs);
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  // 深い階層のディレクトリから順に、空の場合のみ安全に削除する
+  const seenDirs = new Set<string>();
+  const sortedDirs = dirsToCleanup
+    .filter((dir) => {
+      if (seenDirs.has(dir)) return false;
+      seenDirs.add(dir);
+      return true;
+    })
+    .sort((a, b) => b.length - a.length);
+
+  for (const dir of sortedDirs) {
+    try {
+      if (existsSync(dir) && readdirSync(dir).length === 0) {
+        rmdirSync(dir);
+      }
+    } catch (err) {
+      errors.push(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
+
+  if (errors.length > 0) {
+    const detail = errors.map((e) => e.message).join("; ");
+    throw new Error(`ファイルロールバック中にエラーが発生しました: ${detail}`);
+  }
+}
+
+function unstageFilesQuietly(cwd: string, relPaths: readonly string[]): void {
+  if (relPaths.length === 0) return;
+  const hasHead =
+    Bun.spawnSync(["git", "rev-parse", "--verify", "HEAD"], {
+      cwd,
+      stdout: "ignore",
+      stderr: "ignore",
+    }).exitCode === 0;
+  const cmd = hasHead
+    ? ["git", "reset", "-q", "HEAD", "--", ...relPaths]
+    : ["git", "rm", "--cached", "-q", "--ignore-unmatch", "--", ...relPaths];
+  Bun.spawnSync(cmd, {
+    cwd,
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+}
+
+/**
+ * バージョン更新・CHANGELOG 生成後に実行するフォーマット・検証コマンド一覧を構築する
+ */
+export function buildPostBumpSteps(
   cwd: string,
   targets: DetectedVersionTargets,
   stagedFiles: readonly string[],
   skipCheck: boolean,
-): void {
-  if (!targets.packageJsonPath) return;
+): PostBumpStep[] {
+  if (!targets.packageJsonPath) return [];
 
+  const steps: PostBumpStep[] = [];
   const fmtTargets = stagedFiles.filter((file) =>
     /\.(?:json|md|ts|tsx|js|jsx|mjs|cjs|yml|yaml|css|scss|html)$/i.test(file),
   );
   if (fmtTargets.length > 0) {
-    console.log(
-      `[release] 更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
-    );
-    runCmd(["bun", "fmt", "--no-script", ...fmtTargets], { cwd });
+    steps.push({
+      cmd: ["bun", "fmt", ...fmtTargets],
+      cwd,
+      description: `更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
+    });
   }
 
-  if (skipCheck) return;
+  if (skipCheck) return steps;
 
   const pkg = JSON.parse(readFileSync(targets.packageJsonPath, "utf8")) as {
     scripts?: Record<string, string>;
   };
   const scripts = pkg.scripts ?? {};
   if (scripts["check:ci"]) {
-    console.log("[release] 更新後の最終検証: bun run check:ci...");
-    runCmd(["bun", "run", "check:ci"], { cwd });
+    steps.push({
+      cmd: ["bun", "run", "check:ci"],
+      cwd,
+      description: "更新後の最終検証: bun run check:ci...",
+    });
   } else if (fmtTargets.length > 0) {
-    console.log("[release] 更新後の最終検証: bun fmt --check...");
-    runCmd(["bun", "fmt", "--no-script", "--check", ...fmtTargets], { cwd });
+    steps.push({
+      cmd: ["bun", "fmt", "--check", ...fmtTargets],
+      cwd,
+      description: "更新後の最終検証: bun fmt --check...",
+    });
+  }
+
+  return steps;
+}
+
+function runPostBumpFormatAndCheck(
+  cwd: string,
+  targets: DetectedVersionTargets,
+  stagedFiles: readonly string[],
+  skipCheck: boolean,
+): void {
+  const steps = buildPostBumpSteps(cwd, targets, stagedFiles, skipCheck);
+  for (const step of steps) {
+    console.log(`[release] ${step.description}`);
+    runCmd(step.cmd, { cwd: step.cwd });
   }
 }
 
@@ -710,86 +866,112 @@ export function runRelease(options: ReleaseOptions): void {
         ? "README/CHANGELOG.md"
         : null;
 
-  if (options.dryRun) {
-    const planned = [...targetRelPaths];
-    if (
-      cargoLockPath &&
-      cargoLockRel &&
-      existsSync(cargoLockPath) &&
-      isGitTracked(cwd, cargoLockRel)
-    ) {
-      planned.push(cargoLockRel);
-    }
-    if (changelogRel) {
-      planned.push(changelogRel);
-    }
-    console.log(
-      `[release][dry-run] 更新予定ファイル: ${planned.join(", ")} (${currentVersion} -> ${nextVersion})`,
-    );
-    return;
-  }
-
-  if (targets.packageJsonPath) {
-    const raw = readFileSync(targets.packageJsonPath, "utf8");
-    writeFileSync(
-      targets.packageJsonPath,
-      replaceJsonTopLevelVersion(raw, nextVersion),
-      "utf8",
-    );
-  }
-
-  if (targets.tauriConfPath) {
-    const raw = readFileSync(targets.tauriConfPath, "utf8");
-    writeFileSync(
-      targets.tauriConfPath,
-      replaceJsonTopLevelVersion(raw, nextVersion),
-      "utf8",
-    );
-  }
-
-  if (targets.cargoTomlPath) {
-    const raw = readFileSync(targets.cargoTomlPath, "utf8");
-    writeFileSync(
-      targets.cargoTomlPath,
-      replaceCargoTomlVersion(raw, nextVersion),
-      "utf8",
-    );
-  }
-
-  const filesToStage = [...targetRelPaths];
-  if (
+  const shouldSyncCargoLock = Boolean(
     targets.cargoDir &&
     targets.crateName &&
     cargoLockPath &&
     cargoLockRel &&
     existsSync(cargoLockPath) &&
-    isGitTracked(cwd, cargoLockRel)
-  ) {
-    console.log(
-      `[release] Cargo.lock (${targets.crateName}) を同期しています...`,
-    );
-    runCmd(["cargo", "update", "-p", targets.crateName], {
-      cwd: targets.cargoDir,
-    });
+    isGitTracked(cwd, cargoLockRel),
+  );
+  const changelogPath = changelogRel ? path.resolve(cwd, changelogRel) : null;
+
+  const filesToStage = [...targetRelPaths];
+  if (shouldSyncCargoLock && cargoLockRel) {
     filesToStage.push(cargoLockRel);
   }
-
   if (changelogRel) {
-    console.log(`[release] ${changelogRel} を最新化しています...`);
-    generateChangelogFile({
-      cwd,
-      outputFile: changelogRel,
-      pendingReleaseTag: `v${nextVersion}`,
-    });
     filesToStage.push(changelogRel);
   }
 
-  runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
+  if (options.dryRun) {
+    console.log(
+      `[release][dry-run] 更新予定ファイル: ${filesToStage.join(", ")} (${currentVersion} -> ${nextVersion})`,
+    );
+    return;
+  }
 
-  runCmd(["git", "add", ...filesToStage], { cwd });
-  runCmd(["git", "commit", "-m", `Dev: バージョンを v${nextVersion} へ更新`], {
-    cwd,
-  });
+  const snapshots = captureFileSnapshots([
+    targets.packageJsonPath,
+    targets.tauriConfPath,
+    targets.cargoTomlPath,
+    shouldSyncCargoLock ? cargoLockPath : null,
+    changelogPath,
+  ]);
+
+  let staged = false;
+  try {
+    if (targets.packageJsonPath) {
+      const raw = readFileSync(targets.packageJsonPath, "utf8");
+      writeFileSync(
+        targets.packageJsonPath,
+        replaceJsonTopLevelVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+
+    if (targets.tauriConfPath) {
+      const raw = readFileSync(targets.tauriConfPath, "utf8");
+      writeFileSync(
+        targets.tauriConfPath,
+        replaceJsonTopLevelVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+
+    if (targets.cargoTomlPath) {
+      const raw = readFileSync(targets.cargoTomlPath, "utf8");
+      writeFileSync(
+        targets.cargoTomlPath,
+        replaceCargoTomlVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+
+    if (shouldSyncCargoLock && targets.cargoDir && targets.crateName) {
+      console.log(
+        `[release] Cargo.lock (${targets.crateName}) を同期しています...`,
+      );
+      runCmd(["cargo", "update", "-p", targets.crateName], {
+        cwd: targets.cargoDir,
+      });
+    }
+
+    if (changelogRel) {
+      console.log(`[release] ${changelogRel} を最新化しています...`);
+      generateChangelogFile({
+        cwd,
+        outputFile: changelogRel,
+        pendingReleaseTag: `v${nextVersion}`,
+      });
+    }
+
+    runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
+
+    runCmd(["git", "add", ...filesToStage], { cwd });
+    staged = true;
+    runCmd(
+      ["git", "commit", "-m", `Dev: バージョンを v${nextVersion} へ更新`],
+      {
+        cwd,
+      },
+    );
+  } catch (err) {
+    if (staged) {
+      unstageFilesQuietly(cwd, filesToStage);
+    }
+    try {
+      restoreFileSnapshots(snapshots);
+      console.error(
+        "[release] 処理中にエラーが発生したため、変更したファイルを元の状態へロールバックしました。",
+      );
+    } catch (rollbackErr) {
+      console.error(
+        `[release][警告] ロールバックに失敗しました: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+      );
+    }
+    throw err;
+  }
   console.log(
     `[release] バージョン更新コミット v${nextVersion} を作成しました。`,
   );

@@ -50,18 +50,23 @@ export {
 } from "./tools/context.ts";
 export {
   assertConsistentVersions,
+  buildPostBumpSteps,
   buildPreflightSteps,
+  captureFileSnapshots,
   computeNextVersion,
   detectVersionTargets,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
   replaceJsonTopLevelVersion,
+  restoreFileSnapshots,
   runRelease,
   runReleaseCli,
   type BumpCommand,
   type DetectedVersionTargets,
+  type FileSnapshot,
   type ParsedVersion,
+  type PostBumpStep,
   type PreflightStep,
   type ReleaseOptions,
 } from "./tools/release.ts";
