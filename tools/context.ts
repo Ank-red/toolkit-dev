@@ -8,6 +8,7 @@
 
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 
 /** 既定の対象拡張子とシンタックスハイライト言語の対応表 */
@@ -48,6 +49,28 @@ export const DEFAULT_EXTRA_IGNORE: readonly string[] = [
   "Cargo.lock",
   ".release-notes.md",
 ];
+
+/** サブディレクトリ内も含め basename マッチで除外する既定のロックファイル名 */
+export const DEFAULT_IGNORE_BASENAMES: ReadonlySet<string> = new Set([
+  "bun.lockb",
+  "bun.lock",
+  "package-lock.json",
+  "Cargo.lock",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+]);
+
+/**
+ * 本文内の最長連続バッククォート数 + 1（最低 3）の安全なコードフェンス文字列を生成する
+ */
+export function buildMarkdownFence(content: string): string {
+  let maxRun = 0;
+  for (const match of content.matchAll(/`+/g)) {
+    const len = match[0].length;
+    if (len > maxRun) maxRun = len;
+  }
+  return "`".repeat(Math.max(3, maxRun + 1));
+}
 
 /** コンテキスト生成オプション */
 export interface GenerateContextOptions {
@@ -125,6 +148,7 @@ export function filterTargetFiles(
       const ext = path.extname(filePath).toLowerCase();
       if (!(ext in options.extLangMap)) return false;
 
+      if (DEFAULT_IGNORE_BASENAMES.has(base)) return false;
       if (options.ignoreBasenames.has(base)) return false;
 
       const isExtraIgnored = options.extraIgnore.some(
@@ -147,8 +171,11 @@ export async function generateContextMarkdown(
   const repoName = path.basename(cwd);
   const outputFile =
     options.outputFile ?? config?.outputFile ?? `context_${repoName}.md`;
+  const normalizedOutputFile = outputFile
+    .replace(/\\/g, "/")
+    .replace(/^(?:\.\/)+/, "");
   const maxFileSizeKb = options.maxFileSizeKb ?? config?.maxFileSizeKb ?? 256;
-  const maxBytes = maxFileSizeKb * 1024;
+  const maxBytes = maxFileSizeKb > 0 ? maxFileSizeKb * 1024 : Infinity;
 
   const extLangMap: Record<string, string> = {
     ...DEFAULT_EXT_LANG_MAP,
@@ -160,7 +187,7 @@ export async function generateContextMarkdown(
     ...DEFAULT_EXTRA_IGNORE,
     ...(config?.extraIgnore ?? []),
     ...(options.extraIgnore ?? []),
-    outputFile,
+    normalizedOutputFile,
   ];
 
   const ignoreBasenames = new Set<string>([
@@ -210,7 +237,7 @@ export async function generateContextMarkdown(
     const lang = extLangMap[ext] ?? "";
     const content = await file.text();
 
-    const fence = content.includes("```") ? "````" : "```";
+    const fence = buildMarkdownFence(content);
     output += `## ${relPath}\n\n${fence}${lang}\n${content.trimEnd()}\n${fence}\n\n`;
     fileCount++;
   }
@@ -220,22 +247,6 @@ export async function generateContextMarkdown(
   console.log(`✅ ${fileCount} 個のファイルを ${outputFile} に出力しました`);
 
   return { outputPath, fileCount, skippedFiles };
-}
-
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx < 0) return undefined;
-  return args[idx + 1];
-}
-
-function getAllFlagValues(args: string[], flag: string): string[] {
-  const values: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === flag && args[i + 1] !== undefined) {
-      values.push(args[i + 1] as string);
-    }
-  }
-  return values;
 }
 
 /**
@@ -249,7 +260,7 @@ export async function runContextCli(argv: string[]): Promise<void> {
         "",
         "オプション:",
         "  --out <FILE>              出力先 Markdown ファイル名（既定: context_<ディレクトリ名>.md）",
-        "  --max-kb <KB>             1 ファイルあたりの上限サイズ KB（既定: 256）",
+        "  --max-kb <KB>             1 ファイルあたりの上限サイズ KB（既定: 256、0 で無制限）",
         "  --ignore <PATTERN>        追加除外パターン（複数回指定可）",
         "  --ignore-basename <NAME>  除外ファイル名（複数回指定可）",
         "  --cwd <DIR>               対象リポジトリディレクトリ（既定: カレントディレクトリ）",
@@ -258,20 +269,29 @@ export async function runContextCli(argv: string[]): Promise<void> {
     return;
   }
 
-  const cwd = getFlagValue(argv, "--cwd") ?? process.cwd();
-  const outputFile = getFlagValue(argv, "--out");
-  const maxKbRaw = getFlagValue(argv, "--max-kb");
-  const maxFileSizeKb = maxKbRaw ? Number(maxKbRaw) : undefined;
-  const extraIgnore = getAllFlagValues(argv, "--ignore");
-  const ignoreBasenames = getAllFlagValues(argv, "--ignore-basename");
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: ["--help", "-h"],
+    valueFlags: ["--cwd", "--out", "--max-kb"],
+    multiValueFlags: ["--ignore", "--ignore-basename"],
+  });
+
+  if (parsed.positionals.length > 0) {
+    throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
+  }
+
+  const cwd = parsed.values.get("--cwd") ?? process.cwd();
+  const outputFile = parsed.values.get("--out");
+  const maxFileSizeKb = parseNonNegativeNumberOption(
+    parsed.values.get("--max-kb"),
+    "--max-kb",
+  );
+  const extraIgnore = parsed.multiValues.get("--ignore") ?? [];
+  const ignoreBasenames = parsed.multiValues.get("--ignore-basename") ?? [];
 
   await generateContextMarkdown({
     cwd,
     outputFile,
-    maxFileSizeKb:
-      maxFileSizeKb && Number.isFinite(maxFileSizeKb)
-        ? maxFileSizeKb
-        : undefined,
+    maxFileSizeKb,
     extraIgnore: extraIgnore.length > 0 ? extraIgnore : undefined,
     ignoreBasenames: ignoreBasenames.length > 0 ? ignoreBasenames : undefined,
   });

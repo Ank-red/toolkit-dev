@@ -3,10 +3,13 @@ export {
   CATEGORY_TITLES,
   classifyCommitSubject,
   collectGitChangelog,
+  detectRepoUrlFromCargoToml,
+  extractSemverTag,
   formatChangelogMarkdown,
   generateChangelogFile,
   HIDDEN_PREFIXES,
   IGNORED_STANDALONE_SUBJECT,
+  parseRepoUrlFromCargoToml,
   runChangelogCli,
   toFlatChangelogEntries,
   type ChangelogCategory,
@@ -20,6 +23,12 @@ export {
   type GenerateChangelogFileResult,
 } from "./tools/changelog.ts";
 export {
+  parseCliArgs,
+  parseNonNegativeNumberOption,
+  type CliArgSpec,
+  type ParsedCliArgs,
+} from "./tools/cliArgs.ts";
+export {
   loadToolkitDevConfig,
   type ChangelogConfig,
   type ContextConfig,
@@ -28,8 +37,10 @@ export {
   type ToolkitDevConfig,
 } from "./tools/config.ts";
 export {
+  buildMarkdownFence,
   DEFAULT_EXT_LANG_MAP,
   DEFAULT_EXTRA_IGNORE,
+  DEFAULT_IGNORE_BASENAMES,
   filterTargetFiles,
   generateContextMarkdown,
   isForbiddenSecretPath,
@@ -38,6 +49,8 @@ export {
   type GenerateContextResult,
 } from "./tools/context.ts";
 export {
+  assertConsistentVersions,
+  buildPreflightSteps,
   computeNextVersion,
   detectVersionTargets,
   parseSemver,
@@ -49,8 +62,10 @@ export {
   type BumpCommand,
   type DetectedVersionTargets,
   type ParsedVersion,
+  type PreflightStep,
   type ReleaseOptions,
 } from "./tools/release.ts";
+export { assertValidPreTag, PRE_TAG_PATTERN } from "./tools/semver.ts";
 export {
   formatReleaseNotes,
   generateReleaseNotesFromGit,

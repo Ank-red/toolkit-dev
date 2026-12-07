@@ -34,6 +34,29 @@ describe("vite: extractAppMeta / createAppDefines", () => {
     });
     expect(defines.__APP_TITLE__).toBe('"MoneyKeeper Custom"');
     expect(defines.__APP_VERSION__).toBe('"0.1.4"');
+    expect(defines.__APP_REPOSITORY_NAME__).toBe('"money-keeper"');
     expect(defines.__APP_CHANGELOG__).toBeUndefined();
+  });
+
+  test("repository.url の末尾スラッシュを除去してリポジトリ名を正しく抽出する", () => {
+    const meta = extractAppMeta({
+      name: "fallback-name",
+      repository: {
+        type: "git",
+        url: "https://github.com/Ank-red/money-keeper///",
+      },
+    });
+    expect(meta.APP_REPOSITORY_URL).toBe(
+      "https://github.com/Ank-red/money-keeper",
+    );
+    expect(meta.APP_REPOSITORY_NAME).toBe("money-keeper");
+
+    const defines = createAppDefines({
+      packageJson: {
+        name: "fallback-name",
+        repository: "git+https://github.com/Ank-red/sample-app.git/",
+      },
+    });
+    expect(defines.__APP_REPOSITORY_NAME__).toBe('"sample-app"');
   });
 });

@@ -14,8 +14,10 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { parseSemver } from "./release.ts";
-import { isPrereleaseTag } from "./releaseNotes.ts";
+import { parseCliArgs } from "./cliArgs.ts";
+import { compareSemver, parseSemver } from "./semver.ts";
+
+export { compareSemver };
 
 /** 互換タグ選択オプション */
 export interface SelectLatestTagOptions {
@@ -90,11 +92,14 @@ const PKG_GIT_HTTPS_SPEC_RE =
 const CARGO_DEP_SECTION_RE =
   /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\]$/;
 
+const CARGO_DEP_SUBTABLE_RE =
+  /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\.([A-Za-z0-9_-]+)\]$/;
+
 const CARGO_GIT_RE =
-  /\bgit\s*=\s*"(https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?)"/;
+  /\bgit\s*=\s*["'](https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?)["']/;
 
 const CARGO_TAG_RE =
-  /\btag\s*=\s*"(v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?)"/;
+  /\btag\s*=\s*["'](v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?)["']/;
 
 function stripLeadingV(version: string): string {
   return version.trim().replace(/^v/, "");
@@ -104,31 +109,55 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * 2 つの SemVer 文字列（先頭 `v` あり/なし両対応）を SemVer 2.0.0 準拠で比較する
- *
- * - `a < b` なら負数、`a === b` なら `0`、`a > b` なら正数を返す
- * - 同一 `major.minor.patch` では安定版 > プレリリース
- */
-export function compareSemver(a: string, b: string): number {
-  const va = parseSemver(stripLeadingV(a));
-  const vb = parseSemver(stripLeadingV(b));
+function stripTomlInlineComment(line: string): string {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "\\" && inDouble) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (ch === "#" && !inSingle && !inDouble) {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
 
-  if (va.major !== vb.major) return va.major - vb.major;
-  if (va.minor !== vb.minor) return va.minor - vb.minor;
-  if (va.patch !== vb.patch) return va.patch - vb.patch;
-
-  const aIsStable = va.preTag === null;
-  const bIsStable = vb.preTag === null;
-  if (aIsStable && bIsStable) return 0;
-  if (aIsStable) return 1;
-  if (bIsStable) return -1;
-
-  const aTag = va.preTag ?? "";
-  const bTag = vb.preTag ?? "";
-  if (aTag !== bTag) return aTag < bTag ? -1 : 1;
-
-  return (va.preNum ?? 0) - (vb.preNum ?? 0);
+function countBraceDelta(line: string): number {
+  const code = stripTomlInlineComment(line);
+  let delta = 0;
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < code.length; i++) {
+    const ch = code[i];
+    if (ch === "\\" && inDouble) {
+      i++;
+      continue;
+    }
+    if (ch === "'" && !inDouble) {
+      inSingle = !inSingle;
+      continue;
+    }
+    if (ch === '"' && !inSingle) {
+      inDouble = !inDouble;
+      continue;
+    }
+    if (!inSingle && !inDouble) {
+      if (ch === "{") delta++;
+      else if (ch === "}") delta--;
+    }
+  }
+  return delta;
 }
 
 /**
@@ -142,7 +171,7 @@ export function selectLatestCompatibleTag(
   const normalizedCurrent = currentTag.trim();
   const currentParsed = parseSemver(stripLeadingV(normalizedCurrent));
   const allowPrerelease =
-    isPrereleaseTag(normalizedCurrent) || options.includePrerelease === true;
+    currentParsed.preTag !== null || options.includePrerelease === true;
   const allowMajor = options.allowMajor === true;
 
   let best: string | null = null;
@@ -278,47 +307,117 @@ export function replacePinnedPackageJsonTag(
 }
 
 /**
- * `Cargo.toml` 内の GitHub タグ固定依存（`git = "https://github.com/..."` かつ `tag = "v..."`）を検出する
+ * `Cargo.toml` 内の GitHub タグ固定依存（単一行/複数行インラインテーブルおよび `[dependencies.<name>]` 形式）を検出する
  */
 export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
   const lines = cargoContent.split(/\r?\n/);
   const results: PinnedCargoDep[] = [];
-  let inDepSection = false;
+
+  let mode: "none" | "section" | "subtable" = "none";
+  let subtableName: string | null = null;
+  let subtableGit: string | null = null;
+  let subtableTag: string | null = null;
+
+  let inlineName: string | null = null;
+  let inlineBuffer = "";
+  let inlineBraceDepth = 0;
+
+  const pushIfValid = (name: string, rawUrl: string, tag: string) => {
+    const gitUrl = rawUrl.endsWith(".git") ? rawUrl : `${rawUrl}.git`;
+    results.push({ name, gitUrl, currentTag: tag });
+  };
+
+  const flushSubtable = () => {
+    if (subtableName && subtableGit && subtableTag) {
+      pushIfValid(subtableName, subtableGit, subtableTag);
+    }
+    subtableName = null;
+    subtableGit = null;
+    subtableTag = null;
+  };
+
+  const flushInline = () => {
+    if (inlineName) {
+      const gitMatch = CARGO_GIT_RE.exec(inlineBuffer);
+      const tagMatch = CARGO_TAG_RE.exec(inlineBuffer);
+      if (gitMatch?.[1] && tagMatch?.[1]) {
+        pushIfValid(inlineName, gitMatch[1], tagMatch[1]);
+      }
+    }
+    inlineName = null;
+    inlineBuffer = "";
+    inlineBraceDepth = 0;
+  };
 
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
 
-    if (trimmed.startsWith("[")) {
-      inDepSection = CARGO_DEP_SECTION_RE.test(trimmed);
+    if (inlineName === null && trimmed.startsWith("[")) {
+      flushSubtable();
+      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
+      if (subMatch?.[1]) {
+        mode = "subtable";
+        subtableName = subMatch[1];
+      } else if (CARGO_DEP_SECTION_RE.test(trimmed)) {
+        mode = "section";
+      } else {
+        mode = "none";
+      }
       continue;
     }
 
-    if (!inDepSection) continue;
+    if (mode === "subtable") {
+      const code = stripTomlInlineComment(trimmed);
+      const gitMatch = CARGO_GIT_RE.exec(code);
+      if (gitMatch?.[1]) subtableGit = gitMatch[1];
+      const tagMatch = CARGO_TAG_RE.exec(code);
+      if (tagMatch?.[1]) subtableTag = tagMatch[1];
+      continue;
+    }
 
-    const eqIdx = trimmed.indexOf("=");
+    if (mode !== "section") continue;
+
+    if (inlineName !== null) {
+      inlineBuffer += ` ${stripTomlInlineComment(trimmed)}`;
+      inlineBraceDepth += countBraceDelta(trimmed);
+      if (inlineBraceDepth <= 0) {
+        flushInline();
+      }
+      continue;
+    }
+
+    const code = stripTomlInlineComment(trimmed);
+    const eqIdx = code.indexOf("=");
     if (eqIdx < 0) continue;
-    const depName = trimmed.slice(0, eqIdx).trim();
+    const depName = code.slice(0, eqIdx).trim();
     if (!depName || depName.includes(" ")) continue;
 
-    const gitMatch = CARGO_GIT_RE.exec(trimmed);
-    const tagMatch = CARGO_TAG_RE.exec(trimmed);
+    const rhs = code.slice(eqIdx + 1);
+    const braceDelta = countBraceDelta(rhs);
+    if (braceDelta > 0) {
+      inlineName = depName;
+      inlineBuffer = rhs;
+      inlineBraceDepth = braceDelta;
+      continue;
+    }
+
+    const gitMatch = CARGO_GIT_RE.exec(rhs);
+    const tagMatch = CARGO_TAG_RE.exec(rhs);
     if (gitMatch?.[1] && tagMatch?.[1]) {
-      const rawUrl = gitMatch[1];
-      const gitUrl = rawUrl.endsWith(".git") ? rawUrl : `${rawUrl}.git`;
-      results.push({
-        name: depName,
-        gitUrl,
-        currentTag: tagMatch[1],
-      });
+      pushIfValid(depName, gitMatch[1], tagMatch[1]);
     }
   }
 
+  flushSubtable();
+  flushInline();
   return results;
 }
 
 /**
- * `Cargo.toml` 文字列内の指定依存行の `tag = "<oldTag>"` のみをピンポイント置換する
+ * `Cargo.toml` 文字列内の指定依存の `tag = "<oldTag>"` のみをピンポイント置換する
+ *
+ * 単一行インラインテーブル・複数行インラインテーブル・`[dependencies.<name>]` サブテーブルのすべてに対応する。
  */
 export function replacePinnedCargoTag(
   cargoContent: string,
@@ -327,27 +426,76 @@ export function replacePinnedCargoTag(
   nextTag: string,
 ): string {
   const lines = cargoContent.split(/\r?\n/);
-  let inDepSection = false;
+  let mode: "none" | "section" | "subtable" = "none";
+  let currentSubtableName: string | null = null;
+  let inTargetInline = false;
+  let inlineBraceDepth = 0;
   let replaced = false;
 
   const depLineRe = new RegExp(`^\\s*${escapeRegExp(depName)}\\s*=`);
-  const tagValueRe = new RegExp(`(\\btag\\s*=\\s*")${escapeRegExp(oldTag)}(")`);
+  const tagValueRe = new RegExp(
+    `(\\btag\\s*=\\s*["'])${escapeRegExp(oldTag)}(["'])`,
+  );
 
   const updatedLines = lines.map((line) => {
     const trimmed = line.trim();
-    if (trimmed.startsWith("[")) {
-      inDepSection = CARGO_DEP_SECTION_RE.test(trimmed);
+    if (!inTargetInline && trimmed.startsWith("[")) {
+      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
+      if (subMatch?.[1]) {
+        mode = "subtable";
+        currentSubtableName = subMatch[1];
+      } else if (CARGO_DEP_SECTION_RE.test(trimmed)) {
+        mode = "section";
+        currentSubtableName = null;
+      } else {
+        mode = "none";
+        currentSubtableName = null;
+      }
       return line;
     }
 
-    if (
-      inDepSection &&
-      !trimmed.startsWith("#") &&
-      depLineRe.test(line) &&
-      tagValueRe.test(line)
-    ) {
-      replaced = true;
-      return line.replace(tagValueRe, `$1${nextTag}$2`);
+    if (trimmed.startsWith("#")) {
+      return line;
+    }
+
+    if (mode === "subtable" && currentSubtableName === depName) {
+      if (tagValueRe.test(line)) {
+        replaced = true;
+        return line.replace(tagValueRe, `$1${nextTag}$2`);
+      }
+      return line;
+    }
+
+    if (mode === "section") {
+      if (inTargetInline) {
+        let nextLine = line;
+        if (tagValueRe.test(line)) {
+          replaced = true;
+          nextLine = line.replace(tagValueRe, `$1${nextTag}$2`);
+        }
+        inlineBraceDepth += countBraceDelta(line);
+        if (inlineBraceDepth <= 0) {
+          inTargetInline = false;
+          inlineBraceDepth = 0;
+        }
+        return nextLine;
+      }
+
+      if (depLineRe.test(line)) {
+        const braceDelta = countBraceDelta(line);
+        if (tagValueRe.test(line)) {
+          replaced = true;
+          if (braceDelta > 0) {
+            inTargetInline = true;
+            inlineBraceDepth = braceDelta;
+          }
+          return line.replace(tagValueRe, `$1${nextTag}$2`);
+        }
+        if (braceDelta > 0) {
+          inTargetInline = true;
+          inlineBraceDepth = braceDelta;
+        }
+      }
     }
 
     return line;
@@ -441,6 +589,7 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
   const items: PinnedDepUpdateItem[] = [];
   let packageJsonUpdated = false;
   let cargoTomlUpdated = false;
+  const replacedPkgSpecs = new Set<string>();
 
   for (const dep of pkgDeps) {
     try {
@@ -453,12 +602,13 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
         console.log(
           `[update] package.json: ${dep.name} ${dep.currentTag} -> ${nextTag}`,
         );
-        if (!dryRun) {
+        if (!dryRun && !replacedPkgSpecs.has(dep.spec)) {
           pkgContent = replacePinnedPackageJsonTag(
             pkgContent,
             dep.spec,
             nextTag,
           );
+          replacedPkgSpecs.add(dep.spec);
           packageJsonUpdated = true;
         }
         items.push({
@@ -644,12 +794,6 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
   };
 }
 
-function getFlagValue(args: string[], flag: string): string | undefined {
-  const idx = args.indexOf(flag);
-  if (idx < 0) return undefined;
-  return args[idx + 1];
-}
-
 /**
  * CLI 引数をパースして `runUpdate` を実行する
  */
@@ -670,14 +814,30 @@ export function runUpdateCli(argv: string[]): void {
     return;
   }
 
-  const cwd = getFlagValue(argv, "--cwd") ?? process.cwd();
+  const parsed = parseCliArgs(argv, {
+    booleanFlags: [
+      "--dry-run",
+      "--pre",
+      "--major",
+      "--internal-only",
+      "--help",
+      "-h",
+    ],
+    valueFlags: ["--cwd"],
+  });
+
+  if (parsed.positionals.length > 0) {
+    throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
+  }
+
+  const cwd = parsed.values.get("--cwd") ?? process.cwd();
 
   runUpdate({
     cwd,
-    dryRun: argv.includes("--dry-run"),
-    includePrerelease: argv.includes("--pre"),
-    allowMajor: argv.includes("--major"),
-    internalOnly: argv.includes("--internal-only"),
+    dryRun: parsed.flags.has("--dry-run"),
+    includePrerelease: parsed.flags.has("--pre"),
+    allowMajor: parsed.flags.has("--major"),
+    internalOnly: parsed.flags.has("--internal-only"),
   });
 }
 

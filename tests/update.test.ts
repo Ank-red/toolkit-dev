@@ -82,6 +82,16 @@ describe("update: selectLatestCompatibleTag", () => {
       }),
     ).toBe("v2.0.0");
   });
+
+  test("任意のプレリリース識別子 (exp 等) でも候補フィルタと対称にプレリリース追従できる", () => {
+    expect(
+      selectLatestCompatibleTag("v1.0.0-exp.1", [
+        "v1.0.0-exp.1",
+        "v1.0.0-exp.2",
+        "v1.0.0-pre.1",
+      ]),
+    ).toBe("v1.0.0-pre.1");
+  });
 });
 
 describe("update: parseLsRemoteTags", () => {
@@ -189,5 +199,53 @@ ankred-core = { tag = "v0.2.0", git = "https://github.com/Ank-red/ankred-core" }
     expect(updated).toContain(
       'ankred-core = { tag = "v0.2.0", git = "https://github.com/Ank-red/ankred-core" }\r\n',
     );
+  });
+
+  test("複数行インラインテーブルおよび [dependencies.<name>] サブテーブル形式を検出・置換できる", () => {
+    const complexCargo = `[package]
+name = "complex-app"
+version = "1.0.0"
+
+[dependencies]
+multiline-dep = {
+  git = "https://github.com/Ank-red/multiline-dep.git",
+  tag = "v1.0.0-pre.1", # コメント維持
+  features = ["all"],
+}
+
+[dependencies.subtable-dep]
+git = "https://github.com/Ank-red/subtable-dep"
+tag = 'v0.3.0-pre.2'
+`;
+
+    expect(findPinnedCargoDeps(complexCargo)).toEqual([
+      {
+        name: "multiline-dep",
+        gitUrl: "https://github.com/Ank-red/multiline-dep.git",
+        currentTag: "v1.0.0-pre.1",
+      },
+      {
+        name: "subtable-dep",
+        gitUrl: "https://github.com/Ank-red/subtable-dep.git",
+        currentTag: "v0.3.0-pre.2",
+      },
+    ]);
+
+    const afterMultiline = replacePinnedCargoTag(
+      complexCargo,
+      "multiline-dep",
+      "v1.0.0-pre.1",
+      "v1.0.0-pre.2",
+    );
+    expect(afterMultiline).toContain('  tag = "v1.0.0-pre.2", # コメント維持');
+    expect(afterMultiline).toContain("tag = 'v0.3.0-pre.2'");
+
+    const afterSubtable = replacePinnedCargoTag(
+      afterMultiline,
+      "subtable-dep",
+      "v0.3.0-pre.2",
+      "v0.3.0",
+    );
+    expect(afterSubtable).toContain("tag = 'v0.3.0'");
   });
 });

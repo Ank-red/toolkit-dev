@@ -67,9 +67,11 @@ export function extractAppMeta(
   }
 
   const normalizedRepoUrl = rawRepoUrl
+    .trim()
     .replace(/^git\+/, "")
+    .replace(/\/+$/, "")
     .replace(/\.git$/, "")
-    .trim();
+    .replace(/\/+$/, "");
 
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
@@ -119,6 +121,7 @@ export function createAppDefines(
     __APP_AUTHOR_NAME__: JSON.stringify(meta.APP_AUTHOR_NAME),
     __APP_AUTHOR_URL__: JSON.stringify(meta.APP_AUTHOR_URL),
     __APP_REPOSITORY_URL__: JSON.stringify(meta.APP_REPOSITORY_URL),
+    __APP_REPOSITORY_NAME__: JSON.stringify(meta.APP_REPOSITORY_NAME),
     __APP_LICENSE__: JSON.stringify(meta.APP_LICENSE),
   };
 
