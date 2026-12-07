@@ -1,5 +1,13 @@
 # 更新履歴
 
+## [1.0.0-pre.6] - 2026-12-07
+
+### 🐛 修正
+
+- release.yml のタグ取得ガードと空白リリースノート判定を補強 ([`0055ca4`](https://github.com/Ank-red/toolkit-dev/commit/0055ca4))
+- release.ts の bun fmt 不正フラグを削除し失敗時ロールバックを実装 ([`a2de573`](https://github.com/Ank-red/toolkit-dev/commit/a2de573))
+- package.json の bin に toolkit-dev を追加し検証テストを整備 ([`cd0bf91`](https://github.com/Ank-red/toolkit-dev/commit/cd0bf91))
+
 ## [1.0.0-pre.5] - 2026-12-07
 
 ### ✨ 追加
