@@ -1,6 +1,20 @@
 # 更新履歴
 
-## [Unreleased]
+## [1.0.0-pre.5] - 2026-12-07
+
+### ✨ 追加
+
+- 共通 SemVer ユーティリティと厳格な CLI 引数パーサを追加 ([`41d532c`](https://github.com/Ank-red/toolkit-dev/commit/41d532c))
+
+### 🐛 修正
+
+- release.yml の workflow_dispatch タグ未存在検知と prerelease 上書きを修正 ([`eae1acd`](https://github.com/Ank-red/toolkit-dev/commit/eae1acd))
+- ank-update / ank-context / vite ヘルパーの境界値不具合を修正 ([`3a08c2e`](https://github.com/Ank-red/toolkit-dev/commit/3a08c2e))
+- ank-release-notes の初回安定版履歴欠落と空出力 0 バイト判定を修正 ([`716863e`](https://github.com/Ank-red/toolkit-dev/commit/716863e))
+- ank-release のリリース前厳格ガード・書き換え後検証・CLI/Cargo 処理を修正 ([`6de7b9d`](https://github.com/Ank-red/toolkit-dev/commit/6de7b9d))
+- ank-changelog の pendingReleaseTag 対応・Cargo.toml URL 検出・タグ優先順位を修正 ([`7ffb96b`](https://github.com/Ank-red/toolkit-dev/commit/7ffb96b))
+
+## [1.0.0-pre.4] - 2026-12-07
 
 ### ✨ 追加
 
