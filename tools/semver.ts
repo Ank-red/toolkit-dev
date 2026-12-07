@@ -1,8 +1,11 @@
 /**
- * SemVer パース・比較・プレリリース識別子検証ユーティリティ
+ * SemVer パース・比較・プレリリース識別子検証・安全な Git 参照／パス検証ユーティリティ
  *
- * `release.ts` / `changelog.ts` / `update.ts` から一方向に参照されるコア層。
+ * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` / `update.ts` から一方向に参照されるコア層。
  */
+
+import { lstatSync, realpathSync, type Stats } from "node:fs";
+import path from "node:path";
 
 /** パース済み SemVer 構造 */
 export interface ParsedVersion {
@@ -74,4 +77,134 @@ export function compareSemver(a: string, b: string): number {
   if (aTag !== bTag) return aTag < bTag ? -1 : 1;
 
   return (va.preNum ?? 0) - (vb.preNum ?? 0);
+}
+
+/** Git 参照として危険・不正な文字パターン（空白・制御文字・範囲/グロブ/リビジョン演算子） */
+const UNSAFE_GIT_REF_CHARS_RE = /[\s\u0000-\u001f\u007f~^:\\?*\[]/;
+
+/**
+ * Git 参照名（タグ・ブランチ・コミットハッシュ等）がオプション注入や不正構文を含まないことを検証する
+ */
+export function assertSafeGitRef(ref: string, label = "Git 参照"): string {
+  if (
+    ref.length === 0 ||
+    ref.startsWith("-") ||
+    UNSAFE_GIT_REF_CHARS_RE.test(ref) ||
+    ref.includes("..") ||
+    ref.includes("@{") ||
+    ref.includes("//") ||
+    ref.startsWith("/") ||
+    ref.endsWith("/") ||
+    ref.startsWith(".") ||
+    ref.endsWith(".") ||
+    ref.includes("/.") ||
+    ref.endsWith(".lock") ||
+    ref === "@"
+  ) {
+    throw new Error(`不正な ${label} です: ${JSON.stringify(ref)}`);
+  }
+  return ref;
+}
+
+function tryLstat(targetPath: string): Stats | null {
+  try {
+    return lstatSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+function isOutsideRoot(relativePath: string): boolean {
+  return (
+    relativePath === ".." ||
+    relativePath.startsWith(`..${path.sep}`) ||
+    relativePath.startsWith("../") ||
+    path.isAbsolute(relativePath)
+  );
+}
+
+function hasGitDirSegment(relativePath: string): boolean {
+  if (!relativePath) return false;
+  return relativePath
+    .replace(/\\/g, "/")
+    .split("/")
+    .some((seg) => seg.toLowerCase() === ".git");
+}
+
+/**
+ * リポジトリルート配下に収まる安全な相対パスであることを検証し、解決済み絶対パスを返す
+ *
+ * - 空文字・制御文字・先頭 `-`・絶対パス・Windows ドライブ指定を拒否する
+ * - `cwd` 配下外への脱出（`..` 等）および `.git` 配下へのアクセスを拒否する
+ * - 既存のパス要素にシンボリックリンクが含まれる場合や実体パスがルート外へ脱出する場合も拒否する
+ */
+export function resolveSafeRepoPath(
+  cwd: string,
+  relPath: string,
+  label = "パス",
+): string {
+  const trimmed = relPath.trim();
+  if (
+    trimmed.length === 0 ||
+    /[\u0000-\u001f\u007f]/.test(relPath) ||
+    trimmed.startsWith("-") ||
+    path.isAbsolute(trimmed) ||
+    /^[a-zA-Z]:/.test(trimmed) ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\")
+  ) {
+    throw new Error(
+      `不正な ${label} です（リポジトリ内の安全な相対パスを指定してください）: ${JSON.stringify(relPath)}`,
+    );
+  }
+
+  const rootDir = path.resolve(cwd);
+  const resolved = path.resolve(rootDir, trimmed);
+  const relative = path.relative(rootDir, resolved);
+
+  if (
+    relative.length === 0 ||
+    isOutsideRoot(relative) ||
+    hasGitDirSegment(relative)
+  ) {
+    throw new Error(
+      `リポジトリ外または保護領域 (.git) への ${label} は許可されていません: ${JSON.stringify(relPath)}`,
+    );
+  }
+
+  // cwd が実在する場合は、既存コンポーネントのシンボリックリンクおよび realpath 脱出も検証する
+  if (tryLstat(rootDir) !== null) {
+    const realRoot = realpathSync(rootDir);
+    let current = resolved;
+    let nearestExisting: string | null = null;
+
+    while (current !== rootDir) {
+      const stat = tryLstat(current);
+      if (stat !== null) {
+        if (stat.isSymbolicLink()) {
+          throw new Error(
+            `シンボリックリンクを含む ${label} は許可されていません: ${JSON.stringify(relPath)}`,
+          );
+        }
+        if (nearestExisting === null) {
+          nearestExisting = current;
+        }
+      }
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+
+    if (nearestExisting !== null) {
+      const realExisting = realpathSync(nearestExisting);
+      const realRel = path.relative(realRoot, realExisting);
+      if (isOutsideRoot(realRel) || hasGitDirSegment(realRel)) {
+        throw new Error(
+          `リポジトリ外または保護領域 (.git) へ解決される ${label} は許可されていません: ${JSON.stringify(relPath)}`,
+        );
+      }
+    }
+  }
+
+  return resolved;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -8,6 +8,7 @@ import {
   isPrereleaseTag,
   parseCommitLines,
   resolvePreviousStableTag,
+  runReleaseNotesCli,
 } from "../tools/releaseNotes.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
@@ -32,16 +33,20 @@ function createTempRepo(): string {
 }
 
 describe("releaseNotes: isPrereleaseTag", () => {
-  test("明示的なプレリリースチャネルのみ true を返す", () => {
+  test("parseSemver ベースで任意の SemVer プレリリース形式すべてを true と判定する", () => {
     expect(isPrereleaseTag("v1.0.0-pre.1")).toBe(true);
+    expect(isPrereleaseTag("v1.0.0-pre.6")).toBe(true);
+    expect(isPrereleaseTag("v1.0.0-preview.1")).toBe(true);
+    expect(isPrereleaseTag("v2.0.0-alpha.1")).toBe(true);
     expect(isPrereleaseTag("v1.0.0-alpha.1")).toBe(true);
     expect(isPrereleaseTag("v1.0.0-beta.2")).toBe(true);
     expect(isPrereleaseTag("v1.0.0-rc.1")).toBe(true);
     expect(isPrereleaseTag("v1.0.0-canary.20261205")).toBe(true);
     expect(isPrereleaseTag("v1.0.0-nightly.1")).toBe(true);
+    expect(isPrereleaseTag("v1.0.0-exp.3")).toBe(true);
   });
 
-  test("安定版やプレリリース以外のハイフン付きタグは false を返す", () => {
+  test("安定版や SemVer プレリリース以外のタグは false を返す", () => {
     expect(isPrereleaseTag("v1.0.0")).toBe(false);
     expect(isPrereleaseTag("v1.3.1")).toBe(false);
     expect(isPrereleaseTag("v1.3.1-hotfix")).toBe(false);
@@ -89,6 +94,19 @@ describe("releaseNotes: resolvePreviousStableTag", () => {
     const tags = ["v1.4.0", "v1.4.0-pre.2", "v1.4.0-pre.1", "v1.3.2", "v1.3.1"];
     expect(resolvePreviousStableTag("v1.4.0", tags)).toBe("v1.3.2");
     expect(resolvePreviousStableTag("v1.4.0-pre.2", tags)).toBeNull();
+  });
+
+  test("対象タグより上位の安定版タグが混在していても誤採用せず下位タグのみを候補とする", () => {
+    const tags = [
+      "v2.0.0",
+      "v1.5.0",
+      "v1.4.0",
+      "v1.4.0-preview.1",
+      "v1.3.2",
+      "v1.3.1",
+    ];
+    expect(resolvePreviousStableTag("v1.4.0", tags)).toBe("v1.3.2");
+    expect(resolvePreviousStableTag("v1.0.0", ["v2.0.0", "v1.0.0"])).toBeNull();
   });
 });
 
@@ -140,6 +158,32 @@ describe("releaseNotes: Git 連携回帰テスト", () => {
       );
       expect(proc.exitCode).toBe(0);
       expect(proc.stdout.byteLength).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("--prev-tag=--output=... 等の Git オプション注入を拒否しファイル生成を遮断する", () => {
+    const dir = createTempRepo();
+    const pwnFile = path.join(dir, "pwn.txt");
+    try {
+      writeFileSync(path.join(dir, "a.txt"), "1\n", "utf8");
+      runGitIn(dir, ["add", "a.txt"]);
+      runGitIn(dir, ["commit", "-m", "Add: 初期機能"]);
+
+      expect(() =>
+        runReleaseNotesCli(["--cwd", dir, `--prev-tag=--output=${pwnFile}`]),
+      ).toThrow(/不正な --prev-tag/);
+      expect(() =>
+        runReleaseNotesCli(["--cwd", dir, `--tag=--output=${pwnFile}`]),
+      ).toThrow(/不正な --tag/);
+      expect(() =>
+        generateReleaseNotesFromGit({
+          cwd: dir,
+          prevTag: `--output=${pwnFile}`,
+        }),
+      ).toThrow(/不正な --prev-tag/);
+      expect(existsSync(pwnFile)).toBe(false);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

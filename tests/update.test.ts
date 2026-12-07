@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import {
   compareSemver,
   findPinnedCargoDeps,
@@ -6,6 +9,7 @@ import {
   parseLsRemoteTags,
   replacePinnedCargoTag,
   replacePinnedPackageJsonTag,
+  runUpdate,
   selectLatestCompatibleTag,
 } from "../tools/update.ts";
 
@@ -247,5 +251,137 @@ tag = 'v0.3.0-pre.2'
       "v0.3.0",
     );
     expect(afterSubtable).toContain("tag = 'v0.3.0'");
+  });
+
+  test("同一クレートが複数セクションに存在する場合も全箇所を置換し、TOML コメント行・インラインコメント内のタグ文字列は破壊しない", () => {
+    const multiSectionCargo = `[package]
+name = "multi-app"
+version = "1.0.0"
+
+[dependencies] # メイン依存
+# shared-crate = { git = "https://github.com/Ank-red/shared-crate", tag = "v0.1.0" }
+shared-crate = { git = "https://github.com/Ank-red/shared-crate", tag = "v0.1.0" } # 以前は tag = "v0.1.0"
+
+[dev-dependencies]
+shared-crate = {
+  git = "https://github.com/Ank-red/shared-crate",
+  features = ["test-utils"], # 旧仕様 tag = "v0.1.0"
+  tag = "v0.1.0", # コメント内 tag = "v0.1.0"
+}
+
+[target.'cfg(windows)'.dependencies.shared-crate]
+git = "https://github.com/Ank-red/shared-crate"
+# tag = "v0.1.0"
+tag = "v0.1.0" # target 用 tag = "v0.1.0"
+`;
+
+    const updated = replacePinnedCargoTag(
+      multiSectionCargo,
+      "shared-crate",
+      "v0.1.0",
+      "v0.2.0",
+    );
+
+    // 3 箇所すべての実コードが置換されている
+    expect(updated).toContain(
+      'shared-crate = { git = "https://github.com/Ank-red/shared-crate", tag = "v0.2.0" } # 以前は tag = "v0.1.0"',
+    );
+    expect(updated).toContain(
+      '  features = ["test-utils"], # 旧仕様 tag = "v0.1.0"',
+    );
+    expect(updated).toContain('  tag = "v0.2.0", # コメント内 tag = "v0.1.0"');
+    expect(updated).toContain('tag = "v0.2.0" # target 用 tag = "v0.1.0"');
+    // コメント行は一切変更されない
+    expect(updated).toContain(
+      '# shared-crate = { git = "https://github.com/Ank-red/shared-crate", tag = "v0.1.0" }',
+    );
+    expect(updated).toContain('# tag = "v0.1.0"');
+  });
+});
+
+describe("update: runUpdate 複数セクション更新および失敗時ロールバック", () => {
+  test("Cargo.toml に同一クレートが複数セクションで出現してもエラーにならず全箇所更新できる", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-update-multi-"));
+    try {
+      const cargoPath = path.join(dir, "Cargo.toml");
+      writeFileSync(
+        cargoPath,
+        `[package]
+name = "multi"
+version = "0.1.0"
+
+[dependencies]
+shared = { git = "https://github.com/Ank-red/shared.git", tag = "v0.1.0-pre.1" }
+
+[dev-dependencies]
+shared = { git = "https://github.com/Ank-red/shared.git", tag = "v0.1.0-pre.1" }
+`,
+        "utf8",
+      );
+
+      const executed: string[][] = [];
+      const res = runUpdate({
+        cwd: dir,
+        internalOnly: true,
+        fetchTags: () => ["v0.1.0-pre.1", "v0.1.0-pre.2"],
+        runCommand: (cmd) => {
+          executed.push(cmd);
+        },
+      });
+
+      expect(res.cargoTomlUpdated).toBe(true);
+      expect(res.items.every((item) => item.status === "updated")).toBe(true);
+      expect(executed).toEqual([["cargo", "update"]]);
+
+      const after = readFileSync(cargoPath, "utf8");
+      expect(after).not.toContain("v0.1.0-pre.1");
+      expect(after.match(/v0\.1\.0-pre\.2/g)?.length).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("bun update / cargo update 失敗時は package.json と Cargo.toml を実行前スナップショットへロールバックしてエラー再送出する", () => {
+    const dir = mkdtempSync(
+      path.join(tmpdir(), "toolkit-dev-update-rollback-"),
+    );
+    try {
+      const pkgPath = path.join(dir, "package.json");
+      const cargoPath = path.join(dir, "Cargo.toml");
+      const originalPkg =
+        '{\r\n  "name": "rb",\r\n  "dependencies": {\r\n    "@ankred/ui": "github:Ank-red/ui#v1.0.0-pre.1"\r\n  }\r\n}\r\n';
+      const originalCargo =
+        '[package]\r\nname = "rb"\r\nversion = "0.1.0"\r\n\r\n[dependencies]\r\ncore = { git = "https://github.com/Ank-red/core.git", tag = "v0.1.0-pre.1" }\r\n';
+
+      writeFileSync(pkgPath, originalPkg, "utf8");
+      writeFileSync(cargoPath, originalCargo, "utf8");
+
+      let sawUpdatedBeforeFail = false;
+
+      expect(() =>
+        runUpdate({
+          cwd: dir,
+          fetchTags: (url) =>
+            url.includes("/ui")
+              ? ["v1.0.0-pre.1", "v1.0.0-pre.2"]
+              : ["v0.1.0-pre.1", "v0.1.0-pre.2"],
+          runCommand: (cmd) => {
+            if (cmd[0] === "cargo") {
+              // 失敗直前の時点では両ファイルが書き換え済みであることを確認
+              sawUpdatedBeforeFail =
+                readFileSync(pkgPath, "utf8").includes("v1.0.0-pre.2") &&
+                readFileSync(cargoPath, "utf8").includes("v0.1.0-pre.2");
+              throw new Error("cargo update failed");
+            }
+          },
+        }),
+      ).toThrow(/cargo update failed/);
+
+      expect(sawUpdatedBeforeFail).toBe(true);
+      expect(readFileSync(pkgPath, "utf8")).toBe(originalPkg);
+      expect(readFileSync(cargoPath, "utf8")).toBe(originalCargo);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
