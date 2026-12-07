@@ -49,12 +49,16 @@ jobs:
           if [ "${EVENT_NAME}" = "push" ]; then
             TAG_NAME="${REF_NAME}"
           else
-            TAG_NAME="$(git describe --tags --abbrev=0)"
+            TAG_NAME="$(git describe --tags --abbrev=0 2>/dev/null || true)"
+            if [ -z "${TAG_NAME}" ]; then
+              echo "::error::対象となる Git タグが見つかりません。先にタグを作成・push してから実行してください。"
+              exit 1
+            fi
           fi
 
           IS_PRE="$(bun run ./tools/releaseNotes.ts --check-prerelease "${TAG_NAME}")"
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_PRERELEASE}" = "true" ]; then
-            IS_PRE="true"
+          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            IS_PRE="${INPUT_PRERELEASE}"
           fi
 
           NOTES_FILE="$(mktemp)"
