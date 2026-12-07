@@ -2,15 +2,21 @@ name: Release
 
 on:
   push:
+    branches:
+      - prime
     tags:
       - "v*"
   workflow_dispatch:
     inputs:
       prerelease:
-        description: "プレリリースとして公開する"
+        description: "プレリリース判定モード"
         required: false
-        default: false
-        type: boolean
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
 
 permissions:
   contents: write
@@ -46,20 +52,40 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          if [ "${EVENT_NAME}" = "push" ]; then
+          if [ "${EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" = "refs/heads/prime" ]; then
+            VER="$(bun -e 'const pkg = await Bun.file("package.json").json(); console.log(String(pkg.version ?? "").trim());')"
+            if [ -z "${VER}" ]; then
+              echo "::error::package.json からバージョンを取得できませんでした。"
+              exit 1
+            fi
+            TAG_NAME="v${VER}"
+            IS_PRE="$(bun run ./tools/releaseNotes.ts --check-prerelease "${TAG_NAME}")"
+            if [ "${IS_PRE}" != "true" ]; then
+              echo "Not a prerelease version on prime; skipping."
+              exit 0
+            fi
+            if git rev-parse -q --verify "refs/tags/${TAG_NAME}" >/dev/null 2>&1; then
+              echo "Tag ${TAG_NAME} already exists; skipping."
+              exit 0
+            fi
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "${TAG_NAME}" -m "Release ${TAG_NAME}"
+            git push origin "refs/tags/${TAG_NAME}"
+          elif [ "${EVENT_NAME}" = "push" ]; then
             TAG_NAME="${REF_NAME}"
+            IS_PRE="$(bun run ./tools/releaseNotes.ts --check-prerelease "${TAG_NAME}")"
           else
             TAG_NAME="$({ git describe --tags --abbrev=0 2>/dev/null || true; } | tr -d '[:space:]')"
             if [ -z "${TAG_NAME}" ]; then
               echo "::error::対象となる Git タグが見つかりません。先にタグを作成・push してから実行してください。"
               exit 1
             fi
-          fi
-
-          if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            IS_PRE="${INPUT_PRERELEASE:-false}"
-          else
-            IS_PRE="$(bun run ./tools/releaseNotes.ts --check-prerelease "${TAG_NAME}")"
+            if [ "${INPUT_PRERELEASE}" = "true" ] || [ "${INPUT_PRERELEASE}" = "false" ]; then
+              IS_PRE="${INPUT_PRERELEASE}"
+            else
+              IS_PRE="$(bun run ./tools/releaseNotes.ts --check-prerelease "${TAG_NAME}")"
+            fi
           fi
 
           NOTES_FILE="$(mktemp)"

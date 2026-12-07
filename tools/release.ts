@@ -17,6 +17,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmdirSync,
   rmSync,
   writeFileSync,
@@ -127,6 +128,99 @@ export function computeNextVersion(
   }
 }
 
+type TomlMultilineDelim = '"""' | "'''" | null;
+
+function isUnescapedTripleDoubleQuote(line: string, idx: number): boolean {
+  if (!line.startsWith('"""', idx)) return false;
+  let backslashes = 0;
+  let k = idx - 1;
+  while (k >= 0 && line[k] === "\\") {
+    backslashes++;
+    k--;
+  }
+  return backslashes % 2 === 0;
+}
+
+function advanceTomlMultilineState(
+  line: string,
+  current: TomlMultilineDelim,
+): TomlMultilineDelim {
+  let state = current;
+  let i = 0;
+
+  while (i < line.length) {
+    if (state === '"""') {
+      if (isUnescapedTripleDoubleQuote(line, i)) {
+        // 連続する 4〜5 個の `"` は末尾 3 個が閉じデリミタ
+        let runEnd = i + 3;
+        while (runEnd < line.length && line[runEnd] === '"') runEnd++;
+        state = null;
+        i = runEnd;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    if (state === "'''") {
+      if (line.startsWith("'''", i)) {
+        let runEnd = i + 3;
+        while (runEnd < line.length && line[runEnd] === "'") runEnd++;
+        state = null;
+        i = runEnd;
+        continue;
+      }
+      i++;
+      continue;
+    }
+
+    const ch = line[i];
+    if (ch === "#") {
+      break;
+    }
+    if (line.startsWith('"""', i)) {
+      state = '"""';
+      i += 3;
+      continue;
+    }
+    if (line.startsWith("'''", i)) {
+      state = "'''";
+      i += 3;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < line.length) {
+        if (line[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (line[i] === '"') {
+          i++;
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < line.length && line[i] !== "'") {
+        i++;
+      }
+      if (i < line.length) i++;
+      continue;
+    }
+    i++;
+  }
+
+  return state;
+}
+
+function isTomlPackageSectionHeader(trimmed: string): boolean {
+  return /^\[package\](?:\s*#.*)?$/.test(trimmed);
+}
+
 /**
  * Cargo.toml の `[package]` セクションから指定キー（`name` / `version`）を読み取る
  */
@@ -136,13 +230,18 @@ export function readCargoPackageField(
 ): string | null {
   const lines = cargoTomlContent.split(/\r?\n/);
   let inPackageSection = false;
+  let multilineState: TomlMultilineDelim = null;
   const pattern = new RegExp(`^${field}\\s*=\\s*(["'])([^"']+)\\1`);
 
   for (const line of lines) {
+    const wasInMultiline = multilineState !== null;
+    multilineState = advanceTomlMultilineState(line, multilineState);
+    if (wasInMultiline) continue;
+
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     if (trimmed.startsWith("[")) {
-      inPackageSection = trimmed === "[package]";
+      inPackageSection = isTomlPackageSectionHeader(trimmed);
       continue;
     }
     if (inPackageSection) {
@@ -156,7 +255,8 @@ export function readCargoPackageField(
 /**
  * Cargo.toml の `[package]` セクション内 `version` 行を書き換えた文字列を返す
  *
- * 元のインデント・引用符（`"` / `'`）・末尾インラインコメントを保持する。
+ * 元のインデント・引用符（`"` / `'`）・末尾インラインコメントを保持し、
+ * 複数行文字列リテラル内の擬似セクション／擬似キーを誤置換しない。
  */
 export function replaceCargoTomlVersion(
   cargoTomlContent: string,
@@ -164,13 +264,18 @@ export function replaceCargoTomlVersion(
 ): string {
   const lines = cargoTomlContent.split(/\r?\n/);
   let inPackageSection = false;
+  let multilineState: TomlMultilineDelim = null;
   let replaced = false;
   const versionLineRe = /^(\s*version\s*=\s*)(["'])([^"']+)\2(.*)$/;
 
   const updatedLines = lines.map((line) => {
+    const wasInMultiline = multilineState !== null;
+    multilineState = advanceTomlMultilineState(line, multilineState);
+    if (wasInMultiline) return line;
+
     const trimmed = line.trim();
     if (trimmed.startsWith("[")) {
-      inPackageSection = trimmed === "[package]";
+      inPackageSection = isTomlPackageSectionHeader(trimmed);
       return line;
     }
     if (inPackageSection && !replaced && !trimmed.startsWith("#")) {
@@ -687,7 +792,7 @@ export function buildPostBumpSteps(
   );
   if (fmtTargets.length > 0) {
     steps.push({
-      cmd: ["bun", "fmt", ...fmtTargets],
+      cmd: ["bun", "fmt", "--", ...fmtTargets],
       cwd,
       description: `更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
     });
@@ -707,7 +812,7 @@ export function buildPostBumpSteps(
     });
   } else if (fmtTargets.length > 0) {
     steps.push({
-      cmd: ["bun", "fmt", "--check", ...fmtTargets],
+      cmd: ["bun", "fmt", "--check", "--", ...fmtTargets],
       cwd,
       description: "更新後の最終検証: bun fmt --check...",
     });
@@ -730,12 +835,106 @@ function runPostBumpFormatAndCheck(
 }
 
 function isGitTracked(cwd: string, relPath: string): boolean {
-  const proc = Bun.spawnSync(["git", "ls-files", "--error-unmatch", relPath], {
-    cwd,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
+  const proc = Bun.spawnSync(
+    ["git", "ls-files", "--error-unmatch", "--", relPath],
+    {
+      cwd,
+      stdout: "ignore",
+      stderr: "ignore",
+    },
+  );
   return proc.exitCode === 0;
+}
+
+/**
+ * 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止）であることを検証して解決する
+ */
+export function resolveSafeOutputPath(
+  cwd: string,
+  relPath: string,
+): { absPath: string; relPath: string } {
+  const trimmed = relPath.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+    throw new Error(`不正な出力ファイルパスです: ${relPath}`);
+  }
+  if (trimmed.startsWith("-")) {
+    throw new Error(
+      `先頭がハイフン (-) の出力ファイルパスは指定できません: ${relPath}`,
+    );
+  }
+  if (path.isAbsolute(trimmed)) {
+    throw new Error(`出力ファイルに絶対パスは指定できません: ${relPath}`);
+  }
+
+  const normalizedInput = trimmed.replace(/\\/g, "/");
+  const rawSegments = normalizedInput.split("/");
+  if (rawSegments.some((seg) => seg === ".." || seg === ".git")) {
+    throw new Error(
+      `出力ファイルパスに禁止されたセグメント (.. / .git) が含まれています: ${relPath}`,
+    );
+  }
+
+  const resolvedCwd = path.resolve(cwd);
+  const absPath = path.resolve(resolvedCwd, normalizedInput);
+  const rel = path.relative(resolvedCwd, absPath).replace(/\\/g, "/");
+
+  if (
+    !rel ||
+    rel === "." ||
+    rel === ".." ||
+    rel.startsWith("../") ||
+    path.isAbsolute(rel) ||
+    rel === ".git" ||
+    rel.startsWith(".git/") ||
+    rel.startsWith("-")
+  ) {
+    throw new Error(
+      `出力ファイルパスがリポジトリ配下の安全な範囲外です: ${relPath}`,
+    );
+  }
+
+  if (existsSync(resolvedCwd)) {
+    const realCwd = realpathSync(resolvedCwd);
+    let checkTarget = absPath;
+    while (!existsSync(checkTarget)) {
+      const parent = path.dirname(checkTarget);
+      if (parent === checkTarget) break;
+      checkTarget = parent;
+    }
+    if (existsSync(checkTarget)) {
+      const realCheck = realpathSync(checkTarget);
+      const realRel = path.relative(realCwd, realCheck).replace(/\\/g, "/");
+      if (
+        realRel === ".." ||
+        realRel.startsWith("../") ||
+        path.isAbsolute(realRel) ||
+        realRel === ".git" ||
+        realRel.startsWith(".git/")
+      ) {
+        throw new Error(
+          `シンボリックリンクによりリポジトリ外または .git 配下を参照しています: ${relPath}`,
+        );
+      }
+    }
+  }
+
+  return { absPath, relPath: rel };
+}
+
+/**
+ * Cargo.lock の場所を解決する（`cargoDir/Cargo.lock` 優先、無ければ Cargo Workspace ルート `cwd/Cargo.lock` へフォールバック）
+ */
+export function resolveCargoLockPath(
+  cwd: string,
+  cargoDir: string | null,
+): string | null {
+  if (cargoDir) {
+    const directLock = path.resolve(cargoDir, "Cargo.lock");
+    if (existsSync(directLock)) return directLock;
+  }
+  const rootLock = path.resolve(cwd, "Cargo.lock");
+  if (existsSync(rootLock)) return rootLock;
+  return null;
 }
 
 function warnIfUpdaterPubkeyMissing(tauriConfPath: string | null): void {
@@ -785,14 +984,21 @@ export function runRelease(options: ReleaseOptions): void {
 
   if (!options.dryRun) {
     ensureCleanWorkingTree(cwd);
+    ensureAttachedBranch(cwd);
   }
 
   if (options.command === "release") {
-    ensureAttachedBranch(cwd);
+    if (options.dryRun) {
+      ensureAttachedBranch(cwd);
+    }
     assertConsistentVersions(targets);
   }
 
-  if (!options.skipCheck) {
+  if (options.dryRun) {
+    console.log(
+      "[release] --dry-run 指定のため事前チェックの実行をスキップしました。",
+    );
+  } else if (!options.skipCheck) {
     runPreflightChecks(cwd, targets, config);
   } else {
     console.log(
@@ -852,19 +1058,21 @@ export function runRelease(options: ReleaseOptions): void {
     );
   }
 
-  const cargoLockPath = targets.cargoDir
-    ? path.resolve(targets.cargoDir, "Cargo.lock")
-    : null;
+  const cargoLockPath = resolveCargoLockPath(cwd, targets.cargoDir);
   const cargoLockRel = cargoLockPath
     ? path.relative(cwd, cargoLockPath).replace(/\\/g, "/")
     : null;
 
-  const changelogRel =
+  const rawChangelogRel =
     typeof config?.changelogFile === "string"
-      ? config.changelogFile.replace(/\\/g, "/")
+      ? config.changelogFile
       : config?.changelogFile === true
         ? "README/CHANGELOG.md"
         : null;
+  const safeChangelog = rawChangelogRel
+    ? resolveSafeOutputPath(cwd, rawChangelogRel)
+    : null;
+  const changelogRel = safeChangelog?.relPath ?? null;
 
   const shouldSyncCargoLock = Boolean(
     targets.cargoDir &&
@@ -874,7 +1082,7 @@ export function runRelease(options: ReleaseOptions): void {
     existsSync(cargoLockPath) &&
     isGitTracked(cwd, cargoLockRel),
   );
-  const changelogPath = changelogRel ? path.resolve(cwd, changelogRel) : null;
+  const changelogPath = safeChangelog?.absPath ?? null;
 
   const filesToStage = [...targetRelPaths];
   if (shouldSyncCargoLock && cargoLockRel) {
@@ -948,7 +1156,7 @@ export function runRelease(options: ReleaseOptions): void {
 
     runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
 
-    runCmd(["git", "add", ...filesToStage], { cwd });
+    runCmd(["git", "add", "--", ...filesToStage], { cwd });
     staged = true;
     runCmd(
       ["git", "commit", "-m", `Dev: バージョンを v${nextVersion} へ更新`],
@@ -980,11 +1188,13 @@ export function runRelease(options: ReleaseOptions): void {
     runCmd(["git", "push", "origin", "HEAD"], { cwd });
     console.log("[release] 変更を origin へ push しました。");
   } else {
-    console.log("[release] --no-push 指定のため push をスキップしました。");
+    console.log(
+      "[release] --no-push 指定のため push をスキップしました。PR を prime へマージすると、プレリリース版は GitHub Actions により自動でタグ作成・GitHub Release 公開されます。",
+    );
   }
 
   console.log(
-    "[release] 完了！リリースを公開するには続けて `bun run release:r`（または `ank-release release`）を実行してください。",
+    "[release] 完了！手動でタグ作成・公開する場合は `bun run release:r`（または `ank-release release`）を実行してください。",
   );
 }
 

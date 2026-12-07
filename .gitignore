@@ -1,5 +1,4 @@
 node_modules
-dist
 out
 *.tgz
 context*.md
@@ -8,6 +7,10 @@ coverage
 *.log
 .env
 .env.*
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.worktrees/
 .DS_Store
 .idea
 .vscode/*

@@ -49,6 +49,16 @@ export {
   type GenerateContextResult,
 } from "./tools/context.ts";
 export {
+  loadAndRenderAppReadme,
+  renderSafeReadmeMarkdown,
+  sanitizeReadmeUrl,
+  type LoadAppReadmeOptions,
+  type ReadmeTocItem,
+  type RenderedReadmeResult,
+  type RenderReadmeOptions,
+  type SanitizeReadmeUrlOptions,
+} from "./tools/readme.ts";
+export {
   assertConsistentVersions,
   buildPostBumpSteps,
   buildPreflightSteps,
@@ -59,6 +69,8 @@ export {
   readCargoPackageField,
   replaceCargoTomlVersion,
   replaceJsonTopLevelVersion,
+  resolveCargoLockPath,
+  resolveSafeOutputPath,
   restoreFileSnapshots,
   runRelease,
   runReleaseCli,
