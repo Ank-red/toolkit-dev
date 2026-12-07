@@ -8,6 +8,7 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "bin": {
+    "toolkit-dev": "./cli.ts",
     "ank-dev": "./cli.ts",
     "ank-release": "./tools/release.ts",
     "ank-context": "./tools/context.ts",
