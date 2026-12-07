@@ -20,7 +20,7 @@ ANKRED の各プロジェクト（Web / Tauri / Bun CLI・ライブラリ / Pure
 ```json
 {
   "devDependencies": {
-    "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#v1.0.0-pre.1"
+    "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#v1.0.0-pre.4"
   },
   "scripts": {
     "update": "ank-update",
@@ -70,7 +70,7 @@ ank-update --major         # メジャーバージョンを跨ぐタグ更新を
 
 ## Pure Rust クレートでの利用
 
-`package.json` を持たない Rust 単体リポジトリ（`vr-overlay` 等）でも、`--cwd` またはカレントディレクトリから直接実行できます：
+`package.json` を持たない Rust 単体リポジトリ（`toolkit-vr` 等）でも、`--cwd` またはカレントディレクトリから直接実行できます：
 
 ```bash
 bun run ../toolkit-dev/tools/release.ts pre --dry-run
@@ -85,3 +85,7 @@ bun run check:ci    # 型チェック + フォーマット検証（書き込み�
 bun run test        # ユニットテスト実行
 bun run context     # AI コンテキスト用 Markdown 出力
 ```
+
+## ライセンス
+
+[GPL-3.0-only](./LICENSE)
