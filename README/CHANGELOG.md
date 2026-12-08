@@ -1,10 +1,14 @@
 # 更新履歴
 
-## [1.0.0-pre.7] - 2026-12-08
+## [1.0.0-pre.8] - 2026-12-08
 
 ### ✨ 追加
 
 - Node互換vite/readme ESM出力・README安全HTML注入・自動プレリリース機構を実装 ([`3822101`](https://github.com/Ank-red/toolkit-dev/commit/3822101))
+
+### 🐛 修正
+
+- gitオプション注入・context機密/Symlink脱出・update/changelog不具合を根治 ([`15529bf`](https://github.com/Ank-red/toolkit-dev/commit/15529bf))
 
 ## [1.0.0-pre.6] - 2026-12-07
 
