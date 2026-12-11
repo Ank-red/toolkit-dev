@@ -82,7 +82,11 @@ export {
   type PreflightStep,
   type ReleaseOptions,
 } from "./tools/release.ts";
-export { assertValidPreTag, PRE_TAG_PATTERN } from "./tools/semver.ts";
+export {
+  assertValidPreTag,
+  compareSemver,
+  PRE_TAG_PATTERN,
+} from "./tools/semver.ts";
 export {
   formatReleaseNotes,
   generateReleaseNotesFromGit,
@@ -94,21 +98,24 @@ export {
   type ReleaseCommit,
 } from "./tools/releaseNotes.ts";
 export {
-  compareSemver,
-  findPinnedCargoDeps,
-  findPinnedPackageJsonDeps,
-  parseLsRemoteTags,
-  replacePinnedCargoTag,
-  replacePinnedPackageJsonTag,
+  findInternalCargoDeps,
+  findInternalPackageJsonDeps,
+  INTERNAL_OWNER,
+  parseInternalPackageSpec,
+  replacePackageJsonSpec,
+  retargetCargoDeps,
+  retargetWorkflowRefs,
   runUpdate,
   runUpdateCli,
-  selectLatestCompatibleTag,
-  type PinnedCargoDep,
-  type PinnedDepUpdateItem,
-  type PinnedPackageJsonDep,
-  type SelectLatestTagOptions,
+  toTrackingSpec,
+  TRACKING_BRANCH,
+  type CargoRefKind,
+  type InternalCargoDep,
+  type InternalDepUpdateItem,
+  type InternalPackageJsonDep,
   type UpdateOptions,
   type UpdateResult,
+  type WorkflowRefChange,
 } from "./tools/update.ts";
 export {
   createAppDefines,

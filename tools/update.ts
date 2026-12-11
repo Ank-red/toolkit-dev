@@ -3,68 +3,78 @@
  * ANKRED 共通依存更新自動化ツール (`ank-update`)
  *
  * 使い方:
- *   ank-update [--dry-run] [--pre] [--major] [--internal-only] [--cwd <dir>]
+ *   ank-update [--dry-run] [--internal-only] [--cwd <dir>]
  *
  * 機能:
- *   1. package.json / Cargo.toml から Git タグ固定依存（github:<owner>/<repo>#v... 等）を検出
- *   2. git ls-remote --tags --refs で最新互換タグ（チャネル・メジャー境界準拠）を解決
- *   3. 既存フォーマットを維持したまま対象タグのみをピンポイント更新
- *   4. bun update / bun install / cargo update によりロックファイルおよび外部依存を同期
+ *   1. package.json の自社 Git 依存（`github:Ank-red/<repo>#...` / `git+https://github.com/Ank-red/<repo>...`）を
+ *      `github:Ank-red/<repo>#prime` へ統一する
+ *   2. Cargo.toml の自社 Git 依存（`git = "https://github.com/Ank-red/..."`）の `tag` / `rev` / `branch` を
+ *      `branch = "prime"` へ統一する
+ *   3. `.github/workflows/*.yml` に残る `github:Ank-red/<repo>#<ref>` 参照を `#prime` へ統一する
+ *   4. bun update / cargo update でロックファイルを `prime` の最新 HEAD および外部依存の最新へ同期する
+ *   5. いずれかのコマンドが失敗した場合は、書き換えたマニフェスト・ワークフロー・ロックファイルを実行前の内容へ戻す
  */
 
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseCliArgs } from "./cliArgs.ts";
-import { compareSemver, parseSemver } from "./semver.ts";
 
-export { compareSemver };
+/** 自社リポジトリの GitHub オーナー名 */
+export const INTERNAL_OWNER = "Ank-red";
+/** 自社依存が追従するブランチ名 */
+export const TRACKING_BRANCH = "prime";
 
-/** 互換タグ選択オプション */
-export interface SelectLatestTagOptions {
-  /** 安定版からでもプレリリースタグを候補に含めるか */
-  includePrerelease?: boolean;
-  /** メジャーバージョンを跨ぐ更新を許可するか */
-  allowMajor?: boolean;
-}
-
-/** package.json 内で検出されたタグ固定 Git 依存 */
-export interface PinnedPackageJsonDep {
+/** package.json 内で検出された自社 Git 依存 */
+export interface InternalPackageJsonDep {
   section: string;
   name: string;
+  /** 記述されている依存指定文字列そのもの */
   spec: string;
-  gitUrl: string;
-  currentTag: string;
+  /** `<owner>/<repo>` */
+  repo: string;
+  /** `#` 以降の参照（タグ・ブランチ・コミット）。未指定は null */
+  currentRef: string | null;
 }
 
-/** Cargo.toml 内で検出されたタグ固定 Git 依存 */
-export interface PinnedCargoDep {
+/** Cargo.toml 内の Git 依存の参照種別 */
+export type CargoRefKind = "tag" | "rev" | "branch";
+
+/** Cargo.toml 内で検出された自社 Git 依存 */
+export interface InternalCargoDep {
   name: string;
   gitUrl: string;
-  currentTag: string;
+  refKind: CargoRefKind | null;
+  currentRef: string | null;
+}
+
+/** ワークフロー内で検出された自社 Git 参照 */
+export interface WorkflowRefChange {
+  /** `<owner>/<repo>` */
+  repo: string;
+  from: string;
+}
+
+/** 個別依存の処理結果 */
+export interface InternalDepUpdateItem {
+  source: "package.json" | "Cargo.toml" | "workflow";
+  /** 依存名（ワークフローの場合は `<owner>/<repo>`） */
+  name: string;
+  /** 対象ファイル（cwd からの相対パス） */
+  file: string;
+  /** 変更前の参照（未指定は null） */
+  from: string | null;
+  /** `retargeted`: `prime` へ書き換えた / `tracking`: 既に `prime` 追従 */
+  status: "retargeted" | "tracking";
 }
 
 /** 依存更新実行オプション */
 export interface UpdateOptions {
   cwd: string;
   dryRun?: boolean;
-  includePrerelease?: boolean;
-  allowMajor?: boolean;
+  /** 自社依存のみ更新し、外部依存のバージョンは据え置く */
   internalOnly?: boolean;
-  /** リモートタグ取得処理の差し替えフック（テスト・オフライン検証用） */
-  fetchTags?: (gitUrl: string, cwd: string) => string[];
   /** パッケージマネージャ更新コマンド実行の差し替えフック（テスト用） */
   runCommand?: (cmd: string[], cwd: string) => void;
-}
-
-/** 個別タグ固定依存の解決結果 */
-export interface PinnedDepUpdateItem {
-  source: "package.json" | "Cargo.toml";
-  name: string;
-  gitUrl: string;
-  currentTag: string;
-  nextTag: string | null;
-  status: "updated" | "up-to-date" | "error";
-  error?: string;
 }
 
 /** 依存更新実行結果 */
@@ -73,12 +83,12 @@ export interface UpdateResult {
   dryRun: boolean;
   packageJsonPath: string | null;
   cargoTomlPath: string | null;
-  items: PinnedDepUpdateItem[];
-  packageJsonUpdated: boolean;
-  cargoTomlUpdated: boolean;
+  items: InternalDepUpdateItem[];
+  /** 書き換えたファイル（cwd からの相対パス） */
+  changedFiles: string[];
+  /** 実行した（dry-run では実行予定の）コマンド */
+  commands: string[][];
 }
-
-const VALID_SEMVER_TAG_RE = /^v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?$/;
 
 const PKG_DEP_SECTIONS = [
   "dependencies",
@@ -87,11 +97,107 @@ const PKG_DEP_SECTIONS = [
   "peerDependencies",
 ] as const;
 
-const PKG_GITHUB_SPEC_RE =
-  /^github:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#(v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?)$/;
+const REPO_NAME = "[A-Za-z0-9_.-]+";
 
-const PKG_GIT_HTTPS_SPEC_RE =
-  /^git\+https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?#(v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?)$/;
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function ownerPattern(owner: string): string {
+  return escapeRegExp(owner);
+}
+
+/**
+ * 自社依存の正規化済み指定文字列（`github:<owner>/<repo>#prime`）を返す
+ */
+export function toTrackingSpec(repo: string): string {
+  return `github:${repo}#${TRACKING_BRANCH}`;
+}
+
+/**
+ * `package.json` の依存指定文字列が自社 Git 依存であれば `<owner>/<repo>` と参照を返す
+ */
+export function parseInternalPackageSpec(
+  spec: string,
+  owner = INTERNAL_OWNER,
+): { repo: string; ref: string | null } | null {
+  const o = ownerPattern(owner);
+  const github = new RegExp(`^github:(${o})/(${REPO_NAME}?)(?:#(.+))?$`, "i");
+  const https = new RegExp(
+    `^git\\+https://github\\.com/(${o})/(${REPO_NAME}?)(?:\\.git)?(?:#(.+))?$`,
+    "i",
+  );
+  const m = github.exec(spec) ?? https.exec(spec);
+  if (!m?.[1] || !m[2]) return null;
+  return { repo: `${m[1]}/${m[2]}`, ref: m[3] ?? null };
+}
+
+/**
+ * `package.json` 内の自社 Git 依存を検出する
+ *
+ * `link:` / `file:` / `workspace:` や npm レジストリ依存は対象外とする。
+ */
+export function findInternalPackageJsonDeps(
+  pkgContent: string,
+  owner = INTERNAL_OWNER,
+): InternalPackageJsonDep[] {
+  const parsed: unknown = JSON.parse(pkgContent);
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return [];
+  }
+
+  const root = parsed as Record<string, unknown>;
+  const results: InternalPackageJsonDep[] = [];
+
+  for (const section of PKG_DEP_SECTIONS) {
+    const sectionVal = root[section];
+    if (
+      typeof sectionVal !== "object" ||
+      sectionVal === null ||
+      Array.isArray(sectionVal)
+    ) {
+      continue;
+    }
+
+    for (const [name, rawSpec] of Object.entries(
+      sectionVal as Record<string, unknown>,
+    )) {
+      if (typeof rawSpec !== "string") continue;
+      const internal = parseInternalPackageSpec(rawSpec, owner);
+      if (!internal) continue;
+      results.push({
+        section,
+        name,
+        spec: rawSpec,
+        repo: internal.repo,
+        currentRef: internal.ref,
+      });
+    }
+  }
+
+  return results;
+}
+
+/**
+ * `package.json` 文字列内の依存指定 `spec` を `nextSpec` へピンポイント置換する（書式・改行は維持）
+ */
+export function replacePackageJsonSpec(
+  pkgContent: string,
+  spec: string,
+  nextSpec: string,
+): string {
+  const targetLiteral = JSON.stringify(spec);
+  if (!pkgContent.includes(targetLiteral)) {
+    throw new Error(
+      `package.json 内に置換対象の依存指定が見つかりません: ${spec}`,
+    );
+  }
+  return pkgContent.replaceAll(targetLiteral, JSON.stringify(nextSpec));
+}
+
+// ---------------------------------------------------------------------------
+// Cargo.toml
+// ---------------------------------------------------------------------------
 
 const CARGO_DEP_SECTION_RE =
   /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\]$/;
@@ -99,19 +205,9 @@ const CARGO_DEP_SECTION_RE =
 const CARGO_DEP_SUBTABLE_RE =
   /^\[(?:(?:dev-|build-)?dependencies|workspace\.dependencies|target\.[^\]]+\.(?:(?:dev-|build-)?dependencies))\.(?:["']([A-Za-z0-9_-]+)["']|([A-Za-z0-9_-]+))\]$/;
 
-const CARGO_GIT_RE =
-  /\bgit\s*=\s*["'](https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?(?:\.git)?)["']/;
+const CARGO_GIT_RE = /\bgit\s*=\s*(["'])(https:\/\/github\.com\/[^"']+)\1/;
 
-const CARGO_TAG_RE =
-  /\btag\s*=\s*["'](v\d+\.\d+\.\d+(?:-[a-zA-Z][a-zA-Z0-9-]*\.\d+)?)["']/;
-
-function stripLeadingV(version: string): string {
-  return version.trim().replace(/^v/, "");
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
+const CARGO_REF_RE = /\b(tag|rev|branch)\s*=\s*(["'])([^"']*)\2/;
 
 function splitTomlCodeAndComment(line: string): {
   code: string;
@@ -140,12 +236,7 @@ function splitTomlCodeAndComment(line: string): {
   return { code: line, comment: "" };
 }
 
-function stripTomlInlineComment(line: string): string {
-  return splitTomlCodeAndComment(line).code;
-}
-
-function countBraceDelta(line: string): number {
-  const code = stripTomlInlineComment(line);
+function countBraceDelta(code: string): number {
   let delta = 0;
   let inSingle = false;
   let inDouble = false;
@@ -171,367 +262,229 @@ function countBraceDelta(line: string): number {
   return delta;
 }
 
-/**
- * リモートタグ一覧から現在タグより新しく互換性のある最新タグを解決する
- */
-export function selectLatestCompatibleTag(
-  currentTag: string,
-  remoteTags: readonly string[],
-  options: SelectLatestTagOptions = {},
-): string | null {
-  const normalizedCurrent = currentTag.trim();
-  const currentParsed = parseSemver(stripLeadingV(normalizedCurrent));
-  const allowPrerelease =
-    currentParsed.preTag !== null || options.includePrerelease === true;
-  const allowMajor = options.allowMajor === true;
-
-  let best: string | null = null;
-
-  for (const rawTag of remoteTags) {
-    const tag = rawTag.trim();
-    if (!VALID_SEMVER_TAG_RE.test(tag)) continue;
-
-    const candidateParsed = parseSemver(stripLeadingV(tag));
-    if (!allowPrerelease && candidateParsed.preTag !== null) continue;
-    if (!allowMajor && candidateParsed.major !== currentParsed.major) continue;
-    if (compareSemver(tag, normalizedCurrent) <= 0) continue;
-
-    if (best === null || compareSemver(tag, best) > 0) {
-      best = tag;
-    }
-  }
-
-  return best;
+/** Cargo.toml 内の Git 依存エントリ（行範囲付き） */
+interface CargoGitEntry {
+  name: string;
+  kind: "inline" | "subtable";
+  /** エントリ本体の行範囲（両端含む、0 始まり） */
+  startLine: number;
+  endLine: number;
 }
 
 /**
- * `git ls-remote --tags --refs <url>` の標準出力からタグ名配列を抽出する
+ * Cargo.toml を走査し、依存セクション内のエントリと行範囲を列挙する
  */
-export function parseLsRemoteTags(stdout: string): string[] {
-  const tags: string[] = [];
-  const seen = new Set<string>();
-
-  for (const line of stdout.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    const match = /\srefs\/tags\/([^\s]+)$/.exec(trimmed);
-    const tag = match?.[1];
-    if (!tag || tag.endsWith("^{}")) continue;
-    if (!seen.has(tag)) {
-      seen.add(tag);
-      tags.push(tag);
-    }
-  }
-
-  return tags;
-}
-
-/**
- * `package.json` 内の Git タグ固定依存（`github:<owner>/<repo>#v...` および `git+https://github.com/...#v...`）を検出する
- *
- * `link:` / `file:` / `workspace:` プロトコルはスキップする。
- */
-export function findPinnedPackageJsonDeps(
-  pkgContent: string,
-): PinnedPackageJsonDep[] {
-  const parsed: unknown = JSON.parse(pkgContent);
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    return [];
-  }
-
-  const root = parsed as Record<string, unknown>;
-  const results: PinnedPackageJsonDep[] = [];
-
-  for (const section of PKG_DEP_SECTIONS) {
-    const sectionVal = root[section];
-    if (
-      typeof sectionVal !== "object" ||
-      sectionVal === null ||
-      Array.isArray(sectionVal)
-    ) {
-      continue;
-    }
-
-    for (const [name, rawSpec] of Object.entries(
-      sectionVal as Record<string, unknown>,
-    )) {
-      if (typeof rawSpec !== "string") continue;
-      if (
-        rawSpec.startsWith("link:") ||
-        rawSpec.startsWith("file:") ||
-        rawSpec.startsWith("workspace:")
-      ) {
-        continue;
-      }
-
-      const ghMatch = PKG_GITHUB_SPEC_RE.exec(rawSpec);
-      if (ghMatch?.[1] && ghMatch[2]) {
-        results.push({
-          section,
-          name,
-          spec: rawSpec,
-          gitUrl: `https://github.com/${ghMatch[1]}.git`,
-          currentTag: ghMatch[2],
-        });
-        continue;
-      }
-
-      const httpsMatch = PKG_GIT_HTTPS_SPEC_RE.exec(rawSpec);
-      if (httpsMatch?.[1] && httpsMatch[2]) {
-        results.push({
-          section,
-          name,
-          spec: rawSpec,
-          gitUrl: `https://github.com/${httpsMatch[1]}.git`,
-          currentTag: httpsMatch[2],
-        });
-      }
-    }
-  }
-
-  return results;
-}
-
-/**
- * `package.json` 文字列内の該当 spec の `#<oldTag>` 部分のみを `#<nextTag>` へピンポイント置換する
- */
-export function replacePinnedPackageJsonTag(
-  pkgContent: string,
-  spec: string,
-  nextTag: string,
-): string {
-  const hashIdx = spec.lastIndexOf("#");
-  if (hashIdx < 0) {
-    throw new Error(`タグ指定 (#v...) を含まない spec です: ${spec}`);
-  }
-  const nextSpec = `${spec.slice(0, hashIdx + 1)}${nextTag}`;
-  const targetLiteral = JSON.stringify(spec);
-  const nextLiteral = JSON.stringify(nextSpec);
-
-  if (!pkgContent.includes(targetLiteral)) {
-    throw new Error(
-      `package.json 内に置換対象の spec が見つかりません: ${spec}`,
-    );
-  }
-
-  return pkgContent.replaceAll(targetLiteral, nextLiteral);
-}
-
-/**
- * `Cargo.toml` 内の GitHub タグ固定依存（単一行/複数行インラインテーブルおよび `[dependencies.<name>]` 形式）を検出する
- */
-export function findPinnedCargoDeps(cargoContent: string): PinnedCargoDep[] {
-  const lines = cargoContent.split(/\r?\n/);
-  const results: PinnedCargoDep[] = [];
-
+function scanCargoEntries(lines: readonly string[]): CargoGitEntry[] {
+  const entries: CargoGitEntry[] = [];
   let mode: "none" | "section" | "subtable" = "none";
-  let subtableName: string | null = null;
-  let subtableGit: string | null = null;
-  let subtableTag: string | null = null;
+  let subtable: CargoGitEntry | null = null;
+  let inline: CargoGitEntry | null = null;
+  let inlineDepth = 0;
 
-  let inlineName: string | null = null;
-  let inlineBuffer = "";
-  let inlineBraceDepth = 0;
-
-  const pushIfValid = (name: string, rawUrl: string, tag: string) => {
-    const gitUrl = rawUrl.endsWith(".git") ? rawUrl : `${rawUrl}.git`;
-    results.push({ name, gitUrl, currentTag: tag });
-  };
-
-  const flushSubtable = () => {
-    if (subtableName && subtableGit && subtableTag) {
-      pushIfValid(subtableName, subtableGit, subtableTag);
+  const closeSubtable = (lastLine: number) => {
+    if (subtable) {
+      subtable.endLine = lastLine;
+      entries.push(subtable);
+      subtable = null;
     }
-    subtableName = null;
-    subtableGit = null;
-    subtableTag = null;
   };
 
-  const flushInline = () => {
-    if (inlineName) {
-      const gitMatch = CARGO_GIT_RE.exec(inlineBuffer);
-      const tagMatch = CARGO_TAG_RE.exec(inlineBuffer);
-      if (gitMatch?.[1] && tagMatch?.[1]) {
-        pushIfValid(inlineName, gitMatch[1], tagMatch[1]);
-      }
-    }
-    inlineName = null;
-    inlineBuffer = "";
-    inlineBraceDepth = 0;
-  };
-
-  for (const line of lines) {
-    const code = stripTomlInlineComment(line);
+  for (let i = 0; i < lines.length; i++) {
+    const code = splitTomlCodeAndComment(lines[i] ?? "").code;
     const trimmed = code.trim();
     if (!trimmed) continue;
 
-    if (inlineName === null && trimmed.startsWith("[")) {
-      flushSubtable();
-      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
-      const subName = subMatch?.[1] ?? subMatch?.[2];
-      if (subName) {
-        mode = "subtable";
-        subtableName = subName;
-      } else if (CARGO_DEP_SECTION_RE.test(trimmed)) {
-        mode = "section";
-      } else {
-        mode = "none";
+    if (inline) {
+      inlineDepth += countBraceDelta(code);
+      if (inlineDepth <= 0) {
+        inline.endLine = i;
+        entries.push(inline);
+        inline = null;
+        inlineDepth = 0;
       }
       continue;
     }
 
-    if (mode === "subtable") {
-      const gitMatch = CARGO_GIT_RE.exec(trimmed);
-      if (gitMatch?.[1]) subtableGit = gitMatch[1];
-      const tagMatch = CARGO_TAG_RE.exec(trimmed);
-      if (tagMatch?.[1]) subtableTag = tagMatch[1];
+    if (trimmed.startsWith("[")) {
+      closeSubtable(i - 1);
+      const sub = CARGO_DEP_SUBTABLE_RE.exec(trimmed);
+      const subName = sub?.[1] ?? sub?.[2];
+      if (subName) {
+        mode = "subtable";
+        subtable = {
+          name: subName,
+          kind: "subtable",
+          startLine: i + 1,
+          endLine: i,
+        };
+      } else {
+        mode = CARGO_DEP_SECTION_RE.test(trimmed) ? "section" : "none";
+      }
       continue;
     }
 
     if (mode !== "section") continue;
 
-    if (inlineName !== null) {
-      inlineBuffer += ` ${trimmed}`;
-      inlineBraceDepth += countBraceDelta(trimmed);
-      if (inlineBraceDepth <= 0) {
-        flushInline();
-      }
-      continue;
-    }
-
     const eqIdx = trimmed.indexOf("=");
     if (eqIdx < 0) continue;
-    const rawDepName = trimmed.slice(0, eqIdx).trim();
-    const depName = rawDepName.replace(/^(["'])([A-Za-z0-9_-]+)\1$/, "$2");
+    const depName = trimmed
+      .slice(0, eqIdx)
+      .trim()
+      .replace(/^(["'])([A-Za-z0-9_-]+)\1$/, "$2");
     if (!depName || depName.includes(" ")) continue;
 
-    const rhs = trimmed.slice(eqIdx + 1);
-    const braceDelta = countBraceDelta(rhs);
-    if (braceDelta > 0) {
-      inlineName = depName;
-      inlineBuffer = rhs;
-      inlineBraceDepth = braceDelta;
-      continue;
-    }
-
-    const gitMatch = CARGO_GIT_RE.exec(rhs);
-    const tagMatch = CARGO_TAG_RE.exec(rhs);
-    if (gitMatch?.[1] && tagMatch?.[1]) {
-      pushIfValid(depName, gitMatch[1], tagMatch[1]);
+    const delta = countBraceDelta(trimmed.slice(eqIdx + 1));
+    const entry: CargoGitEntry = {
+      name: depName,
+      kind: "inline",
+      startLine: i,
+      endLine: i,
+    };
+    if (delta > 0) {
+      inline = entry;
+      inlineDepth = delta;
+    } else {
+      entries.push(entry);
     }
   }
 
-  flushSubtable();
-  flushInline();
+  closeSubtable(lines.length - 1);
+  if (inline) {
+    (inline as CargoGitEntry).endLine = lines.length - 1;
+    entries.push(inline);
+  }
+  return entries;
+}
+
+function entryCode(lines: readonly string[], entry: CargoGitEntry): string {
+  const parts: string[] = [];
+  for (let i = entry.startLine; i <= entry.endLine; i++) {
+    parts.push(splitTomlCodeAndComment(lines[i] ?? "").code);
+  }
+  return parts.join("\n");
+}
+
+function isInternalGitUrl(url: string, owner: string): boolean {
+  return new RegExp(
+    `^https://github\\.com/${ownerPattern(owner)}/${REPO_NAME}$`,
+    "i",
+  ).test(url);
+}
+
+/**
+ * `Cargo.toml` 内の自社 Git 依存（単一行／複数行インラインテーブル・`[dependencies.<name>]` 形式）を検出する
+ */
+export function findInternalCargoDeps(
+  cargoContent: string,
+  owner = INTERNAL_OWNER,
+): InternalCargoDep[] {
+  const lines = cargoContent.split(/\r?\n/);
+  const results: InternalCargoDep[] = [];
+  for (const entry of scanCargoEntries(lines)) {
+    const code = entryCode(lines, entry);
+    const git = CARGO_GIT_RE.exec(code);
+    if (!git?.[2] || !isInternalGitUrl(git[2], owner)) continue;
+    const ref = CARGO_REF_RE.exec(code);
+    results.push({
+      name: entry.name,
+      gitUrl: git[2],
+      refKind: (ref?.[1] as CargoRefKind | undefined) ?? null,
+      currentRef: ref?.[3] ?? null,
+    });
+  }
   return results;
 }
 
 /**
- * `Cargo.toml` 文字列内の指定依存の `tag = "<oldTag>"` のみをピンポイント置換する
+ * `Cargo.toml` 内の自社 Git 依存の参照を `branch = "prime"` へ統一する
  *
- * - 単一行インラインテーブル・複数行インラインテーブル・`[dependencies.<name>]` サブテーブルのすべてに対応する
- * - 同一クレートが複数セクション／複数行に存在する場合は全箇所を安全に置換する
- * - コメント行およびインラインコメント（`# ...` 以降）は一切書き換えない
+ * - `tag` / `rev` / `branch` のいずれかがあれば置換し、無ければ `git = "..."` の直後に追加する
+ * - 同一クレートが複数セクションに存在する場合は全箇所を書き換える
+ * - コメント（`# ...` 以降）は書き換えない
  */
-export function replacePinnedCargoTag(
+export function retargetCargoDeps(
   cargoContent: string,
-  depName: string,
-  oldTag: string,
-  nextTag: string,
+  owner = INTERNAL_OWNER,
 ): string {
+  const eol = cargoContent.includes("\r\n") ? "\r\n" : "\n";
   const lines = cargoContent.split(/\r?\n/);
-  let mode: "none" | "section" | "subtable" = "none";
-  let currentSubtableName: string | null = null;
-  let inTargetInline = false;
-  let inlineBraceDepth = 0;
-  let replaced = false;
+  const branchValue = (quote: string) =>
+    `branch = ${quote}${TRACKING_BRANCH}${quote}`;
 
-  const escapedDep = escapeRegExp(depName);
-  const depLineRe = new RegExp(
-    `^\\s*(?:${escapedDep}|"${escapedDep}"|'${escapedDep}')\\s*=`,
-  );
-  const tagValueRe = new RegExp(
-    `(\\btag\\s*=\\s*)(["'])${escapeRegExp(oldTag)}\\2`,
-  );
+  // 行の挿入で後続エントリの行番号がずれないよう末尾から処理する
+  for (const entry of scanCargoEntries(lines).reverse()) {
+    const code = entryCode(lines, entry);
+    const git = CARGO_GIT_RE.exec(code);
+    if (!git?.[2] || !isInternalGitUrl(git[2], owner)) continue;
+    const ref = CARGO_REF_RE.exec(code);
+    if (ref?.[1] === "branch" && ref[3] === TRACKING_BRANCH) continue;
 
-  const replaceTagInCode = (code: string): string => {
-    if (!tagValueRe.test(code)) return code;
-    replaced = true;
-    return code.replace(
-      tagValueRe,
-      (_match, prefix: string, quote: string) =>
-        `${prefix}${quote}${nextTag}${quote}`,
-    );
-  };
-
-  const updatedLines = lines.map((line) => {
-    const { code, comment } = splitTomlCodeAndComment(line);
-    const trimmedCode = code.trim();
-
-    if (trimmedCode.length === 0) {
-      return line;
-    }
-
-    if (inlineBraceDepth === 0 && trimmedCode.startsWith("[")) {
-      const subMatch = CARGO_DEP_SUBTABLE_RE.exec(trimmedCode);
-      const subName = subMatch?.[1] ?? subMatch?.[2];
-      if (subName) {
-        mode = "subtable";
-        currentSubtableName = subName;
-      } else if (CARGO_DEP_SECTION_RE.test(trimmedCode)) {
-        mode = "section";
-        currentSubtableName = null;
+    for (let i = entry.startLine; i <= entry.endLine; i++) {
+      const { code: lineCode, comment } = splitTomlCodeAndComment(
+        lines[i] ?? "",
+      );
+      if (ref) {
+        if (!CARGO_REF_RE.test(lineCode)) continue;
+        lines[i] =
+          lineCode.replace(CARGO_REF_RE, (_m, _k, quote: string) =>
+            branchValue(quote),
+          ) + comment;
+        break;
+      }
+      const gitMatch = CARGO_GIT_RE.exec(lineCode);
+      if (!gitMatch) continue;
+      const quote = gitMatch[1] ?? '"';
+      if (entry.kind === "subtable") {
+        const indent = /^\s*/.exec(lineCode)?.[0] ?? "";
+        lines.splice(i + 1, 0, `${indent}${branchValue(quote)}`);
       } else {
-        mode = "none";
-        currentSubtableName = null;
+        lines[i] =
+          lineCode.replace(CARGO_GIT_RE, (m) => `${m}, ${branchValue(quote)}`) +
+          comment;
       }
-      return line;
+      break;
     }
-
-    if (mode === "subtable" && currentSubtableName === depName) {
-      const updatedCode = replaceTagInCode(code);
-      return `${updatedCode}${comment}`;
-    }
-
-    if (mode === "section") {
-      if (inlineBraceDepth > 0) {
-        const updatedCode = inTargetInline ? replaceTagInCode(code) : code;
-        inlineBraceDepth += countBraceDelta(code);
-        if (inlineBraceDepth <= 0) {
-          inTargetInline = false;
-          inlineBraceDepth = 0;
-        }
-        return `${updatedCode}${comment}`;
-      }
-
-      const braceDelta = countBraceDelta(code);
-      if (depLineRe.test(code)) {
-        const updatedCode = replaceTagInCode(code);
-        if (braceDelta > 0) {
-          inTargetInline = true;
-          inlineBraceDepth = braceDelta;
-        }
-        return `${updatedCode}${comment}`;
-      }
-
-      if (braceDelta > 0) {
-        inTargetInline = false;
-        inlineBraceDepth = braceDelta;
-      }
-    }
-
-    return line;
-  });
-
-  if (!replaced) {
-    throw new Error(
-      `Cargo.toml 内に置換対象の依存行が見つかりません: ${depName} (tag = "${oldTag}")`,
-    );
   }
 
-  const eol = cargoContent.includes("\r\n") ? "\r\n" : "\n";
-  return updatedLines.join(eol);
+  return lines.join(eol);
 }
+
+// ---------------------------------------------------------------------------
+// GitHub Actions workflows
+// ---------------------------------------------------------------------------
+
+/**
+ * ワークフロー内の `github:<owner>/<repo>#<ref>` 参照を `#prime` へ統一する
+ */
+export function retargetWorkflowRefs(
+  content: string,
+  owner = INTERNAL_OWNER,
+): { content: string; changes: WorkflowRefChange[] } {
+  const changes: WorkflowRefChange[] = [];
+  const re = new RegExp(
+    `github:(${ownerPattern(owner)}/${REPO_NAME}?)#([A-Za-z0-9_.\\-/]+)`,
+    "gi",
+  );
+  const next = content.replace(re, (match, repo: string, ref: string) => {
+    if (ref === TRACKING_BRANCH) return match;
+    changes.push({ repo, from: ref });
+    return `github:${repo}#${TRACKING_BRANCH}`;
+  });
+  return { content: next, changes };
+}
+
+function listWorkflowFiles(cwd: string): string[] {
+  const dir = path.join(cwd, ".github", "workflows");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true })
+    .filter((d) => d.isFile() && /\.ya?ml$/i.test(d.name))
+    .map((d) => path.join(dir, d.name))
+    .sort();
+}
+
+// ---------------------------------------------------------------------------
+// runUpdate
+// ---------------------------------------------------------------------------
 
 function runCmd(cmd: string[], cwd: string): void {
   const proc = Bun.spawnSync(cmd, {
@@ -544,305 +497,203 @@ function runCmd(cmd: string[], cwd: string): void {
   }
 }
 
-function fetchRemoteTags(gitUrl: string, cwd: string): string[] {
-  const proc = Bun.spawnSync(
-    ["git", "ls-remote", "--tags", "--refs", "--", gitUrl],
-    {
-      cwd,
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
-  if (proc.exitCode !== 0) {
-    const stderr = new TextDecoder().decode(proc.stderr).trim();
-    throw new Error(stderr || `exitCode=${proc.exitCode}`);
-  }
-  const stdout = new TextDecoder().decode(proc.stdout);
-  return parseLsRemoteTags(stdout);
+function toRel(cwd: string, file: string): string {
+  return path.relative(cwd, file).replaceAll("\\", "/");
 }
 
 /**
- * プロジェクト内の自社タグ固定依存および外部依存を最新化する
+ * プロジェクト内の自社依存を `prime` 追従へ統一し、ロックファイルを最新化する
  */
 export function runUpdate(options: UpdateOptions): UpdateResult {
   const cwd = path.resolve(options.cwd);
   const dryRun = options.dryRun === true;
   const internalOnly = options.internalOnly === true;
-  const fetchTagsFn = options.fetchTags ?? fetchRemoteTags;
   const execCmdFn = options.runCommand ?? runCmd;
 
-  const pkgCandidate = path.resolve(cwd, "package.json");
+  const pkgCandidate = path.join(cwd, "package.json");
   const packageJsonPath = existsSync(pkgCandidate) ? pkgCandidate : null;
 
-  const tauriCargoCandidate = path.resolve(cwd, "src-tauri", "Cargo.toml");
-  const rootCargoCandidate = path.resolve(cwd, "Cargo.toml");
-  const isTauriCargo = existsSync(tauriCargoCandidate);
+  const tauriCargo = path.join(cwd, "src-tauri", "Cargo.toml");
+  const rootCargo = path.join(cwd, "Cargo.toml");
+  const isTauriCargo = existsSync(tauriCargo);
   const cargoTomlPath = isTauriCargo
-    ? tauriCargoCandidate
-    : existsSync(rootCargoCandidate)
-      ? rootCargoCandidate
+    ? tauriCargo
+    : existsSync(rootCargo)
+      ? rootCargo
       : null;
 
-  // 失敗時の確実なロールバック用に実行前スナップショットを退避
-  const originalPkgSnapshot = packageJsonPath
-    ? readFileSync(packageJsonPath)
-    : null;
-  const originalCargoSnapshot = cargoTomlPath
-    ? readFileSync(cargoTomlPath)
-    : null;
+  const items: InternalDepUpdateItem[] = [];
+  const pendingWrites = new Map<string, string>();
 
-  let pkgContent = originalPkgSnapshot
-    ? originalPkgSnapshot.toString("utf8")
-    : "";
-  let cargoContent = originalCargoSnapshot
-    ? originalCargoSnapshot.toString("utf8")
-    : "";
-
-  const pkgDeps = packageJsonPath ? findPinnedPackageJsonDeps(pkgContent) : [];
-  const cargoDeps = cargoTomlPath ? findPinnedCargoDeps(cargoContent) : [];
-
-  const remoteTagCache = new Map<string, string[] | Error>();
-  const resolveTags = (gitUrl: string): string[] => {
-    const cached = remoteTagCache.get(gitUrl);
-    if (cached) {
-      if (cached instanceof Error) throw cached;
-      return cached;
+  // package.json
+  const pkgDeps: InternalPackageJsonDep[] = [];
+  if (packageJsonPath) {
+    let pkgContent = readFileSync(packageJsonPath, "utf8");
+    const file = toRel(cwd, packageJsonPath);
+    pkgDeps.push(...findInternalPackageJsonDeps(pkgContent));
+    const replacedSpecs = new Set<string>();
+    for (const dep of pkgDeps) {
+      const next = toTrackingSpec(dep.repo);
+      if (dep.spec === next) {
+        items.push({
+          source: "package.json",
+          name: dep.name,
+          file,
+          from: dep.currentRef,
+          status: "tracking",
+        });
+        continue;
+      }
+      if (!replacedSpecs.has(dep.spec)) {
+        pkgContent = replacePackageJsonSpec(pkgContent, dep.spec, next);
+        replacedSpecs.add(dep.spec);
+      }
+      items.push({
+        source: "package.json",
+        name: dep.name,
+        file,
+        from: dep.currentRef,
+        status: "retargeted",
+      });
     }
-    try {
-      const tags = fetchTagsFn(gitUrl, cwd);
-      remoteTagCache.set(gitUrl, tags);
-      return tags;
-    } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      remoteTagCache.set(gitUrl, error);
-      throw error;
+    if (
+      items.some(
+        (i) => i.source === "package.json" && i.status === "retargeted",
+      )
+    ) {
+      pendingWrites.set(packageJsonPath, pkgContent);
     }
-  };
+  }
+
+  // Cargo.toml
+  const cargoDeps: InternalCargoDep[] = [];
+  if (cargoTomlPath) {
+    const cargoContent = readFileSync(cargoTomlPath, "utf8");
+    const file = toRel(cwd, cargoTomlPath);
+    cargoDeps.push(...findInternalCargoDeps(cargoContent));
+    const seen = new Set<string>();
+    for (const dep of cargoDeps) {
+      const tracking =
+        dep.refKind === "branch" && dep.currentRef === TRACKING_BRANCH;
+      const key = `${dep.name}\0${dep.currentRef ?? ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      items.push({
+        source: "Cargo.toml",
+        name: dep.name,
+        file,
+        from:
+          dep.currentRef === null ? null : `${dep.refKind}=${dep.currentRef}`,
+        status: tracking ? "tracking" : "retargeted",
+      });
+    }
+    const next = retargetCargoDeps(cargoContent);
+    if (next !== cargoContent) pendingWrites.set(cargoTomlPath, next);
+  }
+
+  // workflows
+  for (const wf of listWorkflowFiles(cwd)) {
+    const content = readFileSync(wf, "utf8");
+    const res = retargetWorkflowRefs(content);
+    if (res.changes.length === 0) continue;
+    for (const change of res.changes) {
+      items.push({
+        source: "workflow",
+        name: change.repo,
+        file: toRel(cwd, wf),
+        from: change.from,
+        status: "retargeted",
+      });
+    }
+    pendingWrites.set(wf, res.content);
+  }
+
+  for (const item of items) {
+    const arrow =
+      item.status === "retargeted"
+        ? `${item.from ?? "(参照なし)"} -> ${TRACKING_BRANCH}`
+        : `${TRACKING_BRANCH}（追従済み）`;
+    console.log(`[update] ${item.file}: ${item.name} ${arrow}`);
+  }
+  if (items.length === 0) {
+    console.log("[update] 自社 Git 依存は検出されませんでした。");
+  }
+
+  // 実行するコマンド
+  const commands: string[][] = [];
+  const cargoManifestArgs = isTauriCargo
+    ? ["--manifest-path", "src-tauri/Cargo.toml"]
+    : [];
+  if (internalOnly) {
+    const names = [...new Set(pkgDeps.map((d) => d.name))];
+    if (names.length > 0) commands.push(["bun", "update", ...names]);
+    const crates = [...new Set(cargoDeps.map((d) => d.name))];
+    if (crates.length > 0) {
+      commands.push([
+        "cargo",
+        "update",
+        ...cargoManifestArgs,
+        ...crates.flatMap((c) => ["-p", c]),
+      ]);
+    }
+  } else {
+    if (packageJsonPath) commands.push(["bun", "update"]);
+    if (cargoTomlPath) commands.push(["cargo", "update", ...cargoManifestArgs]);
+  }
+
+  const changedFiles = [...pendingWrites.keys()].map((f) => toRel(cwd, f));
 
   if (dryRun) {
     console.log(
       "[update] --dry-run モードのためファイル書き換えおよびパッケージ更新は行いません。",
     );
-  }
-
-  const items: PinnedDepUpdateItem[] = [];
-  let packageJsonUpdated = false;
-  let cargoTomlUpdated = false;
-  const replacedPkgSpecs = new Set<string>();
-  const replacedCargoKeys = new Set<string>();
-
-  for (const dep of pkgDeps) {
-    try {
-      const remoteTags = resolveTags(dep.gitUrl);
-      const nextTag = selectLatestCompatibleTag(dep.currentTag, remoteTags, {
-        includePrerelease: options.includePrerelease,
-        allowMajor: options.allowMajor,
-      });
-      if (nextTag) {
-        console.log(
-          `[update] package.json: ${dep.name} ${dep.currentTag} -> ${nextTag}`,
-        );
-        if (!dryRun && !replacedPkgSpecs.has(dep.spec)) {
-          pkgContent = replacePinnedPackageJsonTag(
-            pkgContent,
-            dep.spec,
-            nextTag,
-          );
-          replacedPkgSpecs.add(dep.spec);
-          packageJsonUpdated = true;
-        }
-        items.push({
-          source: "package.json",
-          name: dep.name,
-          gitUrl: dep.gitUrl,
-          currentTag: dep.currentTag,
-          nextTag,
-          status: "updated",
-        });
-      } else {
-        console.log(
-          `[update] package.json: ${dep.name} ${dep.currentTag} (最新)`,
-        );
-        items.push({
-          source: "package.json",
-          name: dep.name,
-          gitUrl: dep.gitUrl,
-          currentTag: dep.currentTag,
-          nextTag: null,
-          status: "up-to-date",
-        });
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[update][警告] package.json: ${dep.name} (${dep.gitUrl}) のリモートタグ取得に失敗しました: ${message}`,
-      );
-      items.push({
-        source: "package.json",
-        name: dep.name,
-        gitUrl: dep.gitUrl,
-        currentTag: dep.currentTag,
-        nextTag: null,
-        status: "error",
-        error: message,
-      });
-    }
-  }
-
-  for (const dep of cargoDeps) {
-    try {
-      const remoteTags = resolveTags(dep.gitUrl);
-      const nextTag = selectLatestCompatibleTag(dep.currentTag, remoteTags, {
-        includePrerelease: options.includePrerelease,
-        allowMajor: options.allowMajor,
-      });
-      if (nextTag) {
-        console.log(
-          `[update] Cargo.toml: ${dep.name} ${dep.currentTag} -> ${nextTag}`,
-        );
-        const cargoKey = `${dep.name}\0${dep.currentTag}`;
-        if (!dryRun && !replacedCargoKeys.has(cargoKey)) {
-          cargoContent = replacePinnedCargoTag(
-            cargoContent,
-            dep.name,
-            dep.currentTag,
-            nextTag,
-          );
-          replacedCargoKeys.add(cargoKey);
-          cargoTomlUpdated = true;
-        }
-        items.push({
-          source: "Cargo.toml",
-          name: dep.name,
-          gitUrl: dep.gitUrl,
-          currentTag: dep.currentTag,
-          nextTag,
-          status: "updated",
-        });
-      } else {
-        console.log(
-          `[update] Cargo.toml: ${dep.name} ${dep.currentTag} (最新)`,
-        );
-        items.push({
-          source: "Cargo.toml",
-          name: dep.name,
-          gitUrl: dep.gitUrl,
-          currentTag: dep.currentTag,
-          nextTag: null,
-          status: "up-to-date",
-        });
-      }
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      console.warn(
-        `[update][警告] Cargo.toml: ${dep.name} (${dep.gitUrl}) のリモートタグ取得に失敗しました: ${message}`,
-      );
-      items.push({
-        source: "Cargo.toml",
-        name: dep.name,
-        gitUrl: dep.gitUrl,
-        currentTag: dep.currentTag,
-        nextTag: null,
-        status: "error",
-        error: message,
-      });
-    }
-  }
-
-  if (items.length === 0) {
-    console.log("[update] タグ固定された Git 依存は検出されませんでした。");
-  }
-
-  const cargoUpdateCmd = isTauriCargo
-    ? ["cargo", "update", "--manifest-path", "src-tauri/Cargo.toml"]
-    : ["cargo", "update"];
-
-  if (dryRun) {
-    const plannedCommands: string[] = [];
-    const hasPkgUpdates = items.some(
-      (i) => i.source === "package.json" && i.status === "updated",
+    console.log(
+      commands.length > 0
+        ? `[update][dry-run] 実行予定コマンド: ${commands.map((c) => c.join(" ")).join(" / ")}`
+        : "[update][dry-run] 実行予定コマンドはありません。",
     );
-    const hasCargoUpdates = items.some(
-      (i) => i.source === "Cargo.toml" && i.status === "updated",
-    );
-
-    if (internalOnly) {
-      if (hasPkgUpdates) plannedCommands.push("bun install");
-      if (hasCargoUpdates) plannedCommands.push(cargoUpdateCmd.join(" "));
-    } else {
-      if (packageJsonPath) plannedCommands.push("bun update");
-      if (cargoTomlPath) plannedCommands.push(cargoUpdateCmd.join(" "));
-    }
-
-    if (plannedCommands.length > 0) {
-      console.log(
-        `[update][dry-run] 実行予定コマンド: ${plannedCommands.join(" / ")}`,
-      );
-    } else {
-      console.log("[update][dry-run] 実行予定コマンドはありません。");
-    }
-
     return {
       cwd,
       dryRun,
       packageJsonPath,
       cargoTomlPath,
       items,
-      packageJsonUpdated: false,
-      cargoTomlUpdated: false,
+      changedFiles,
+      commands,
     };
   }
 
+  // 失敗時に戻すファイル（書き換え対象とロックファイル）の実行前スナップショット
+  const snapshotTargets = new Set<string>(pendingWrites.keys());
+  for (const lock of ["bun.lock", "bun.lockb"]) {
+    snapshotTargets.add(path.join(cwd, lock));
+  }
+  if (cargoTomlPath) {
+    snapshotTargets.add(path.join(path.dirname(cargoTomlPath), "Cargo.lock"));
+  }
+  const snapshots = new Map<string, Buffer | null>();
+  for (const file of snapshotTargets) {
+    snapshots.set(file, existsSync(file) ? readFileSync(file) : null);
+  }
+
   try {
-    if (packageJsonPath && packageJsonUpdated) {
-      writeFileSync(packageJsonPath, pkgContent, "utf8");
-      console.log("[update] package.json を更新しました。");
+    for (const [file, content] of pendingWrites) {
+      writeFileSync(file, content, "utf8");
+      console.log(`[update] ${toRel(cwd, file)} を更新しました。`);
     }
-
-    if (cargoTomlPath && cargoTomlUpdated) {
-      writeFileSync(cargoTomlPath, cargoContent, "utf8");
-      console.log(
-        `[update] ${path.relative(cwd, cargoTomlPath).replace(/\\/g, "/")} を更新しました。`,
-      );
-    }
-
-    if (internalOnly) {
-      if (packageJsonPath && packageJsonUpdated) {
-        console.log("[update] bun install を実行して bun.lock を同期します...");
-        execCmdFn(["bun", "install"], cwd);
-      }
-      if (cargoTomlPath && cargoTomlUpdated) {
-        console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
-        execCmdFn(cargoUpdateCmd, cwd);
-      }
-    } else {
-      if (packageJsonPath) {
-        console.log("[update] bun update を実行します...");
-        execCmdFn(["bun", "update"], cwd);
-      }
-      if (cargoTomlPath) {
-        console.log(`[update] ${cargoUpdateCmd.join(" ")} を実行します...`);
-        execCmdFn(cargoUpdateCmd, cwd);
-      }
+    for (const cmd of commands) {
+      console.log(`[update] ${cmd.join(" ")} を実行します...`);
+      execCmdFn(cmd, cwd);
     }
   } catch (err) {
-    // コマンド実行失敗時は退避済みスナップショットから確実にロールバックしてからエラーを再送出する
     const rollbackErrors: string[] = [];
-    if (packageJsonPath && originalPkgSnapshot !== null) {
+    for (const [file, original] of snapshots) {
+      if (original === null) continue;
       try {
-        writeFileSync(packageJsonPath, originalPkgSnapshot);
+        writeFileSync(file, original);
       } catch (restoreErr) {
         rollbackErrors.push(
-          `package.json: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
-        );
-      }
-    }
-    if (cargoTomlPath && originalCargoSnapshot !== null) {
-      try {
-        writeFileSync(cargoTomlPath, originalCargoSnapshot);
-      } catch (restoreErr) {
-        rollbackErrors.push(
-          `Cargo.toml: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
+          `${toRel(cwd, file)}: ${restoreErr instanceof Error ? restoreErr.message : String(restoreErr)}`,
         );
       }
     }
@@ -852,7 +703,7 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
       );
     } else {
       console.warn(
-        "[update] 依存更新コマンドに失敗したため package.json / Cargo.toml を元状態へロールバックしました。",
+        "[update] 依存更新に失敗したため、マニフェスト・ワークフロー・ロックファイルを実行前の内容へ戻しました。",
       );
     }
     throw err;
@@ -864,8 +715,8 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
     packageJsonPath,
     cargoTomlPath,
     items,
-    packageJsonUpdated,
-    cargoTomlUpdated,
+    changedFiles,
+    commands,
   };
 }
 
@@ -874,14 +725,7 @@ export function runUpdate(options: UpdateOptions): UpdateResult {
  */
 export function runUpdateCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
-    booleanFlags: [
-      "--dry-run",
-      "--pre",
-      "--major",
-      "--internal-only",
-      "--help",
-      "-h",
-    ],
+    booleanFlags: ["--dry-run", "--internal-only", "--help", "-h"],
     valueFlags: ["--cwd"],
   });
 
@@ -890,11 +734,12 @@ export function runUpdateCli(argv: string[]): void {
       [
         "使い方: ank-update [オプション]",
         "",
+        `自社 Git 依存（package.json / Cargo.toml / .github/workflows）を #${TRACKING_BRANCH} 追従へ統一し、`,
+        "bun update / cargo update でロックファイルを最新化します。",
+        "",
         "オプション:",
-        "  --dry-run        ファイル書き換え・bun update / cargo update を行わず更新予定のみ表示",
-        "  --pre            安定版タグからでもプレリリースタグを候補に含める",
-        "  --major          メジャーバージョンを跨ぐタグ更新を許可する",
-        "  --internal-only  自社タグ固定依存のみ更新し、外部依存の更新を行わない",
+        "  --dry-run        ファイル書き換え・コマンド実行を行わず変更予定のみ表示",
+        "  --internal-only  自社依存のみ更新し、外部依存のバージョンは据え置く",
         "  --cwd <DIR>      対象リポジトリディレクトリ（既定: カレントディレクトリ）",
       ].join("\n"),
     );
@@ -905,13 +750,9 @@ export function runUpdateCli(argv: string[]): void {
     throw new Error(`予期しない位置引数です: ${parsed.positionals.join(" ")}`);
   }
 
-  const cwd = parsed.values.get("--cwd") ?? process.cwd();
-
   runUpdate({
-    cwd,
+    cwd: parsed.values.get("--cwd") ?? process.cwd(),
     dryRun: parsed.flags.has("--dry-run"),
-    includePrerelease: parsed.flags.has("--pre"),
-    allowMajor: parsed.flags.has("--major"),
     internalOnly: parsed.flags.has("--internal-only"),
   });
 }
