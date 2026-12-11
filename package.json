@@ -58,7 +58,6 @@
     "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",
     "update": "bun run ./tools/update.ts",
-    "context": "bun run ./tools/context.ts",
     "changelog": "bun run ./tools/changelog.ts",
     "release:patch": "bun run ./tools/release.ts patch",
     "release:minor": "bun run ./tools/release.ts minor",

@@ -23,11 +23,10 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 ```json
 {
   "devDependencies": {
-    "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#v1.0.0-pre.7"
+    "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#prime"
   },
   "scripts": {
     "update": "ank-update",
-    "context": "ank-context",
     "changelog": "ank-changelog",
     "release:patch": "ank-release patch",
     "release:minor": "ank-release minor",
@@ -38,6 +37,8 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 }
 ```
 
+ANKRED の各リポジトリでは、AI コンテキストの出力は `ankred-handler-one` の `bun run context <repo>` で一元的に行うため、個別の `"context"` スクリプトや `toolkitDev.context` 設定は追加しません。`ank-context` は単体での利用向けに引き続き提供します。
+
 ### プロジェクト固有設定（`package.json#toolkitDev` または `toolkit-dev.config.json`）
 
 ```json
@@ -46,12 +47,6 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
     "release": {
       "changelogFile": "README/CHANGELOG.md",
       "preflightBefore": [["bun", "run", "build:bridge"]]
-    },
-    "context": {
-      "outputFile": "context_my-app.md",
-      "maxFileSizeKb": 256,
-      "extraIgnore": ["public/map/"],
-      "ignoreBasenames": ["shots_grid.json"]
     },
     "releaseNotes": {
       "intro": "アプリの最新リリースです。",
