@@ -8,7 +8,7 @@
 
 import { spawnSync } from "node:child_process";
 import path from "node:path";
-import { compareSemver } from "./semver.ts";
+import { classifyCommitSubject, collectCommitsByTag } from "./commitHistory.ts";
 
 /** コミット変更履歴の分類カテゴリ */
 export type ViteChangelogCategory =
@@ -53,63 +53,6 @@ export interface CollectNodeSafeGitChangelogOptions {
   pendingReleaseDate?: string;
 }
 
-const HIDDEN_PREFIXES: ReadonlySet<string> = new Set([
-  "dev",
-  "chore",
-  "ci",
-  "test",
-  "build",
-  "init",
-]);
-
-const IGNORED_STANDALONE_SUBJECT = /^(?:temp|init|initial(?:\s+commit)?)$/i;
-
-const CATEGORY_RULES: readonly {
-  key: ViteChangelogCategory;
-  prefixes: string[];
-}[] = [
-  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
-  {
-    key: "change",
-    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
-  },
-  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
-  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
-];
-
-function classifySubject(subject: string): {
-  category: ViteChangelogCategory;
-  summary: string;
-  rawSubject: string;
-} | null {
-  const subj = subject.trim();
-  if (
-    !subj ||
-    IGNORED_STANDALONE_SUBJECT.test(subj) ||
-    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
-  ) {
-    return null;
-  }
-
-  const m = /^([a-zA-Z]+)(?:\([^)]+\))?!?\s*[:：]\s*(.+)$/.exec(subj);
-  let category: ViteChangelogCategory = "other";
-  let summary = subj;
-
-  if (m?.[1] && m[2]) {
-    const prefix = m[1].toLowerCase();
-    if (HIDDEN_PREFIXES.has(prefix)) return null;
-    summary = m[2].trim();
-    const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
-    if (hit) category = hit.key;
-  }
-
-  return {
-    category,
-    summary,
-    rawSubject: subj,
-  };
-}
-
 function runNodeGit(args: string[], cwd: string): string | null {
   const proc = spawnSync("git", args, {
     cwd,
@@ -134,43 +77,6 @@ function normalizeTagVersion(tag: string): string {
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
-function compareTagSafely(a: string, b: string): number {
-  try {
-    return compareSemver(a, b);
-  } catch {
-    const aStable = !a.includes("-");
-    const bStable = !b.includes("-");
-    if (aStable !== bStable) return aStable ? 1 : -1;
-    return a.localeCompare(b);
-  }
-}
-
-function extractSemverTag(
-  refs: string,
-  includePrereleaseTags: boolean,
-): string | null {
-  const pattern = /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
-  const candidates: string[] = [];
-
-  for (const match of refs.matchAll(pattern)) {
-    const rawVer = match[1];
-    if (!rawVer) continue;
-    if (!includePrereleaseTags && rawVer.includes("-")) continue;
-    candidates.push(`v${rawVer}`);
-  }
-
-  if (candidates.length === 0) return null;
-
-  let best = candidates[0] as string;
-  for (let i = 1; i < candidates.length; i++) {
-    const candidate = candidates[i];
-    if (candidate && compareTagSafely(candidate, best) > 0) {
-      best = candidate;
-    }
-  }
-  return best;
-}
-
 /**
  * 純粋 Node.js (`spawnSync`) で Git ログからタグ単位の変更履歴配列を収集する
  */
@@ -187,62 +93,39 @@ export function collectNodeSafeGitChangelog(
   const pendingDate =
     options.pendingReleaseDate?.trim() || formatTodayLocalDate();
 
-  const args = [
-    "log",
-    "--no-merges",
-    ...(limit > 0 ? ["-n", String(limit)] : []),
-    "--format=%h%x1f%cs%x1f%D%x1f%s%x1e",
-  ];
-  const raw = runNodeGit(args, cwd);
-  if (!raw) return [];
-
   const releases: ViteChangelogRelease[] = [];
-  let current: ViteChangelogRelease | null = null;
-  let isCurrentUnreleased = false;
-
-  for (const record of raw.split("\x1e")) {
-    const trimmed = record.trim();
-    if (!trimmed) continue;
-
-    const parts = trimmed.split("\x1f");
-    if (parts.length < 4) continue;
-
-    const hash = (parts[0] ?? "").trim();
-    const date = (parts[1] ?? "").trim();
-    const refs = (parts[2] ?? "").trim();
-    const subject = parts.slice(3).join("\x1f").trim();
-    if (!hash || !subject) continue;
-
-    const tagName = extractSemverTag(refs, includePrereleaseTags);
-    if (tagName) {
-      current = { version: tagName, date, commits: [] };
-      isCurrentUnreleased = false;
-      releases.push(current);
-    } else if (!current) {
-      if (pendingTag) {
-        current = { version: pendingTag, date: pendingDate, commits: [] };
-        isCurrentUnreleased = false;
-      } else {
-        current = { version: "開発中 (未リリース)", date, commits: [] };
-        isCurrentUnreleased = true;
-      }
-      releases.push(current);
-    }
-
-    if (isCurrentUnreleased && !includeUnreleased) {
+  for (const range of collectCommitsByTag((args) => runNodeGit(args, cwd), {
+    includePrereleaseTags,
+    limit,
+  })) {
+    let version: string;
+    let date: string;
+    if (range.version) {
+      version = range.version;
+      date = range.date;
+    } else if (pendingTag) {
+      version = pendingTag;
+      date = pendingDate;
+    } else if (includeUnreleased) {
+      version = "開発中 (未リリース)";
+      date = range.date;
+    } else {
       continue;
     }
 
-    const classified = classifySubject(subject);
-    if (!classified) continue;
-
-    current.commits.push({
-      hash,
-      date,
-      category: classified.category,
-      message: classified.rawSubject,
-      summary: classified.summary,
-    });
+    const commits: ViteChangelogCommitEntry[] = [];
+    for (const commit of range.commits) {
+      const classified = classifyCommitSubject(commit.subject);
+      if (!classified) continue;
+      commits.push({
+        hash: commit.hash,
+        date: commit.date,
+        category: classified.category,
+        message: classified.rawSubject,
+        summary: classified.summary,
+      });
+    }
+    releases.push({ version, date, commits });
   }
 
   return releases.filter((rel) => rel.commits.length > 0);

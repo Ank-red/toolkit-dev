@@ -1,18 +1,28 @@
 # 更新履歴
 
+## [1.0.0-pre.10] - 2026-12-11
+
+### 🐛 修正
+
+- 更新履歴でバージョンの区切りが消え、前の版の内容が次の版にまとめられる問題を修正 ([`7c68691`](https://github.com/Ank-red/toolkit-dev/commit/7c68691))
+
 ## [1.0.0-pre.9] - 2026-12-11
-
-### ✨ 追加
-
-- Node互換vite/readme ESM出力・README安全HTML注入・自動プレリリース機構を実装 ([`3822101`](https://github.com/Ank-red/toolkit-dev/commit/3822101))
 
 ### 🛠️ 変更・改善
 
 - コード一式のまとめ出力の先頭に古い注意書きを入れず、リポジトリ名の見出しにする ([`66b7ecd`](https://github.com/Ank-red/toolkit-dev/commit/66b7ecd))
 
+## [1.0.0-pre.8] - 2026-12-08
+
 ### 🐛 修正
 
 - gitオプション注入・context機密/Symlink脱出・update/changelog不具合を根治 ([`15529bf`](https://github.com/Ank-red/toolkit-dev/commit/15529bf))
+
+## [1.0.0-pre.7] - 2026-12-08
+
+### ✨ 追加
+
+- Node互換vite/readme ESM出力・README安全HTML注入・自動プレリリース機構を実装 ([`3822101`](https://github.com/Ank-red/toolkit-dev/commit/3822101))
 
 ## [1.0.0-pre.6] - 2026-12-07
 
