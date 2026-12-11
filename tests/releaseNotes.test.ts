@@ -68,6 +68,10 @@ describe("releaseNotes: formatReleaseNotes", () => {
       "3333333|Init",
       "4444444|Initial commit",
       "5555555|Init: リポジトリ初期化",
+      "6666666|Init:",
+      "7777777|Temp: 作業途中",
+      "8888888|Initial commit.",
+      "9999999|WIP",
     ].join("\n");
 
     const commits = parseCommitLines(raw);
@@ -85,6 +89,10 @@ describe("releaseNotes: formatReleaseNotes", () => {
     expect(md).not.toContain("依存関係を更新");
     expect(md).not.toContain("1.0.2");
     expect(md).not.toContain("temp");
+    expect(md).not.toContain("Init");
+    expect(md).not.toContain("作業途中");
+    expect(md).not.toContain("WIP");
+    expect(md).not.toContain("### 📝 その他");
     expect(md).toContain("詳細はドキュメントを参照してください。");
   });
 });
@@ -111,6 +119,44 @@ describe("releaseNotes: resolvePreviousStableTag", () => {
 });
 
 describe("releaseNotes: Git 連携回帰テスト", () => {
+  test("2 回目以降の安定版タグは途中の pre タグで分断せず直前の安定版からの全差分を合算する", () => {
+    const dir = createTempRepo();
+    try {
+      const commit = (file: string, msg: string, tag?: string) => {
+        writeFileSync(path.join(dir, file), `${msg}\n`, "utf8");
+        runGitIn(dir, ["add", file]);
+        runGitIn(dir, ["commit", "-m", msg]);
+        if (tag) runGitIn(dir, ["tag", "-a", tag, "-m", tag]);
+      };
+      commit("a.txt", "Add: 初版の機能", "v1.0.0");
+      commit("b.txt", "Add: 次版の機能その1");
+      commit("c.txt", "Init:", "v1.1.0-pre.1");
+      commit("d.txt", "Fix: 次版の不具合修正");
+      commit("e.txt", "Temp: 作業途中", "v1.1.0-pre.2");
+      commit("f.txt", "Change: 次版の仕上げ");
+      commit("g.txt", "Dev: バージョンを v1.1.0 へ更新", "v1.1.0");
+
+      const notes = generateReleaseNotesFromGit({ cwd: dir, tag: "v1.1.0" });
+      expect(notes).toContain("次版の機能その1");
+      expect(notes).toContain("次版の不具合修正");
+      expect(notes).toContain("次版の仕上げ");
+      expect(notes).not.toContain("初版の機能");
+      expect(notes).not.toContain("作業途中");
+      expect(notes).not.toContain("Init");
+      expect(notes).not.toContain("バージョンを");
+
+      // プレリリースタグは直前タグ（pre を含む）からの差分のみ
+      const preNotes = generateReleaseNotesFromGit({
+        cwd: dir,
+        tag: "v1.1.0-pre.2",
+      });
+      expect(preNotes).toContain("次版の不具合修正");
+      expect(preNotes).not.toContain("次版の機能その1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("初回安定版タグ (v1.0.0) は直前 pre タグへフォールバックせず全履歴を含める", () => {
     const dir = createTempRepo();
     try {
