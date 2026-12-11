@@ -70,6 +70,38 @@ describe("release: parseSemver & computeNextVersion", () => {
     expect(computeNextVersion("1.0.2-canary.3", "pre")).toBe("1.0.2-canary.4");
   });
 
+  test("--pre（startPrerelease）で 0.x から 1.0.0-pre.1 へ一発昇格し、minor / patch もプレリリースとして開始できる", () => {
+    const pre = { startPrerelease: true };
+    expect(computeNextVersion("0.1.1-pre.3", "major", undefined, pre)).toBe(
+      "1.0.0-pre.1",
+    );
+    expect(computeNextVersion("0.1.0", "major", undefined, pre)).toBe(
+      "1.0.0-pre.1",
+    );
+    expect(computeNextVersion("1.3.2-pre.6", "minor", undefined, pre)).toBe(
+      "1.4.0-pre.1",
+    );
+    expect(computeNextVersion("1.3.2", "patch", undefined, pre)).toBe(
+      "1.3.3-pre.1",
+    );
+    // 識別子は --pre-tag → 現在の識別子 → pre の順
+    expect(computeNextVersion("0.2.0-alpha.2", "major", undefined, pre)).toBe(
+      "1.0.0-alpha.1",
+    );
+    expect(computeNextVersion("0.2.0", "major", "rc", pre)).toBe("1.0.0-rc.1");
+  });
+
+  test("--pre は pre / release や、プレリリースからの patch とは組み合わせられない", () => {
+    const pre = { startPrerelease: true };
+    expect(() => computeNextVersion("1.0.0", "pre", undefined, pre)).toThrow();
+    expect(() =>
+      computeNextVersion("1.0.0", "release", undefined, pre),
+    ).toThrow();
+    expect(() =>
+      computeNextVersion("1.0.0-pre.1", "patch", undefined, pre),
+    ).toThrow();
+  });
+
   test("不正なバージョン文字列はエラーを投げる", () => {
     expect(() => parseSemver("v1.0.0")).toThrow();
     expect(() => parseSemver("1.0")).toThrow();
@@ -278,6 +310,71 @@ describe("release: Git 統合回帰テスト", () => {
       expect(changelog).toContain("## [1.0.0-alpha.2] - ");
       expect(changelog).toContain("アルファ版の不具合を修正");
       expect(changelog).not.toContain("## [Unreleased]");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("major --pre --no-push で package.json・tauri.conf.json・Cargo.toml・Cargo.lock・CHANGELOG を 1.0.0-pre.1 へ一括同期する", () => {
+    const dir = createTempRepo("toolkit-dev-release-major-pre-");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify({ name: "app", version: "0.1.1-pre.3", toolkitDev: { release: { changelogFile: "README/CHANGELOG.md" } } }, null, 2)}\n`,
+        "utf8",
+      );
+      mkdirSync(path.join(dir, "src-tauri"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "src-tauri", "tauri.conf.json"),
+        `${JSON.stringify({ productName: "app", version: "0.1.1-pre.3" }, null, 2)}\n`,
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src-tauri", "Cargo.toml"),
+        `[package]\nname = "app"\nversion = "0.1.1-pre.3"\nedition = "2021"\n\n[dependencies]\n`,
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src-tauri", "Cargo.lock"),
+        `version = 4\n\n[[package]]\nname = "app"\nversion = "0.1.1-pre.3"\n`,
+        "utf8",
+      );
+      mkdirSync(path.join(dir, "src-tauri", "src"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "src-tauri", "src", "main.rs"),
+        "fn main() {}\n",
+        "utf8",
+      );
+      runGitIn(dir, ["add", "-A"]);
+      runGitIn(dir, ["commit", "-m", "Add: 初期機能を追加"]);
+      runGitIn(dir, ["tag", "-a", "v0.1.1-pre.3", "-m", "Release"]);
+      writeFileSync(path.join(dir, "feature.txt"), "ok\n", "utf8");
+      runGitIn(dir, ["add", "feature.txt"]);
+      runGitIn(dir, ["commit", "-m", "Change: 正式版に向けて画面を整理"]);
+
+      runReleaseCli([
+        "major",
+        "--pre",
+        "--no-push",
+        "--skip-check",
+        "--cwd",
+        dir,
+      ]);
+
+      const read = (rel: string) => readFileSync(path.join(dir, rel), "utf8");
+      expect(JSON.parse(read("package.json")).version).toBe("1.0.0-pre.1");
+      expect(JSON.parse(read("src-tauri/tauri.conf.json")).version).toBe(
+        "1.0.0-pre.1",
+      );
+      expect(read("src-tauri/Cargo.toml")).toContain(`version = "1.0.0-pre.1"`);
+      expect(read("src-tauri/Cargo.lock")).toContain(`version = "1.0.0-pre.1"`);
+      const changelog = read("README/CHANGELOG.md");
+      expect(changelog).toContain("## [1.0.0-pre.1] - ");
+      expect(changelog).toContain("正式版に向けて画面を整理");
+      expect(runGitIn(dir, ["log", "-1", "--pretty=%s"])).toBe(
+        "Dev: バージョンを v1.0.0-pre.1 へ更新",
+      );
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

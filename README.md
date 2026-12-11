@@ -126,6 +126,25 @@ ank-update --dry-run       # 変更せず変更予定と実行予定コマンド
 ank-update --internal-only # 自社依存のみ prime の最新 HEAD へ更新（外部依存のバージョンは据え置き）
 ```
 
+### バージョン更新のコマンド早見表
+
+| 現在              | コマンド                  | 結果          |
+| :---------------- | :------------------------ | :------------ |
+| `1.0.0-pre.3`     | `ank-release pre`         | `1.0.0-pre.4` |
+| `1.3.2-pre.6`     | `ank-release minor --pre` | `1.4.0-pre.1` |
+| `0.1.1-pre.3`     | `ank-release major --pre` | `1.0.0-pre.1` |
+| `1.0.0-pre.4`     | `ank-release patch`       | `1.0.0`       |
+| `1.0.0`（未タグ） | `ank-release release`     | タグ `v1.0.0` |
+
+- `--pre` は `major` / `minor` / `patch` の繰り上げ先を `-<識別子>.1` のプレリリースとして開始します（識別子は `--pre-tag` → 現在の識別子 → `pre` の順）。
+- `package.json`・`src-tauri/tauri.conf.json`・`Cargo.toml`・`Cargo.lock`・`README/CHANGELOG.md` を一括で更新し、`Dev: バージョンを vX へ更新` コミットを作成します。PR 経由で進める場合は `--no-push` を付けます。
+
+### リリースノートの範囲とノイズ除外
+
+- 安定版タグ（`vX.Y.Z`）のリリースノートは、途中の `-pre.*` タグで分断せず、直前の安定版タグからの全差分を合算します（初回の安定版は全履歴）。
+- プレリリースタグは直前のタグからの差分のみを掲載します。
+- `Dev:` などの内部向けプレフィックスと、`Init` / `Init:` / `Initial commit` / `Temp` / `WIP` 単体のコミットは掲載しません。
+
 ### PR マージ連携の自動プレリリース
 
 作業ブランチ上で `bun run release:pre -- --no-push`（`ank-release pre --no-push`）を実行してバージョン更新コミットを作成し、Pull Request を `prime` へマージすると、GitHub Actions（`.github/workflows/release.yml`）が未タグのプレリリースを自動検知し、検証通過後に注釈付きタグ作成・push・GitHub Release（`--prerelease`）公開までを自動完走します。

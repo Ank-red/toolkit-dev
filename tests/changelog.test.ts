@@ -70,6 +70,11 @@ describe("changelog: classifyCommitSubject", () => {
     expect(classifyCommitSubject("Init: 初期化")).toBeNull();
     expect(classifyCommitSubject("v1.0.0-pre.2")).toBeNull();
     expect(classifyCommitSubject("temp")).toBeNull();
+    expect(classifyCommitSubject("Init:")).toBeNull();
+    expect(classifyCommitSubject("Initial commit.")).toBeNull();
+    expect(classifyCommitSubject("Temp: 作業途中")).toBeNull();
+    expect(classifyCommitSubject("WIP")).toBeNull();
+    expect(classifyCommitSubject("Initialize settings")).not.toBeNull();
   });
 });
 

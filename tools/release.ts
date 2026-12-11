@@ -3,7 +3,7 @@
  * ANKRED 共通 SemVer リリース自動化ツール (`ank-release`)
  *
  * 使い方:
- *   ank-release <major|minor|patch|pre|release> [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
+ *   ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
  *
  * 機能:
  *   1. 未コミット変更の巻き込みを防ぐクリーンツリー検査
@@ -52,6 +52,8 @@ export interface ReleaseOptions {
   command: BumpCommand;
   cwd: string;
   preTag?: string;
+  /** major / minor / patch の繰り上げ先をプレリリース（`-<tag>.1`）として開始する */
+  startPrerelease?: boolean;
   dryRun: boolean;
   skipCheck: boolean;
   noPush: boolean;
@@ -92,17 +94,41 @@ function runCmd(
  * - `patch`: プレリリース版なら安定版（`X.Y.Z`）へ昇格、安定版ならパッチ桁を +1
  * - `pre`: プレリリース中かつ同タグなら番号を +1、別タグ指定なら `<tag>.1` へ切替、安定版なら次パッチの `-<tag>.1`
  * - `release`: バージョンを変更せず現在値を返す
+ * - `startPrerelease` 指定時（CLI の `--pre`）: `major` / `minor` / `patch` の繰り上げ先を
+ *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` → `1.0.0-pre.1`）。
+ *   識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
  */
 export function computeNextVersion(
   current: string,
   command: BumpCommand,
   preTagOverride?: string,
+  options: { startPrerelease?: boolean } = {},
 ): string {
   const v = parseSemver(current);
   const validatedOverride =
     preTagOverride !== undefined
       ? assertValidPreTag(preTagOverride)
       : undefined;
+
+  if (options.startPrerelease) {
+    if (command === "pre" || command === "release") {
+      throw new Error(
+        `--pre は major / minor / patch と組み合わせて指定してください（${command} には指定できません）`,
+      );
+    }
+    if (command === "patch" && v.preTag !== null) {
+      throw new Error(
+        `プレリリース版 ${current} からの patch --pre は現在より前のバージョンになるため指定できません（pre を使用してください）`,
+      );
+    }
+    const base =
+      command === "major"
+        ? `${v.major + 1}.0.0`
+        : command === "minor"
+          ? `${v.major}.${v.minor + 1}.0`
+          : `${v.major}.${v.minor}.${v.patch + 1}`;
+    return `${base}-${validatedOverride ?? v.preTag ?? "pre"}.1`;
+  }
 
   switch (command) {
     case "major":
@@ -971,6 +997,7 @@ export function runRelease(options: ReleaseOptions): void {
     currentVersion,
     options.command,
     preTag,
+    { startPrerelease: options.startPrerelease },
   );
 
   console.log(
@@ -1208,6 +1235,7 @@ export function runReleaseCli(argv: string[]): void {
         "使い方: ank-release <major|minor|patch|pre|release> [オプション]",
         "",
         "オプション:",
+        "  --pre            major / minor / patch の繰り上げ先をプレリリースとして開始（例: 0.1.1-pre.3 → major --pre → 1.0.0-pre.1）",
         "  --pre-tag <TAG>  プレリリース識別子（既定: pre。alpha / beta / rc / canary 等も指定可）",
         "  --cwd <DIR>      対象リポジトリディレクトリ（既定: カレントディレクトリ）",
         "  --dry-run        ファイル更新・コミット・タグ作成・push を行わず確認のみ実行",
@@ -1219,13 +1247,20 @@ export function runReleaseCli(argv: string[]): void {
   }
 
   const parsed = parseCliArgs(argv, {
-    booleanFlags: ["--dry-run", "--skip-check", "--no-push", "--help", "-h"],
+    booleanFlags: [
+      "--pre",
+      "--dry-run",
+      "--skip-check",
+      "--no-push",
+      "--help",
+      "-h",
+    ],
     valueFlags: ["--pre-tag", "--cwd"],
   });
 
   if (parsed.positionals.length !== 1) {
     throw new Error(
-      "使い方: ank-release <major|minor|patch|pre|release> [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]",
+      "使い方: ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]",
     );
   }
 
@@ -1245,6 +1280,7 @@ export function runReleaseCli(argv: string[]): void {
     command,
     cwd,
     preTag,
+    startPrerelease: parsed.flags.has("--pre"),
     dryRun: parsed.flags.has("--dry-run"),
     skipCheck: parsed.flags.has("--skip-check"),
     noPush: parsed.flags.has("--no-push"),

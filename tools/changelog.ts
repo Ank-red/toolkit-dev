@@ -105,11 +105,13 @@ export const HIDDEN_PREFIXES: ReadonlySet<string> = new Set([
   "test",
   "build",
   "init",
+  "temp",
+  "wip",
 ]);
 
-/** 非掲載とする単体ノイズコミット件名 */
+/** 非掲載とする単体ノイズコミット件名（末尾のコロン・句読点のみの揺れを含む） */
 export const IGNORED_STANDALONE_SUBJECT =
-  /^(?:temp|init|initial(?:\s+commit)?)$/i;
+  /^(?:temp|wip|init|initial(?:\s+commit)?)\s*[:：.。]?$/i;
 
 /** カテゴリ分類ルール（ANKRED 5 種規約 + 互換エイリアス） */
 export const CATEGORY_RULES: readonly {
