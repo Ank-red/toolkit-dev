@@ -23,7 +23,7 @@
   - `release.ts`: SemVer 計算、対象ファイル自動検出（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）、安全なパス検証、事前/事後検証ゲート、Git コミット・タグ作成・push（`ank-release`）。
   - `releaseNotes.ts`: Git ログからのリリースノート分類生成・明示プレリリースチャネル判定（`ank-release-notes`）。
   - `context.ts`: AI コンテキスト用 Markdown 集約・サイズ上限ガード・除外判定（`ank-context`）。
-  - `update.ts`: Git タグ固定依存の最新互換タグ追従および外部依存更新（`ank-update`）。
+  - `update.ts`: 自社 Git 依存の `#prime` 追従統一およびロックファイル・外部依存の更新（`ank-update`）。
   - `readme.ts`: ルート `README.md` の安全 HTML 変換・XSS 遮断・目次（TOC）抽出ヘルパー（純粋 Node/Bun 互換）。
   - `viteChangelog.ts`: `node:child_process` の `spawnSync` のみで完結する `vite.ts` 用軽量変更履歴コレクタ（`Bun.` 非依存）。
   - `vite.ts`: `vite.config.ts` 向け `__APP_*__` メタ情報・`__APP_CHANGELOG__`・`__APP_README_HTML__` / `__APP_README_TOC__` 注入ヘルパー（純粋 Node/Bun 互換）。

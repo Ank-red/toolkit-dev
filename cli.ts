@@ -24,7 +24,7 @@ function printHelp(): void {
       "  release-notes  Git コミット履歴からリリースノート生成／プレリリース判定",
       "  changelog      Git コミット履歴から README/CHANGELOG.md を生成",
       "  context        AI コンテキスト用 Markdown ファイル集約出力",
-      "  update         Git タグ固定依存および外部依存の最新化",
+      "  update         自社依存の #prime 追従統一とロックファイル最新化",
       "",
       "個別コマンド:",
       "  ank-release / ank-release-notes / ank-changelog / ank-context / ank-update",
