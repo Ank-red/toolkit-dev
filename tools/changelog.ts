@@ -16,19 +16,22 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseCliArgs, parseNonNegativeIntegerOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
-import { compareSemver, resolveSafeRepoPath } from "./semver.ts";
+import {
+  type ChangelogCategory,
+  classifyCommitSubject,
+  collectCommitsByTag,
+} from "./commitHistory.ts";
+import { resolveSafeRepoPath } from "./semver.ts";
 
-/** コミット変更履歴の分類カテゴリ */
-export type ChangelogCategory = "add" | "change" | "fix" | "remove" | "other";
-
-/** 分類済みコミット情報 */
-export interface ClassifiedCommit {
-  category: ChangelogCategory;
-  /** プレフィックスを除去した本文 */
-  summary: string;
-  /** 元の 1 行目サブジェクト */
-  rawSubject: string;
-}
+export {
+  CATEGORY_RULES,
+  type ChangelogCategory,
+  type ClassifiedCommit,
+  classifyCommitSubject,
+  extractSemverTag,
+  HIDDEN_PREFIXES,
+  IGNORED_STANDALONE_SUBJECT,
+} from "./commitHistory.ts";
 
 /** 1 コミット分の変更履歴レコード */
 export interface ChangelogCommitEntry {
@@ -97,36 +100,6 @@ export interface GenerateChangelogFileResult {
   releaseCount: number;
 }
 
-/** 非掲載とする開発内部プレフィックス */
-export const HIDDEN_PREFIXES: ReadonlySet<string> = new Set([
-  "dev",
-  "chore",
-  "ci",
-  "test",
-  "build",
-  "init",
-  "temp",
-  "wip",
-]);
-
-/** 非掲載とする単体ノイズコミット件名（末尾のコロン・句読点のみの揺れを含む） */
-export const IGNORED_STANDALONE_SUBJECT =
-  /^(?:temp|wip|init|initial(?:\s+commit)?)\s*[:：.。]?$/i;
-
-/** カテゴリ分類ルール（ANKRED 5 種規約 + 互換エイリアス） */
-export const CATEGORY_RULES: readonly {
-  key: ChangelogCategory;
-  prefixes: string[];
-}[] = [
-  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
-  {
-    key: "change",
-    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
-  },
-  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
-  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
-];
-
 /** カテゴリ別の Markdown 見出し */
 export const CATEGORY_TITLES: readonly [ChangelogCategory, string][] = [
   ["add", "### ✨ 追加"],
@@ -135,40 +108,6 @@ export const CATEGORY_TITLES: readonly [ChangelogCategory, string][] = [
   ["remove", "### 🗑️ 削除"],
   ["other", "### 📝 その他"],
 ];
-
-/**
- * コミット 1 行目サブジェクトを ANKRED 5 種規約で分類する（非掲載対象なら `null`）
- */
-export function classifyCommitSubject(
-  subject: string,
-): ClassifiedCommit | null {
-  const subj = subject.trim();
-  if (
-    !subj ||
-    IGNORED_STANDALONE_SUBJECT.test(subj) ||
-    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
-  ) {
-    return null;
-  }
-
-  const m = /^([a-zA-Z]+)(?:\([^)]+\))?!?\s*[:：]\s*(.+)$/.exec(subj);
-  let category: ChangelogCategory = "other";
-  let summary = subj;
-
-  if (m?.[1] && m[2]) {
-    const prefix = m[1].toLowerCase();
-    if (HIDDEN_PREFIXES.has(prefix)) return null;
-    summary = m[2].trim();
-    const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
-    if (hit) category = hit.key;
-  }
-
-  return {
-    category,
-    summary,
-    rawSubject: subj,
-  };
-}
 
 interface GitRunResult {
   status: number | null;
@@ -209,49 +148,6 @@ function formatTodayLocalDate(): string {
 function normalizeTagVersion(tag: string): string {
   const trimmed = tag.trim();
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
-}
-
-function compareTagSafely(a: string, b: string): number {
-  try {
-    return compareSemver(a, b);
-  } catch {
-    const aStable = !a.includes("-");
-    const bStable = !b.includes("-");
-    if (aStable !== bStable) return aStable ? 1 : -1;
-    return a.localeCompare(b);
-  }
-}
-
-/**
- * `git log --format=%D` の ref 文字列から最も優先度の高い SemVer タグを抽出する
- *
- * 同一コミットに複数タグ（例: `v1.0.0-pre.4`, `v1.0.0`）が付いている場合は、
- * `compareSemver` で最も高い（安定版優先の）タグを採用する。
- */
-export function extractSemverTag(
-  refs: string,
-  includePrereleaseTags: boolean,
-): string | null {
-  const pattern = /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
-  const candidates: string[] = [];
-
-  for (const match of refs.matchAll(pattern)) {
-    const rawVer = match[1];
-    if (!rawVer) continue;
-    if (!includePrereleaseTags && rawVer.includes("-")) continue;
-    candidates.push(`v${rawVer}`);
-  }
-
-  if (candidates.length === 0) return null;
-
-  let best = candidates[0] as string;
-  for (let i = 1; i < candidates.length; i++) {
-    const candidate = candidates[i];
-    if (candidate && compareTagSafely(candidate, best) > 0) {
-      best = candidate;
-    }
-  }
-  return best;
 }
 
 /**
@@ -314,69 +210,49 @@ export function collectGitChangelog(
     );
   }
 
-  const args = [
-    "log",
-    "--no-merges",
-    ...(limit > 0 ? ["-n", String(limit)] : []),
-    "--format=%h%x1f%cs%x1f%D%x1f%s%x1e",
-    "--end-of-options",
-    "HEAD",
-    "--",
-  ];
-  const logRes = runGitRaw(args, cwd);
-  if (logRes.error || logRes.status !== 0) {
-    throw new Error(`git log の実行に失敗しました: ${formatGitError(logRes)}`);
-  }
-  const raw = logRes.stdout.trim();
-  if (!raw) return [];
+  const runGit = (args: string[]): string => {
+    const res = runGitRaw(args, cwd);
+    if (res.error || res.status !== 0) {
+      throw new Error(
+        `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
+      );
+    }
+    return res.stdout.trim();
+  };
 
   const releases: ChangelogRelease[] = [];
-  let current: ChangelogRelease | null = null;
-  let isCurrentUnreleased = false;
-
-  for (const record of raw.split("\x1e")) {
-    const trimmed = record.trim();
-    if (!trimmed) continue;
-
-    const parts = trimmed.split("\x1f");
-    if (parts.length < 4) continue;
-
-    const hash = (parts[0] ?? "").trim();
-    const date = (parts[1] ?? "").trim();
-    const refs = (parts[2] ?? "").trim();
-    const subject = parts.slice(3).join("\x1f").trim();
-    if (!hash || !subject) continue;
-
-    const tagName = extractSemverTag(refs, includePrereleaseTags);
-    if (tagName) {
-      current = { version: tagName, date, commits: [] };
-      isCurrentUnreleased = false;
-      releases.push(current);
-    } else if (!current) {
-      if (pendingTag) {
-        current = { version: pendingTag, date: pendingDate, commits: [] };
-        isCurrentUnreleased = false;
-      } else {
-        current = { version: "開発中 (未リリース)", date, commits: [] };
-        isCurrentUnreleased = true;
-      }
-      releases.push(current);
-    }
-
-    if (isCurrentUnreleased && !includeUnreleased) {
+  for (const range of collectCommitsByTag(runGit, {
+    includePrereleaseTags,
+    limit,
+  })) {
+    let version: string;
+    let date: string;
+    if (range.version) {
+      version = range.version;
+      date = range.date;
+    } else if (pendingTag) {
+      version = pendingTag;
+      date = pendingDate;
+    } else if (includeUnreleased) {
+      version = "開発中 (未リリース)";
+      date = range.date;
+    } else {
       continue;
     }
 
-    const classified = classifyCommitSubject(subject);
-    if (!classified) continue;
-
-    current.commits.push({
-      hash,
-      date,
-      category: classified.category,
-      message: classified.rawSubject,
-      summary: classified.summary,
-    });
+    const commits: ChangelogCommitEntry[] = [];
+    for (const commit of range.commits) {
+      const classified = classifyCommitSubject(commit.subject);
+      if (!classified) continue;
+      commits.push({
+        hash: commit.hash,
+        date: commit.date,
+        category: classified.category,
+        message: classified.rawSubject,
+        summary: classified.summary,
+      });
+    }
+    releases.push({ version, date, commits });
   }
 
   return releases.filter((rel) => rel.commits.length > 0);

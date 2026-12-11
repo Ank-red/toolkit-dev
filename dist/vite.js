@@ -999,9 +999,19 @@ function compareSemver(a, b) {
   return (va.preNum ?? 0) - (vb.preNum ?? 0);
 }
 
-// tools/viteChangelog.ts
-var HIDDEN_PREFIXES = new Set(["dev", "chore", "ci", "test", "build", "init"]);
-var IGNORED_STANDALONE_SUBJECT = /^(?:temp|init|initial(?:\s+commit)?)$/i;
+// tools/commitHistory.ts
+var HIDDEN_PREFIXES = new Set([
+  "dev",
+  "chore",
+  "ci",
+  "test",
+  "build",
+  "init",
+  "temp",
+  "wip",
+]);
+var IGNORED_STANDALONE_SUBJECT =
+  /^(?:temp|wip|init|initial(?:\s+commit)?)\s*[:：.。]?$/i;
 var CATEGORY_RULES = [
   { key: "add", prefixes: ["add", "feat", "feature", "new"] },
   {
@@ -1011,7 +1021,7 @@ var CATEGORY_RULES = [
   { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
   { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
 ];
-function classifySubject(subject) {
+function classifyCommitSubject(subject) {
   const subj = subject.trim();
   if (
     !subj ||
@@ -1030,12 +1040,107 @@ function classifySubject(subject) {
     const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
     if (hit) category = hit.key;
   }
-  return {
-    category,
-    summary,
-    rawSubject: subj,
-  };
+  return { category, summary, rawSubject: subj };
 }
+function compareTagSafely(a, b) {
+  try {
+    return compareSemver(a, b);
+  } catch {
+    const aStable = !a.includes("-");
+    const bStable = !b.includes("-");
+    if (aStable !== bStable) return aStable ? 1 : -1;
+    return a.localeCompare(b);
+  }
+}
+var SEMVER_TAG_NAME_RE = /^(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+function normalizeSemverTagName(tagName, includePrereleaseTags) {
+  const m = SEMVER_TAG_NAME_RE.exec(tagName.trim());
+  const raw = m?.[1];
+  if (!raw) return null;
+  if (!includePrereleaseTags && raw.includes("-")) return null;
+  return `v${raw}`;
+}
+function parseRangeLog(raw) {
+  if (!raw) return [];
+  const commits = [];
+  for (const record of raw.split("\x1E")) {
+    const trimmed = record.trim();
+    if (!trimmed) continue;
+    const [hash, date, ...rest] = trimmed.split("\x1F");
+    const subject = rest.join("\x1F").trim();
+    if (!hash?.trim() || !subject) continue;
+    commits.push({ hash: hash.trim(), date: (date ?? "").trim(), subject });
+  }
+  return commits;
+}
+function collectCommitsByTag(runGit, options) {
+  const refsRaw =
+    runGit([
+      "for-each-ref",
+      "--merged=HEAD",
+      "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)",
+      "refs/tags",
+    ]) ?? "";
+  const bestByCommit = new Map();
+  for (const line of refsRaw.split(/\r?\n/)) {
+    const [name, objectId, peeledId] = line.split("\x1F");
+    if (!name) continue;
+    const version = normalizeSemverTagName(name, options.includePrereleaseTags);
+    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
+    if (!version || !commitId) continue;
+    const current = bestByCommit.get(commitId);
+    if (!current || compareTagSafely(version, current) > 0) {
+      bestByCommit.set(commitId, version);
+    }
+  }
+  const tags = [...bestByCommit.entries()]
+    .map(([commit, version]) => ({ commit, version }))
+    .sort((a, b) => compareTagSafely(a.version, b.version));
+  const logRange = (range) =>
+    parseRangeLog(
+      runGit([
+        "log",
+        "--no-merges",
+        "--format=%h%x1f%cs%x1f%s%x1e",
+        "--end-of-options",
+        range,
+        "--",
+      ]),
+    );
+  const ranges = [];
+  let prevCommit = null;
+  for (const tag of tags) {
+    const range = prevCommit ? `${prevCommit}..${tag.commit}` : tag.commit;
+    const date =
+      runGit([
+        "log",
+        "-1",
+        "--format=%cs",
+        "--end-of-options",
+        tag.commit,
+        "--",
+      ])?.trim() ?? "";
+    ranges.push({ version: tag.version, date, commits: logRange(range) });
+    prevCommit = tag.commit;
+  }
+  const headCommits = logRange(prevCommit ? `${prevCommit}..HEAD` : "HEAD");
+  ranges.push({
+    version: null,
+    date: headCommits[0]?.date ?? "",
+    commits: headCommits,
+  });
+  const newestFirst = ranges.reverse();
+  if (options.limit > 0) {
+    let remaining = options.limit;
+    for (const range of newestFirst) {
+      range.commits = range.commits.slice(0, Math.max(0, remaining));
+      remaining -= range.commits.length;
+    }
+  }
+  return newestFirst;
+}
+
+// tools/viteChangelog.ts
 function runNodeGit(args, cwd) {
   const proc = spawnSync("git", args, {
     cwd,
@@ -1057,35 +1162,6 @@ function normalizeTagVersion(tag) {
   const trimmed = tag.trim();
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
-function compareTagSafely(a, b) {
-  try {
-    return compareSemver(a, b);
-  } catch {
-    const aStable = !a.includes("-");
-    const bStable = !b.includes("-");
-    if (aStable !== bStable) return aStable ? 1 : -1;
-    return a.localeCompare(b);
-  }
-}
-function extractSemverTag(refs, includePrereleaseTags) {
-  const pattern = /tag:\s*(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/g;
-  const candidates = [];
-  for (const match of refs.matchAll(pattern)) {
-    const rawVer = match[1];
-    if (!rawVer) continue;
-    if (!includePrereleaseTags && rawVer.includes("-")) continue;
-    candidates.push(`v${rawVer}`);
-  }
-  if (candidates.length === 0) return null;
-  let best = candidates[0];
-  for (let i = 1; i < candidates.length; i++) {
-    const candidate = candidates[i];
-    if (candidate && compareTagSafely(candidate, best) > 0) {
-      best = candidate;
-    }
-  }
-  return best;
-}
 function collectNodeSafeGitChangelog(options = {}) {
   const cwd = path2.resolve(options.cwd ?? process.cwd());
   const limit = options.limit ?? 300;
@@ -1096,54 +1172,38 @@ function collectNodeSafeGitChangelog(options = {}) {
     : null;
   const pendingDate =
     options.pendingReleaseDate?.trim() || formatTodayLocalDate();
-  const args = [
-    "log",
-    "--no-merges",
-    ...(limit > 0 ? ["-n", String(limit)] : []),
-    "--format=%h%x1f%cs%x1f%D%x1f%s%x1e",
-  ];
-  const raw = runNodeGit(args, cwd);
-  if (!raw) return [];
   const releases = [];
-  let current = null;
-  let isCurrentUnreleased = false;
-  for (const record of raw.split("\x1E")) {
-    const trimmed = record.trim();
-    if (!trimmed) continue;
-    const parts = trimmed.split("\x1F");
-    if (parts.length < 4) continue;
-    const hash = (parts[0] ?? "").trim();
-    const date = (parts[1] ?? "").trim();
-    const refs = (parts[2] ?? "").trim();
-    const subject = parts.slice(3).join("\x1F").trim();
-    if (!hash || !subject) continue;
-    const tagName = extractSemverTag(refs, includePrereleaseTags);
-    if (tagName) {
-      current = { version: tagName, date, commits: [] };
-      isCurrentUnreleased = false;
-      releases.push(current);
-    } else if (!current) {
-      if (pendingTag) {
-        current = { version: pendingTag, date: pendingDate, commits: [] };
-        isCurrentUnreleased = false;
-      } else {
-        current = { version: "開発中 (未リリース)", date, commits: [] };
-        isCurrentUnreleased = true;
-      }
-      releases.push(current);
-    }
-    if (isCurrentUnreleased && !includeUnreleased) {
+  for (const range of collectCommitsByTag((args) => runNodeGit(args, cwd), {
+    includePrereleaseTags,
+    limit,
+  })) {
+    let version;
+    let date;
+    if (range.version) {
+      version = range.version;
+      date = range.date;
+    } else if (pendingTag) {
+      version = pendingTag;
+      date = pendingDate;
+    } else if (includeUnreleased) {
+      version = "開発中 (未リリース)";
+      date = range.date;
+    } else {
       continue;
     }
-    const classified = classifySubject(subject);
-    if (!classified) continue;
-    current.commits.push({
-      hash,
-      date,
-      category: classified.category,
-      message: classified.rawSubject,
-      summary: classified.summary,
-    });
+    const commits = [];
+    for (const commit of range.commits) {
+      const classified = classifyCommitSubject(commit.subject);
+      if (!classified) continue;
+      commits.push({
+        hash: commit.hash,
+        date: commit.date,
+        category: classified.category,
+        message: classified.rawSubject,
+        summary: classified.summary,
+      });
+    }
+    releases.push({ version, date, commits });
   }
   return releases.filter((rel) => rel.commits.length > 0);
 }

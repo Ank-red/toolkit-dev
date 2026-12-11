@@ -14,6 +14,7 @@ import {
   runChangelogCli,
   toFlatChangelogEntries,
 } from "../tools/changelog.ts";
+import { collectNodeSafeGitChangelog } from "../tools/viteChangelog.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -306,6 +307,76 @@ describe("changelog: Git 連携回帰テスト", () => {
     } finally {
       rmSync(nonGitDir, { recursive: true, force: true });
       rmSync(emptyGitDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("changelog: マージコミットに付いたタグの区切り", () => {
+  test("PR マージ時にマージコミットへ付けたタグでもバージョンごとに正しく区切る（CLI 用・Vite 用の両方）", () => {
+    const dir = createTempGitRepo();
+    try {
+      const commitFile = (file: string, msg: string) => {
+        writeFileSync(path.join(dir, file), `${msg}\n`, "utf8");
+        runGitIn(dir, ["add", file]);
+        runGitIn(dir, ["commit", "-m", msg]);
+      };
+      const mergeBranch = (branch: string, msgs: string[], tag?: string) => {
+        runGitIn(dir, ["switch", "-c", branch]);
+        msgs.forEach((m, i) => commitFile(`${branch}-${i}.txt`, m));
+        runGitIn(dir, ["switch", "main"]);
+        runGitIn(dir, [
+          "merge",
+          "--no-ff",
+          "-m",
+          `Merge pull request from ${branch}`,
+          branch,
+        ]);
+        if (tag) runGitIn(dir, ["tag", "-a", tag, "-m", tag]);
+      };
+
+      commitFile("init.txt", "Add: 最初の機能");
+      runGitIn(dir, ["tag", "-a", "v1.0.0-pre.1", "-m", "pre.1"]);
+      mergeBranch(
+        "feat-a",
+        ["Add: 二つ目の機能", "Fix: 二つ目の不具合"],
+        "v1.0.0-pre.2",
+      );
+      mergeBranch("feat-b", ["Change: 三つ目の変更"], "v1.0.0-pre.3");
+      mergeBranch("feat-c", ["Remove: 未リリースの削除"]);
+
+      const expected = [
+        ["開発中 (未リリース)", ["未リリースの削除"]],
+        ["v1.0.0-pre.3", ["三つ目の変更"]],
+        ["v1.0.0-pre.2", ["二つ目の不具合", "二つ目の機能"]],
+        ["v1.0.0-pre.1", ["最初の機能"]],
+      ];
+      const shape = (
+        releases: ReadonlyArray<{
+          version: string;
+          commits: ReadonlyArray<{ summary: string }>;
+        }>,
+      ) => releases.map((r) => [r.version, r.commits.map((c) => c.summary)]);
+
+      expect(shape(collectGitChangelog({ cwd: dir }))).toEqual(expected);
+      expect(shape(collectNodeSafeGitChangelog({ cwd: dir }))).toEqual(
+        expected,
+      );
+
+      const pending = collectGitChangelog({
+        cwd: dir,
+        pendingReleaseTag: "1.0.0-pre.4",
+        pendingReleaseDate: "2026-12-11",
+      });
+      expect(pending[0]?.version).toBe("v1.0.0-pre.4");
+      expect(pending[0]?.date).toBe("2026-12-11");
+
+      const limited = collectGitChangelog({ cwd: dir, limit: 2 });
+      expect(shape(limited)).toEqual([
+        ["開発中 (未リリース)", ["未リリースの削除"]],
+        ["v1.0.0-pre.3", ["三つ目の変更"]],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
