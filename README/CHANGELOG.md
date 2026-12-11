@@ -1,10 +1,14 @@
 # 更新履歴
 
-## [1.0.0-pre.8] - 2026-12-08
+## [1.0.0-pre.9] - 2026-12-11
 
 ### ✨ 追加
 
 - Node互換vite/readme ESM出力・README安全HTML注入・自動プレリリース機構を実装 ([`3822101`](https://github.com/Ank-red/toolkit-dev/commit/3822101))
+
+### 🛠️ 変更・改善
+
+- コード一式のまとめ出力の先頭に古い注意書きを入れず、リポジトリ名の見出しにする ([`66b7ecd`](https://github.com/Ank-red/toolkit-dev/commit/66b7ecd))
 
 ### 🐛 修正
 

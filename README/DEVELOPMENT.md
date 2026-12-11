@@ -13,7 +13,6 @@ bun run build:exports   # Node/Bun 互換 ESM (dist/vite.js, dist/readme.js + .d
 bun run check           # 型チェック + 自動フォーマット（bun check --no-script && bun fmt）
 bun run check:ci        # CI 同等検証（型チェック + フォーマット差分検査）
 bun test                # ユニットテスト実行
-bun run context         # AI コンテキスト用 Markdown 出力
 ```
 
 ---
