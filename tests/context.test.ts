@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -156,6 +157,10 @@ describe("context: generateContextMarkdown", () => {
       const md = readFileSync(res.outputPath, "utf8");
       expect(md).toContain("`````markdown");
       expect(md).not.toContain("## out.md");
+      expect(md.startsWith(`# ${path.basename(realpathSync(dir))}\n\n`)).toBe(
+        true,
+      );
+      expect(md).not.toContain("以前のコード差分");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

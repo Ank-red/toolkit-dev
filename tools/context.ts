@@ -347,8 +347,7 @@ export async function generateContextMarkdown(
   });
 
   const realCwd = realpathSync(cwd);
-  const header =
-    "# ※以前のコード差分は無視して、以下の最新コードを前提にしてください\n\n";
+  const header = `# ${path.basename(realCwd)}\n\n`;
   let output = header;
   let totalBytes = Buffer.byteLength(header, "utf8");
   let fileCount = 0;
