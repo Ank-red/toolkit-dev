@@ -25,7 +25,7 @@ import {
   restoreFileSnapshots,
   runRelease,
   runReleaseCli,
-} from "../tools/release.ts";
+} from "../src/release.ts";
 
 function runGitIn(cwd: string, args: string[]): string {
   const proc = Bun.spawnSync(["git", ...args], {

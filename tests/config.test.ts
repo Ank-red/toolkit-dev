@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { loadToolkitDevConfig } from "../tools/config.ts";
+import { loadToolkitDevConfig } from "../src/config.ts";
 
 describe("config: loadToolkitDevConfig", () => {
   test("toolkit-dev.config.json や package.json が null・配列・プリミティブでもクラッシュせず安全に処理する", () => {

@@ -17,7 +17,7 @@ import {
   filterTargetFiles,
   generateContextMarkdown,
   isForbiddenSecretPath,
-} from "../tools/context.ts";
+} from "../src/context.ts";
 
 describe("context: filterTargetFiles", () => {
   test("対象拡張子のみ抽出し、除外パターン・context*.md・ロックファイルをスキップする", () => {

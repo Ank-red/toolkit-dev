@@ -2,7 +2,7 @@
 
 ![ANKRED Toolkit Dev 概要](./README/img/overview.svg)
 
-ANKRED の各プロジェクト（Web / SvelteKit / Tauri / Bun CLI・ライブラリ / Pure Rust クレート）で共通利用できる、外部ランタイム依存ゼロの開発自動化ツールキットです。
+ANKRED の各プロジェクト（Web / Astro / Tauri / Bun CLI・ライブラリ / Pure Rust クレート）で共通利用できる、外部ランタイム依存ゼロの開発自動化ツールキットです。
 SemVer リリース自動化・変更履歴生成・AI コンテキスト出力に加え、Node.js / Bun の両環境から直接読み込める Vite メタ情報＆安全 README HTML 注入ヘルパーを提供します。
 
 ## 提供機能
@@ -149,7 +149,7 @@ ank-update --internal-only # 自社依存のみ prime の最新 HEAD へ更新�
 `package.json` を持たない Rust 単体リポジトリでも、`--cwd` 指定またはカレントディレクトリから直接実行できます：
 
 ```bash
-bun run ../toolkit-dev/tools/release.ts pre --dry-run
+bun run ../toolkit-dev/src/release.ts pre --dry-run
 ```
 
 ## ドキュメント・変更履歴

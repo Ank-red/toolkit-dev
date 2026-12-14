@@ -31,7 +31,7 @@
 
 コードを変更したら、完了報告前に以下がエラー・警告ゼロで通過することを確認する：
 
-- Node 互換 ESM 出力同期（`tools/vite.ts` / `tools/viteChangelog.ts` / `tools/readme.ts` / `tools/buildExports.ts` 変更時）: `bun run build:exports`
+- Node 互換 ESM 出力同期（`src/vite.ts` / `src/viteChangelog.ts` / `src/readme.ts` / `src/buildExports.ts` 変更時）: `bun run build:exports`
 - 型・フォーマットチェック: `bun run check`（CI 同等検証: `bun run check:ci`）
 - ユニットテスト: `bun test`
 

@@ -1,4 +1,4 @@
-// tools/readme.ts
+// src/readme.ts
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
@@ -961,11 +961,11 @@ function loadAndRenderAppReadme(options = {}) {
   });
 }
 
-// tools/viteChangelog.ts
+// src/viteChangelog.ts
 import { spawnSync } from "node:child_process";
 import path2 from "node:path";
 
-// tools/semver.ts
+// src/semver.ts
 function parseSemver(version) {
   const match =
     /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
@@ -999,7 +999,7 @@ function compareSemver(a, b) {
   return (va.preNum ?? 0) - (vb.preNum ?? 0);
 }
 
-// tools/commitHistory.ts
+// src/commitHistory.ts
 var HIDDEN_PREFIXES = new Set([
   "dev",
   "chore",
@@ -1140,7 +1140,7 @@ function collectCommitsByTag(runGit, options) {
   return newestFirst;
 }
 
-// tools/viteChangelog.ts
+// src/viteChangelog.ts
 function runNodeGit(args, cwd) {
   const proc = spawnSync("git", args, {
     cwd,
@@ -1230,7 +1230,7 @@ function toFlatNodeSafeEntries(releases) {
   return entries;
 }
 
-// tools/vite.ts
+// src/vite.ts
 function asNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()

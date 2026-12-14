@@ -7,12 +7,12 @@ import {
   parseCliArgs,
   parseNonNegativeIntegerOption,
   parseNonNegativeNumberOption,
-} from "../tools/cliArgs.ts";
+} from "../src/cliArgs.ts";
 import {
   assertSafeGitRef,
   assertValidPreTag,
   resolveSafeRepoPath,
-} from "../tools/semver.ts";
+} from "../src/semver.ts";
 
 describe("cliArgs: parseCliArgs", () => {
   const spec = {

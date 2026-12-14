@@ -11,13 +11,13 @@ import path from "node:path";
 import {
   buildNodeCompatibleExports,
   EXPORT_ARTIFACT_FILES,
-} from "../tools/buildExports.ts";
+} from "../src/buildExports.ts";
 import {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
   sanitizeReadmeUrl,
-} from "../tools/readme.ts";
-import { createAppDefines, extractAppMeta } from "../tools/vite.ts";
+} from "../src/readme.ts";
+import { createAppDefines, extractAppMeta } from "../src/vite.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 
@@ -397,10 +397,10 @@ describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検
     // 生成済み ESM モジュールがそのまま動的 import で動作することも確認
     const distReadme = (await import(
       path.resolve(REPO_ROOT, "dist", "readme.js")
-    )) as typeof import("../tools/readme.ts");
+    )) as typeof import("../src/readme.ts");
     const distVite = (await import(
       path.resolve(REPO_ROOT, "dist", "vite.js")
-    )) as typeof import("../tools/vite.ts");
+    )) as typeof import("../src/vite.ts");
 
     expect(distReadme.renderSafeReadmeMarkdown("# Hello").html).toContain(
       '<h1 id="hello">Hello</h1>',

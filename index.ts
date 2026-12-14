@@ -21,13 +21,13 @@ export {
   type FormatChangelogOptions,
   type GenerateChangelogFileOptions,
   type GenerateChangelogFileResult,
-} from "./tools/changelog.ts";
+} from "./src/changelog.ts";
 export {
   parseCliArgs,
   parseNonNegativeNumberOption,
   type CliArgSpec,
   type ParsedCliArgs,
-} from "./tools/cliArgs.ts";
+} from "./src/cliArgs.ts";
 export {
   loadToolkitDevConfig,
   type ChangelogConfig,
@@ -35,7 +35,7 @@ export {
   type ReleaseConfig,
   type ReleaseNotesConfig,
   type ToolkitDevConfig,
-} from "./tools/config.ts";
+} from "./src/config.ts";
 export {
   buildMarkdownFence,
   DEFAULT_EXT_LANG_MAP,
@@ -47,7 +47,7 @@ export {
   runContextCli,
   type GenerateContextOptions,
   type GenerateContextResult,
-} from "./tools/context.ts";
+} from "./src/context.ts";
 export {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
@@ -57,7 +57,7 @@ export {
   type RenderedReadmeResult,
   type RenderReadmeOptions,
   type SanitizeReadmeUrlOptions,
-} from "./tools/readme.ts";
+} from "./src/readme.ts";
 export {
   assertConsistentVersions,
   buildPostBumpSteps,
@@ -81,12 +81,12 @@ export {
   type PostBumpStep,
   type PreflightStep,
   type ReleaseOptions,
-} from "./tools/release.ts";
+} from "./src/release.ts";
 export {
   assertValidPreTag,
   compareSemver,
   PRE_TAG_PATTERN,
-} from "./tools/semver.ts";
+} from "./src/semver.ts";
 export {
   formatReleaseNotes,
   generateReleaseNotesFromGit,
@@ -96,7 +96,7 @@ export {
   runReleaseNotesCli,
   type FormatReleaseNotesOptions,
   type ReleaseCommit,
-} from "./tools/releaseNotes.ts";
+} from "./src/releaseNotes.ts";
 export {
   findInternalCargoDeps,
   findInternalPackageJsonDeps,
@@ -116,10 +116,10 @@ export {
   type UpdateOptions,
   type UpdateResult,
   type WorkflowRefChange,
-} from "./tools/update.ts";
+} from "./src/update.ts";
 export {
   createAppDefines,
   extractAppMeta,
   type AppMeta,
   type CreateAppDefinesOptions,
-} from "./tools/vite.ts";
+} from "./src/vite.ts";

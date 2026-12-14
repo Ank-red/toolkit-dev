@@ -1,5 +1,5 @@
 /**
- * Node.js / Bun 互換の軽量 Git 変更履歴コレクタ（`tools/vite.ts` 専用）
+ * Node.js / Bun 互換の軽量 Git 変更履歴コレクタ（`src/vite.ts` 専用）
  *
  * `Bun.` グローバル API を使わず `node:child_process` の `spawnSync` のみで完結することで、
  * Node.js ベースの Vite ローダー・VS Code 拡張（Svelte Language Server 等）から

@@ -10,22 +10,22 @@
   "bin": {
     "toolkit-dev": "./cli.ts",
     "ank-dev": "./cli.ts",
-    "ank-release": "./tools/release.ts",
-    "ank-context": "./tools/context.ts",
-    "ank-release-notes": "./tools/releaseNotes.ts",
-    "ank-changelog": "./tools/changelog.ts",
-    "ank-update": "./tools/update.ts"
+    "ank-release": "./src/release.ts",
+    "ank-context": "./src/context.ts",
+    "ank-release-notes": "./src/releaseNotes.ts",
+    "ank-changelog": "./src/changelog.ts",
+    "ank-update": "./src/update.ts"
   },
   "exports": {
     ".": "./index.ts",
-    "./semver": "./tools/semver.ts",
-    "./cliArgs": "./tools/cliArgs.ts",
-    "./config": "./tools/config.ts",
-    "./release": "./tools/release.ts",
-    "./releaseNotes": "./tools/releaseNotes.ts",
-    "./changelog": "./tools/changelog.ts",
-    "./context": "./tools/context.ts",
-    "./update": "./tools/update.ts",
+    "./semver": "./src/semver.ts",
+    "./cliArgs": "./src/cliArgs.ts",
+    "./config": "./src/config.ts",
+    "./release": "./src/release.ts",
+    "./releaseNotes": "./src/releaseNotes.ts",
+    "./changelog": "./src/changelog.ts",
+    "./context": "./src/context.ts",
+    "./update": "./src/update.ts",
     "./readme": {
       "types": "./dist/readme.d.ts",
       "default": "./dist/readme.js"
@@ -53,17 +53,17 @@
   },
   "license": "GPL-3.0-only",
   "scripts": {
-    "build:exports": "bun run ./tools/buildExports.ts",
+    "build:exports": "bun run ./src/buildExports.ts",
     "check": "bun check --no-script && bun fmt",
     "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",
-    "update": "bun run ./tools/update.ts",
-    "changelog": "bun run ./tools/changelog.ts",
-    "release:patch": "bun run ./tools/release.ts patch",
-    "release:minor": "bun run ./tools/release.ts minor",
-    "release:major": "bun run ./tools/release.ts major",
-    "release:pre": "bun run ./tools/release.ts pre",
-    "release:r": "bun run ./tools/release.ts release"
+    "update": "bun run ./src/update.ts",
+    "changelog": "bun run ./src/changelog.ts",
+    "release:patch": "bun run ./src/release.ts patch",
+    "release:minor": "bun run ./src/release.ts minor",
+    "release:major": "bun run ./src/release.ts major",
+    "release:pre": "bun run ./src/release.ts pre",
+    "release:r": "bun run ./src/release.ts release"
   },
   "toolkitDev": {
     "release": {

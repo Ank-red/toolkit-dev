@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { compareSemver } from "../tools/semver.ts";
+import { compareSemver } from "../src/semver.ts";
 
 describe("semver: compareSemver", () => {
   test("major / minor / patch の数値比較（先頭 v あり/なし両対応）", () => {

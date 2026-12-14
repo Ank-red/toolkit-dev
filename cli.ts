@@ -6,11 +6,11 @@
  *   ank-dev <release|release-notes|changelog|context|update> [引数...]
  */
 
-import { runChangelogCli } from "./tools/changelog.ts";
-import { runContextCli } from "./tools/context.ts";
-import { runReleaseCli } from "./tools/release.ts";
-import { runReleaseNotesCli } from "./tools/releaseNotes.ts";
-import { runUpdateCli } from "./tools/update.ts";
+import { runChangelogCli } from "./src/changelog.ts";
+import { runContextCli } from "./src/context.ts";
+import { runReleaseCli } from "./src/release.ts";
+import { runReleaseNotesCli } from "./src/releaseNotes.ts";
+import { runUpdateCli } from "./src/update.ts";
 
 function printHelp(): void {
   console.log(

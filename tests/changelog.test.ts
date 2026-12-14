@@ -13,8 +13,8 @@ import {
   parseRepoUrlFromCargoToml,
   runChangelogCli,
   toFlatChangelogEntries,
-} from "../tools/changelog.ts";
-import { collectNodeSafeGitChangelog } from "../tools/viteChangelog.ts";
+} from "../src/changelog.ts";
+import { collectNodeSafeGitChangelog } from "../src/viteChangelog.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
   const proc = Bun.spawnSync(["git", ...args], {

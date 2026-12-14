@@ -17,7 +17,7 @@ import {
   retargetWorkflowRefs,
   runUpdate,
   runUpdateCli,
-} from "../tools/update.ts";
+} from "../src/update.ts";
 
 const tempDirs: string[] = [];
 

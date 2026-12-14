@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createAppDefines, extractAppMeta } from "../tools/vite.ts";
+import { createAppDefines, extractAppMeta } from "../src/vite.ts";
 
 describe("vite: extractAppMeta / createAppDefines", () => {
   test("package.json から正規化済みメタ情報と Vite define マップを生成する", () => {

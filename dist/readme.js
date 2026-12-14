@@ -1,4 +1,4 @@
-// tools/readme.ts
+// src/readme.ts
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;

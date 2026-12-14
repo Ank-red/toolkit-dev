@@ -22,13 +22,13 @@ bun test                # ユニットテスト実行
 下流リポジトリの `vite.config.ts` や IDE 言語サーバー（Node.js ベース）から `node_modules/@ankred/toolkit-dev` 配下を読み込むと、`.ts` ファイル直接参照で `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` が発生します。これを防ぐため、`package.json#exports` の `./vite` と `./readme` は生成済み ESM `.js` + `.d.ts` を公開しています。
 
 - **ビルド元**:
-  - `tools/vite.ts`（`tools/viteChangelog.ts` + `tools/readme.ts` を参照）
-  - `tools/readme.ts`
+  - `src/vite.ts`（`src/viteChangelog.ts` + `src/readme.ts` を参照）
+  - `src/readme.ts`
 - **生成先（Git コミット必須）**:
   - `dist/vite.js`, `dist/vite.d.ts`
   - `dist/readme.js`, `dist/readme.d.ts`
 - **同期検証テスト**:
-  - `tests/readmeAndViteExports.test.ts` が、`tools/buildExports.ts` の `buildNodeCompatibleExports(root, { write: false })` でメモリ上に再ビルドした結果とコミット済み `dist/` の一致、`Bun.` 参照ゼロ、`.ts` import ゼロを常時検証します。
+  - `tests/readmeAndViteExports.test.ts` が、`src/buildExports.ts` の `buildNodeCompatibleExports(root, { write: false })` でメモリ上に再ビルドした結果とコミット済み `dist/` の一致、`Bun.` 参照ゼロ、`.ts` import ゼロを常時検証します。
   - ソース変更後に `bun run build:exports` を忘れると `bun test` が失敗する仕組みです。
 
 ---

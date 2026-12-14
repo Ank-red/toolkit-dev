@@ -5,7 +5,7 @@
  * Node.js 環境（Vite 設定ローダー・VS Code 拡張・GitHub Actions 等）から
  * `node_modules/@ankred/toolkit-dev` 配下を直接読み込む際の
  * `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` を防ぐため、
- * `tools/vite.ts` および `tools/readme.ts` を純粋 ESM `.js` + 型定義 `.d.ts` へ生成する。
+ * `src/vite.ts` および `src/readme.ts` を純粋 ESM `.js` + 型定義 `.d.ts` へ生成する。
  */
 
 import {
@@ -143,8 +143,8 @@ function normalizeBuiltSource(source: string): string {
   return source
     .replace(/\r\n/g, "\n")
     .replace(
-      /^\/\/\s+.*(?:[\\/]|^)tools[\\/]([A-Za-z0-9_.-]+\.ts)$/gm,
-      (_m, fileName: string) => `// tools/${fileName}`,
+      /^\/\/\s+.*(?:[\\/]|^)src[\\/]([A-Za-z0-9_.-]+\.ts)$/gm,
+      (_m, fileName: string) => `// src/${fileName}`,
     );
 }
 
@@ -160,7 +160,7 @@ function assertNodeSafeBundle(fileName: string, content: string): void {
 }
 
 /**
- * `tools/vite.ts` と `tools/readme.ts` から Node/Bun 互換の ESM `.js` + `.d.ts` を生成する
+ * `src/vite.ts` と `src/readme.ts` から Node/Bun 互換の ESM `.js` + `.d.ts` を生成する
  */
 export async function buildNodeCompatibleExports(
   rootDir: string = path.resolve(import.meta.dir, ".."),
@@ -179,8 +179,8 @@ export async function buildNodeCompatibleExports(
 
     const buildResult = await Bun.build({
       entrypoints: [
-        path.resolve(root, "tools", "vite.ts"),
-        path.resolve(root, "tools", "readme.ts"),
+        path.resolve(root, "src", "vite.ts"),
+        path.resolve(root, "src", "readme.ts"),
       ],
       outdir: targetDir,
       target: "node",

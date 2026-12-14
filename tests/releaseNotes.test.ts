@@ -9,7 +9,7 @@ import {
   parseCommitLines,
   resolvePreviousStableTag,
   runReleaseNotesCli,
-} from "../tools/releaseNotes.ts";
+} from "../src/releaseNotes.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -195,7 +195,7 @@ describe("releaseNotes: Git 連携回帰テスト", () => {
       const scriptPath = path.resolve(
         import.meta.dir,
         "..",
-        "tools",
+        "src",
         "releaseNotes.ts",
       );
       const proc = Bun.spawnSync(
