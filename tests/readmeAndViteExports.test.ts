@@ -1,17 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  buildNodeCompatibleExports,
-  EXPORT_ARTIFACT_FILES,
-} from "../src/buildExports.ts";
+import { buildNodeCompatibleExports } from "../src/buildExports.ts";
+import { verifyDistExportsSync } from "../src/packageVerify.ts";
 import {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
@@ -370,29 +362,19 @@ describe("vite: リポジトリ URL 正規化・includeReadme / includeChangelog
 });
 
 describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検証", () => {
-  test("dist/vite.js・dist/readme.js および .d.ts が最新ソースビルドと完全一致し、Bun. 参照・.ts import を含まない", async () => {
+  test("dist/vite.js・dist/readme.js・dist/env.d.ts 等が最新ソースビルドと完全一致し、Bun. 参照・.ts import を含まない", async () => {
     const built = await buildNodeCompatibleExports(REPO_ROOT, {
       write: false,
       format: true,
     });
 
-    for (const fileName of EXPORT_ARTIFACT_FILES) {
-      const distPath = path.resolve(REPO_ROOT, "dist", fileName);
-      expect(existsSync(distPath)).toBe(true);
-      const expected = built[fileName];
-      expect(expected).toBeDefined();
-      const committed = readFileSync(distPath, "utf8").replace(/\r\n/g, "\n");
-      expect(committed).toBe(expected ?? "");
-    }
-
-    for (const jsFile of ["vite.js", "readme.js"] as const) {
-      const content = readFileSync(
-        path.resolve(REPO_ROOT, "dist", jsFile),
-        "utf8",
-      );
-      expect(content).not.toMatch(/\bBun\./);
-      expect(content).not.toMatch(/\bfrom\s+["'][^"']+\.ts["']/);
-    }
+    const verified = verifyDistExportsSync({
+      rootDir: REPO_ROOT,
+      expectedFiles: built,
+      forbidBunGlobal: true,
+    });
+    expect(verified.files).toContain("env.d.ts");
+    expect(verified.runtimeFiles).toEqual(["readme.js", "vite.js"]);
 
     // 生成済み ESM モジュールがそのまま動的 import で動作することも確認
     const distReadme = (await import(

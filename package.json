@@ -5,7 +5,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.0.2",
+  "version": "1.1.0",
   "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
@@ -40,6 +40,7 @@
     "./releaseNotes": "./src/releaseNotes.ts",
     "./changelog": "./src/changelog.ts",
     "./context": "./src/context.ts",
+    "./packageVerify": "./src/packageVerify.ts",
     "./readme": {
       "types": "./dist/readme.d.ts",
       "default": "./dist/readme.js"
@@ -47,7 +48,12 @@
     "./vite": {
       "types": "./dist/vite.d.ts",
       "default": "./dist/vite.js"
-    }
+    },
+    "./env": {
+      "types": "./dist/env.d.ts",
+      "default": "./dist/env.d.ts"
+    },
+    "./env.d.ts": "./dist/env.d.ts"
   },
   "author": {
     "name": "ANKRED",

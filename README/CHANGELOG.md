@@ -1,5 +1,12 @@
 # 更新履歴
 
+## [1.1.0] - 2026-12-17
+
+### ✨ 追加
+
+- 公開パッケージとビルド成果物の整合検証機能を追加 ([`4cdd346`](https://github.com/Ank-red/toolkit-dev/commit/4cdd346))
+- アプリ共通の定数型定義を追加 ([`89cb43a`](https://github.com/Ank-red/toolkit-dev/commit/89cb43a))
+
 ## [1.0.2] - 2026-12-17
 
 ### 🐛 修正
