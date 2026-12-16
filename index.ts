@@ -23,6 +23,20 @@ export {
   type GenerateChangelogFileResult,
 } from "./src/changelog.ts";
 export {
+  assertStableVersion,
+  isCratesVersionPublished,
+  isNpmVersionPublished,
+  runAssertStableCli,
+  runCiRelease,
+  runCiReleaseCli,
+  type CiReleaseOptions,
+  type CiReleaseResult,
+  type CommandResult,
+  type CommandRunner,
+  type PrereleaseMode,
+  type RegistryFetcher,
+} from "./src/ciRelease.ts";
+export {
   parseCliArgs,
   parseNonNegativeNumberOption,
   type CliArgSpec,
