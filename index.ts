@@ -63,6 +63,15 @@ export {
   type GenerateContextResult,
 } from "./src/context.ts";
 export {
+  listFilesRecursive,
+  verifyDistExportsSync,
+  verifyPackageJsonFiles,
+  type VerifyDistExportsSyncOptions,
+  type VerifyDistExportsSyncResult,
+  type VerifyPackageJsonFilesOptions,
+  type VerifyPackageJsonFilesResult,
+} from "./src/packageVerify.ts";
+export {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
   sanitizeReadmeUrl,
