@@ -33,26 +33,26 @@ bun test                # ユニットテスト実行
 
 ---
 
-## 3. リリース運用フロー
+## 3. リリース運用フロー（統合 CI / リリース / npm 公開）
 
-### プレリリース（推奨：PR マージ自動公開）
+本リポジトリでは検証・タグ作成・GitHub Release・npm Trusted Publishing 公開のすべてを `.github/workflows/ci.yml` に一本化しています。
 
-1. `develop` ブランチで実装・`bun run check`・`bun run check:ci`・`bun test` を通過させ、`origin/develop` へ push して動作確認を行います。
-2. 開発者（司令）の判断でクリーンツリー状態のプレリリースバージョンを更新します：
+### 通常リリース（プレリリース / 安定版共通：PR マージ自動完走）
+
+1. `develop` ブランチで実装・`bun run check`・`bun run check:ci`・`bun test` を通過させ、`origin/develop` へ push します。
+2. 開発者の判断でクリーンツリー状態のバージョンを更新します：
    ```bash
-   bun run release:pre -- --no-push
+   bun run release pre --no-push     # プレリリース（例: 1.0.1-pre.1）
+   bun run release patch --no-push   # 安定版パッチ（例: 1.0.1）
+   bun run release minor --no-push   # 安定版マイナー（例: 1.1.0）
    ```
    これにより `package.json` のバージョン更新と `README/CHANGELOG.md` の最新化コミットが作成されます。
 3. `develop` → `prime` 向け Pull Request を作成・マージします。
-4. `prime` へのマージ時に `.github/workflows/release.yml` が自動起動し、`check:ci`・`bun test` 通過後に注釈付きタグ `vX.Y.Z-pre.N` の作成・push および GitHub Release（`--prerelease`）作成までを自動完走します。
+4. `prime` へのマージ時に `.github/workflows/ci.yml` が起動し、`verify` ジョブ通過後に `release` ジョブ（`bun run ./cli.ts ci-release --npm`）が自動実行されます：
+   - **既存タグあり**（バージョン未更新の `Dev:` マージ等）: スキップして正常終了します。
+   - **未タグのプレリリース版**: 注釈付きタグ作成・push・GitHub Release（`--prerelease`）のみ実行し、**npm 公開は強制遮断**されます。
+   - **未タグの安定版**: 注釈付きタグ作成・push・正式版 GitHub Release 作成に加え、npm レジストリ未公開であれば Node 24 OIDC（Trusted Publishing）で `npm publish --access public` を自動実行します（`prepublishOnly` でも `build:exports` と `assert-stable` を再検証）。
 
-### 安定版リリース（明示実行）
+### 手動再実行（`workflow_dispatch`）
 
-安定版（`vX.Y.Z`）は `prime` マージ時に自動公開されません。司令承認のうえで以下を実行します：
-
-1. `bun run release:patch`（または `minor` / `major`）でバージョンを安定版へ更新
-2. `bun run release:r` で注釈付きタグ `vX.Y.Z` を作成・push（`release.yml` の `tags: ["v*"]` トリガーで安定版 GitHub Release を公開）
-
-### 手動再生成（`workflow_dispatch`）
-
-GitHub Actions の `Release` ワークフローは `prerelease` 入力に `auto`（既定）／`true`／`false` を持ちます。既定の `auto` では直近タグ名に対して `ank-release-notes --check-prerelease` でチャネルを安全に自動判定するため、プレリリースタグが誤って安定版へ昇格することはありません。
+GitHub Actions の `CI & リリース` ワークフローは `prime` ブランチまたは `v*` タグに対して手動実行できます。`prerelease` 入力（既定 `auto`）に誤って `false` を指定しても、SemVer プレリリース版であれば `ci-release` が強制的に `true` へ上書きし、正式版への混入を防ぎます。
