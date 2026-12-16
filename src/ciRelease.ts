@@ -3,7 +3,7 @@
  * ANKRED 共通 CI リリース・外部レジストリ公開エンジン (`ank-ci-release` / `ank-dev ci-release`)
  *
  * 使い方:
- *   ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--prerelease <auto|true|false>] [--dry-run] [--cwd <dir>] [--output <path>]
+ *   ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--draft] [--finalize --release-id <id>] [--tag <tag>] [--title-prefix <prefix>] [--require-private] [--fix-updater-json] [--deploy-target <auto|preview|production>] [--prerelease <auto|true|false>] [--dry-run] [--cwd <dir>] [--output <path>]
  *   ank-dev assert-stable [version] [--cwd <dir>]
  */
 
@@ -26,6 +26,12 @@ import {
 
 /** プレリリース判定モード */
 export type PrereleaseMode = "auto" | "true" | "false";
+
+/** デプロイ先指定モード */
+export type DeployTargetMode = "auto" | "preview" | "production";
+
+/** 解決済みデプロイ先 */
+export type ResolvedDeployTarget = "none" | "preview" | "production";
 
 /** 外部コマンド実行結果 */
 export interface CommandResult {
@@ -52,6 +58,14 @@ export interface CiReleaseOptions {
   npm?: boolean;
   crates?: boolean;
   publishCratesOnly?: boolean;
+  draft?: boolean;
+  finalize?: boolean;
+  releaseId?: string;
+  tag?: string;
+  titlePrefix?: string;
+  requirePrivate?: boolean;
+  fixUpdaterJson?: boolean;
+  deployTarget?: DeployTargetMode;
   prerelease?: PrereleaseMode;
   dryRun?: boolean;
   outputPath?: string;
@@ -70,6 +84,8 @@ export interface CiReleaseResult {
   isPrerelease: boolean;
   tagCreated: boolean;
   releaseUpdated: boolean;
+  releaseId: string | null;
+  deployTarget: ResolvedDeployTarget;
   npmPublished: boolean;
   cratesPublished: boolean;
   shouldPublishCrates: boolean;
@@ -143,6 +159,223 @@ function normalizePrereleaseMode(raw: string | undefined): PrereleaseMode {
   throw new Error(
     `--prerelease は auto / true / false のいずれかを指定してください: ${raw}`,
   );
+}
+
+function normalizeDeployTargetMode(raw: string | undefined): DeployTargetMode {
+  const trimmed = (raw ?? "").trim();
+  if (!trimmed || trimmed === "auto") return "auto";
+  if (trimmed === "preview" || trimmed === "production") return trimmed;
+  throw new Error(
+    `--deploy-target は auto / preview / production のいずれかを指定してください: ${raw}`,
+  );
+}
+
+function assertValidReleaseId(raw: string | undefined): string {
+  const trimmed = (raw ?? "").trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`不正な release_id です: ${raw ?? "(空)"}`);
+  }
+  return trimmed;
+}
+
+function resolveGithubRepository(
+  env: Record<string, string | undefined>,
+): string {
+  const repo = (env.GITHUB_REPOSITORY ?? "").trim();
+  if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+    throw new Error(
+      `GITHUB_REPOSITORY が未設定または不正です: ${repo || "(空)"}`,
+    );
+  }
+  return repo;
+}
+
+function assertPrivateRepository(
+  runner: CommandRunner,
+  cwd: string,
+  env: Record<string, string | undefined>,
+): void {
+  const repo = resolveGithubRepository(env);
+  const res = runCheckedCommand(
+    runner,
+    ["gh", "api", `/repos/${repo}`, "--jq", ".private"],
+    { cwd, env },
+    `Private リポジトリ検証 (${repo})`,
+  );
+  if (res.stdout.trim() !== "true") {
+    throw new Error(
+      `UNLICENSED リポジトリ (${repo}) が Private ではないためリリースを緊急中止します`,
+    );
+  }
+  console.log(`[ci-release] Private リポジトリ検証 OK: ${repo}`);
+}
+
+function resolvePrereleaseFlag(
+  tagName: string,
+  version: string,
+  prereleaseMode: PrereleaseMode,
+): boolean {
+  const semverIsPre = parseSemver(version).preTag !== null;
+  if (semverIsPre) {
+    if (prereleaseMode === "false") {
+      console.warn(
+        `[ci-release] 警告: ${tagName} はプレリリース版のため --prerelease=false を無視し、強制的にプレリリースとして扱います。`,
+      );
+    }
+    return true;
+  }
+  return prereleaseMode === "true";
+}
+
+function resolveDeployTarget(params: {
+  eventName: string;
+  githubRef: string;
+  skipped: boolean;
+  isPrerelease: boolean;
+  version: string;
+  mode: DeployTargetMode;
+}): ResolvedDeployTarget {
+  if (params.mode === "preview") {
+    return "preview";
+  }
+  if (params.mode === "production") {
+    assertStableVersion(params.version);
+    return "production";
+  }
+  if (params.eventName === "push" && params.githubRef === "refs/heads/prime") {
+    return !params.skipped && !params.isPrerelease ? "production" : "preview";
+  }
+  if (params.eventName === "push") {
+    return !params.isPrerelease ? "production" : "none";
+  }
+  return !params.isPrerelease ? "production" : "preview";
+}
+
+function formatReleaseTitle(
+  tagName: string,
+  titlePrefix: string | undefined,
+): string {
+  const prefix = (titlePrefix ?? "").trim();
+  return prefix.length > 0 ? `${prefix} ${tagName}` : tagName;
+}
+
+function fixUpdaterLatestJson(params: {
+  runner: CommandRunner;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  repo: string;
+  releaseId: string;
+  tagName: string;
+  dryRun: boolean;
+}): void {
+  if (params.dryRun) {
+    console.log(
+      `[ci-release][dry-run] latest.json URL 書き換え (release_id=${params.releaseId}, tag=${params.tagName})`,
+    );
+    return;
+  }
+
+  const listRes = runCheckedCommand(
+    params.runner,
+    [
+      "gh",
+      "api",
+      `/repos/${params.repo}/releases/${params.releaseId}/assets?per_page=100`,
+    ],
+    { cwd: params.cwd, env: params.env },
+    `Release アセット一覧取得 (release_id=${params.releaseId})`,
+  );
+  const assets = JSON.parse(listRes.stdout) as Array<{
+    id?: unknown;
+    name?: unknown;
+  }>;
+  const targetAsset = Array.isArray(assets)
+    ? assets.find((a) => a && a.name === "latest.json")
+    : undefined;
+  if (!targetAsset || targetAsset.id == null) {
+    throw new Error(
+      `latest.json が下書きリリース (release_id=${params.releaseId}) に見つかりません`,
+    );
+  }
+  const assetId = assertValidReleaseId(String(targetAsset.id));
+
+  const downloadRes = runCheckedCommand(
+    params.runner,
+    [
+      "gh",
+      "api",
+      "-H",
+      "Accept: application/octet-stream",
+      `/repos/${params.repo}/releases/assets/${assetId}`,
+    ],
+    { cwd: params.cwd, env: params.env },
+    `latest.json ダウンロード (asset_id=${assetId})`,
+  );
+
+  const manifest = JSON.parse(downloadRes.stdout) as {
+    platforms?: Record<string, { url?: unknown; [k: string]: unknown }>;
+    [k: string]: unknown;
+  };
+  if (
+    !manifest ||
+    typeof manifest !== "object" ||
+    !manifest.platforms ||
+    typeof manifest.platforms !== "object"
+  ) {
+    throw new Error("latest.json に platforms フィールドが見つかりません");
+  }
+
+  const fromSegment = "/releases/latest/download/";
+  const toSegment = `/releases/download/${params.tagName}/`;
+  for (const entry of Object.values(manifest.platforms)) {
+    if (entry && typeof entry.url === "string") {
+      entry.url = entry.url.replaceAll(fromSegment, toSegment);
+    }
+  }
+
+  const fixedJson = `${JSON.stringify(manifest, null, 2)}\n`;
+  if (fixedJson.includes(fromSegment)) {
+    throw new Error("latest.json の URL を書き換えられませんでした");
+  }
+
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ank-ci-updater-"));
+  const fixedPath = path.join(tmpDir, "latest.json");
+  try {
+    writeFileSync(fixedPath, fixedJson, "utf8");
+    runCheckedCommand(
+      params.runner,
+      [
+        "gh",
+        "api",
+        "-X",
+        "DELETE",
+        `/repos/${params.repo}/releases/assets/${assetId}`,
+      ],
+      { cwd: params.cwd, env: params.env },
+      `旧 latest.json 削除 (asset_id=${assetId})`,
+    );
+    runCheckedCommand(
+      params.runner,
+      [
+        "gh",
+        "api",
+        "-X",
+        "POST",
+        "-H",
+        "Content-Type: application/json",
+        `https://uploads.github.com/repos/${params.repo}/releases/${params.releaseId}/assets?name=latest.json`,
+        "--input",
+        fixedPath,
+      ],
+      { cwd: params.cwd, env: params.env },
+      `latest.json 再アップロード (release_id=${params.releaseId})`,
+    );
+    console.log(
+      `[ci-release] latest.json の参照先を ${params.tagName} へ書き換えました。`,
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 /**
@@ -271,6 +504,16 @@ export async function runCiRelease(
   const dryRun = options.dryRun === true;
   const outputPath = options.outputPath ?? env.GITHUB_OUTPUT;
   const prereleaseMode = normalizePrereleaseMode(options.prerelease);
+  const deployTargetMode = normalizeDeployTargetMode(options.deployTarget);
+
+  if (options.draft && options.finalize) {
+    throw new Error("--draft と --finalize は同時に指定できません");
+  }
+
+  // Fail-Closed: Private 必須リポジトリはすべての処理に先立って検証する
+  if (options.requirePrivate) {
+    assertPrivateRepository(runner, cwd, env);
+  }
 
   const targets = detectVersionTargets(cwd);
   const manifestVersion = assertConsistentVersions(targets);
@@ -301,6 +544,8 @@ export async function runCiRelease(
         isPrerelease: false,
         tagCreated: false,
         releaseUpdated: false,
+        releaseId: null,
+        deployTarget: "none",
         npmPublished: false,
         cratesPublished: false,
         shouldPublishCrates: false,
@@ -330,6 +575,8 @@ export async function runCiRelease(
       isPrerelease: false,
       tagCreated: false,
       releaseUpdated: false,
+      releaseId: null,
+      deployTarget: "none",
       npmPublished: false,
       cratesPublished: !dryRun,
       shouldPublishCrates: false,
@@ -340,6 +587,96 @@ export async function runCiRelease(
     env.GITHUB_EVENT_NAME ?? env.EVENT_NAME ?? "workflow_dispatch";
   const githubRef = env.GITHUB_REF ?? "";
   const refName = env.GITHUB_REF_NAME ?? env.REF_NAME ?? "";
+
+  // Draft Release のアトミック公開ステップ（Tauri 等で全 OS アセット添付後に実行）
+  if (options.finalize) {
+    const releaseId = assertValidReleaseId(options.releaseId);
+    const repo = resolveGithubRepository(env);
+    const rawTag =
+      (options.tag ?? "").trim() ||
+      (githubRef.startsWith("refs/tags/")
+        ? githubRef.slice("refs/tags/".length)
+        : `v${manifestVersion}`);
+    const tagName = assertSafeGitRef(rawTag, "タグ名");
+    const version = tagName.replace(/^v/, "");
+    parseSemver(version);
+    const isPrerelease = resolvePrereleaseFlag(
+      tagName,
+      version,
+      prereleaseMode,
+    );
+
+    if (options.fixUpdaterJson) {
+      fixUpdaterLatestJson({
+        runner,
+        cwd,
+        env,
+        repo,
+        releaseId,
+        tagName,
+        dryRun,
+      });
+    }
+
+    if (dryRun) {
+      console.log(
+        `[ci-release][dry-run] gh api -X PATCH /repos/${repo}/releases/${releaseId} (draft=false, prerelease=${isPrerelease})`,
+      );
+    } else {
+      runCheckedCommand(
+        runner,
+        [
+          "gh",
+          "api",
+          "-X",
+          "PATCH",
+          `/repos/${repo}/releases/${releaseId}`,
+          "-F",
+          "draft=false",
+          "-F",
+          `prerelease=${isPrerelease}`,
+        ],
+        { cwd, env },
+        `GitHub Draft Release 公開 (${tagName}, id=${releaseId})`,
+      );
+      console.log(
+        `[ci-release] Draft Release ${tagName} (id=${releaseId}) を公開しました (prerelease=${isPrerelease})。`,
+      );
+    }
+
+    const deployTarget = resolveDeployTarget({
+      eventName,
+      githubRef,
+      skipped: false,
+      isPrerelease,
+      version,
+      mode: deployTargetMode,
+    });
+    writeOutputs(outputPath, {
+      skipped: false,
+      tag_name: tagName,
+      version,
+      is_prerelease: isPrerelease,
+      tag_created: false,
+      release_id: releaseId,
+      deploy_target: deployTarget,
+      should_publish_crates: false,
+    });
+
+    return {
+      skipped: false,
+      tagName,
+      version,
+      isPrerelease,
+      tagCreated: false,
+      releaseUpdated: !dryRun,
+      releaseId,
+      deployTarget,
+      npmPublished: false,
+      cratesPublished: false,
+      shouldPublishCrates: false,
+    };
+  }
 
   let tagName: string;
   let version: string;
@@ -360,6 +697,14 @@ export async function runCiRelease(
         headCommit !== null && tagCommit !== null && headCommit === tagCommit;
       if (!isSameTargetCommit) {
         const isPre = parseSemver(version).preTag !== null;
+        const deployTarget = resolveDeployTarget({
+          eventName,
+          githubRef,
+          skipped: true,
+          isPrerelease: isPre,
+          version,
+          mode: deployTargetMode,
+        });
         console.log(
           `[ci-release] タグ ${tagName} は過去コミットで作成済みのためリリース処理をスキップします。`,
         );
@@ -369,6 +714,8 @@ export async function runCiRelease(
           version,
           is_prerelease: isPre,
           tag_created: false,
+          release_id: "",
+          deploy_target: deployTarget,
           should_publish_crates: false,
         });
         return {
@@ -379,6 +726,8 @@ export async function runCiRelease(
           isPrerelease: isPre,
           tagCreated: false,
           releaseUpdated: false,
+          releaseId: null,
+          deployTarget,
           npmPublished: false,
           cratesPublished: false,
           shouldPublishCrates: false,
@@ -424,18 +773,8 @@ export async function runCiRelease(
   }
 
   // 第 1・第 2 防衛線: SemVer プレリリース版は --prerelease=false 指定時でも強制的にプレリリース扱いとする
-  const semverIsPre = parseSemver(version).preTag !== null;
-  let isPrerelease: boolean;
-  if (semverIsPre) {
-    if (prereleaseMode === "false") {
-      console.warn(
-        `[ci-release] 警告: ${tagName} はプレリリース版のため --prerelease=false を無視し、強制的にプレリリースとして扱います。`,
-      );
-    }
-    isPrerelease = true;
-  } else {
-    isPrerelease = prereleaseMode === "true";
-  }
+  const isPrerelease = resolvePrereleaseFlag(tagName, version, prereleaseMode);
+  const releaseTitle = formatReleaseTitle(tagName, options.titlePrefix);
 
   // タグ作成・push
   let tagCreated = false;
@@ -477,6 +816,7 @@ export async function runCiRelease(
 
   // リリースノート生成および GitHub Release 作成・更新
   let releaseUpdated = false;
+  let releaseId: string | null = null;
   const rawNotes = options.generateNotes
     ? options.generateNotes({ cwd, tag: tagName })
     : generateReleaseNotesFromGit({ cwd, tag: tagName });
@@ -485,9 +825,100 @@ export async function runCiRelease(
       ? `${rawNotes.trim()}\n`
       : `Release ${tagName}\n`;
 
-  if (dryRun) {
+  if (options.draft) {
+    // Tauri 等のマルチ OS ビルド前段階: 単一 Draft Release を先行作成し release_id を確定させる
+    const repo = resolveGithubRepository(env);
+    if (dryRun) {
+      releaseId = "0";
+      console.log(
+        `[ci-release][dry-run] Draft Release 作成/更新 ${releaseTitle} (tag=${tagName}, prerelease=${isPrerelease})`,
+      );
+    } else {
+      const listRes = runCheckedCommand(
+        runner,
+        ["gh", "api", `/repos/${repo}/releases`, "--paginate", "--slurp"],
+        { cwd, env },
+        `GitHub Releases 一覧取得 (${repo})`,
+      );
+      const pages = JSON.parse(listRes.stdout || "[]") as unknown;
+      const flatReleases = Array.isArray(pages)
+        ? (pages as unknown[]).flatMap((p) => (Array.isArray(p) ? p : [p]))
+        : [];
+      const existing = flatReleases.find(
+        (r): r is { id: number | string; tag_name?: string } =>
+          Boolean(
+            r &&
+            typeof r === "object" &&
+            (r as { tag_name?: unknown }).tag_name === tagName &&
+            (r as { id?: unknown }).id != null,
+          ),
+      );
+
+      const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ank-ci-draft-"));
+      const payloadPath = path.join(tmpDir, "payload.json");
+      try {
+        const payload: Record<string, unknown> = {
+          tag_name: tagName,
+          name: releaseTitle,
+          body: notesBody,
+          draft: true,
+          prerelease: isPrerelease,
+        };
+        const targetSha = (env.GITHUB_SHA ?? "").trim();
+        if (targetSha.length > 0) {
+          payload.target_commitish = targetSha;
+        }
+        writeFileSync(payloadPath, JSON.stringify(payload), "utf8");
+
+        if (existing) {
+          const existingId = assertValidReleaseId(String(existing.id));
+          runCheckedCommand(
+            runner,
+            [
+              "gh",
+              "api",
+              "-X",
+              "PATCH",
+              `/repos/${repo}/releases/${existingId}`,
+              "--input",
+              payloadPath,
+              "--jq",
+              ".id",
+            ],
+            { cwd, env },
+            `GitHub Draft Release 更新 (${tagName}, id=${existingId})`,
+          );
+          releaseId = existingId;
+        } else {
+          const createRes = runCheckedCommand(
+            runner,
+            [
+              "gh",
+              "api",
+              "-X",
+              "POST",
+              `/repos/${repo}/releases`,
+              "--input",
+              payloadPath,
+              "--jq",
+              ".id",
+            ],
+            { cwd, env },
+            `GitHub Draft Release 作成 (${tagName})`,
+          );
+          releaseId = assertValidReleaseId(createRes.stdout);
+        }
+        releaseUpdated = true;
+        console.log(
+          `[ci-release] Draft Release ${releaseTitle} (id=${releaseId}, prerelease=${isPrerelease}) を準備しました。`,
+        );
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    }
+  } else if (dryRun) {
     console.log(
-      `[ci-release][dry-run] gh release create/edit ${tagName} (prerelease=${isPrerelease})`,
+      `[ci-release][dry-run] gh release create/edit ${tagName} (title=${releaseTitle}, prerelease=${isPrerelease})`,
     );
   } else {
     const tmpDir = mkdtempSync(path.join(os.tmpdir(), "ank-ci-release-"));
@@ -504,7 +935,7 @@ export async function runCiRelease(
             "edit",
             tagName,
             "--title",
-            tagName,
+            releaseTitle,
             "--notes-file",
             notesPath,
             isPrerelease ? "--prerelease" : "--prerelease=false",
@@ -519,7 +950,7 @@ export async function runCiRelease(
           "create",
           tagName,
           "--title",
-          tagName,
+          releaseTitle,
           "--notes-file",
           notesPath,
         ];
@@ -535,7 +966,7 @@ export async function runCiRelease(
       }
       releaseUpdated = true;
       console.log(
-        `[ci-release] GitHub Release ${tagName} を公開しました (prerelease=${isPrerelease})。`,
+        `[ci-release] GitHub Release ${releaseTitle} を公開しました (prerelease=${isPrerelease})。`,
       );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
@@ -639,12 +1070,23 @@ export async function runCiRelease(
     }
   }
 
+  const deployTarget = resolveDeployTarget({
+    eventName,
+    githubRef,
+    skipped: false,
+    isPrerelease,
+    version,
+    mode: deployTargetMode,
+  });
+
   writeOutputs(outputPath, {
     skipped: false,
     tag_name: tagName,
     version,
     is_prerelease: isPrerelease,
     tag_created: tagCreated,
+    release_id: releaseId ?? "",
+    deploy_target: deployTarget,
     should_publish_crates: shouldPublishCrates,
   });
 
@@ -655,6 +1097,8 @@ export async function runCiRelease(
     isPrerelease,
     tagCreated,
     releaseUpdated,
+    releaseId,
+    deployTarget,
     npmPublished,
     cratesPublished,
     shouldPublishCrates,
@@ -706,27 +1150,47 @@ export async function runCiReleaseCli(argv: string[]): Promise<void> {
       "--npm",
       "--crates",
       "--publish-crates-only",
+      "--draft",
+      "--finalize",
+      "--require-private",
+      "--fix-updater-json",
       "--dry-run",
       "--help",
       "-h",
     ],
-    valueFlags: ["--prerelease", "--cwd", "--output"],
+    valueFlags: [
+      "--prerelease",
+      "--deploy-target",
+      "--release-id",
+      "--tag",
+      "--title-prefix",
+      "--cwd",
+      "--output",
+    ],
   });
 
   if (parsed.flags.has("--help") || parsed.flags.has("-h")) {
     console.log(
       [
         "使い方:",
-        "  ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--prerelease <auto|true|false>] [--dry-run] [--cwd <dir>] [--output <path>]",
+        "  ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--draft] [--finalize --release-id <id>] [--tag <tag>] [--title-prefix <prefix>] [--require-private] [--fix-updater-json] [--deploy-target <auto|preview|production>] [--prerelease <auto|true|false>] [--dry-run] [--cwd <dir>] [--output <path>]",
         "",
         "オプション:",
-        "  --npm                  安定版かつ private!=true の場合に npm publish --access public を実行",
-        "  --crates               安定版の場合に crates.io 公開判定（または CARGO_REGISTRY_TOKEN 使用時の公開）を実行",
-        "  --publish-crates-only  OIDC トークン発行後の cargo publish 専用ステップとして実行",
-        "  --prerelease <mode>    auto（既定）/ true / false（プレリリース版は false 指定でも強制 true）",
-        "  --dry-run              外部コマンドを実行せず計画ログのみ出力",
-        "  --cwd <dir>            対象リポジトリディレクトリ（既定: カレント）",
-        "  --output <path>        GitHub Actions の GITHUB_OUTPUT 出力先ファイル",
+        "  --npm                     安定版かつ private!=true の場合に npm publish --access public を実行",
+        "  --crates                  安定版の場合に crates.io 公開判定（または CARGO_REGISTRY_TOKEN 使用時の公開）を実行",
+        "  --publish-crates-only     OIDC トークン発行後の cargo publish 専用ステップとして実行",
+        "  --draft                   単一 Draft Release を作成/更新し release_id を GITHUB_OUTPUT へ出力",
+        "  --finalize                --release-id で指定した Draft Release をアトミック公開",
+        "  --release-id <id>         --finalize 対象の GitHub Release ID（数値）",
+        "  --tag <tag>               --finalize 時の対象タグ名（省略時は GITHUB_REF / manifest から解決）",
+        '  --title-prefix <prefix>   GitHub Release タイトルの接頭辞（例: "ImageDrip" → "ImageDrip v1.0.0"）',
+        "  --require-private         リポジトリが Private であることを Fail-Closed 検証",
+        "  --fix-updater-json        --finalize 時に latest.json のダウンロード URL を該当タグ配下へ書き換え",
+        "  --deploy-target <mode>    auto（既定）/ preview / production（production は安定版のみ許可）",
+        "  --prerelease <mode>       auto（既定）/ true / false（プレリリース版は false 指定でも強制 true）",
+        "  --dry-run                 外部コマンドを実行せず計画ログのみ出力",
+        "  --cwd <dir>               対象リポジトリディレクトリ（既定: カレント）",
+        "  --output <path>           GitHub Actions の GITHUB_OUTPUT 出力先ファイル",
       ].join("\n"),
     );
     return;
@@ -741,6 +1205,16 @@ export async function runCiReleaseCli(argv: string[]): Promise<void> {
     npm: parsed.flags.has("--npm"),
     crates: parsed.flags.has("--crates"),
     publishCratesOnly: parsed.flags.has("--publish-crates-only"),
+    draft: parsed.flags.has("--draft"),
+    finalize: parsed.flags.has("--finalize"),
+    releaseId: parsed.values.get("--release-id"),
+    tag: parsed.values.get("--tag"),
+    titlePrefix: parsed.values.get("--title-prefix"),
+    requirePrivate: parsed.flags.has("--require-private"),
+    fixUpdaterJson: parsed.flags.has("--fix-updater-json"),
+    deployTarget: normalizeDeployTargetMode(
+      parsed.values.get("--deploy-target"),
+    ),
     prerelease: normalizePrereleaseMode(parsed.values.get("--prerelease")),
     dryRun: parsed.flags.has("--dry-run"),
     outputPath: parsed.values.get("--output"),

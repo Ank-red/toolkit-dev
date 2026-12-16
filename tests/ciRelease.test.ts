@@ -449,4 +449,228 @@ describe("runCiRelease — プレリリース隔離・冪等性・公開フロ�
       }),
     ).rejects.toThrow(/プレリリース版.*公開できません/);
   });
+
+  test("--require-private は Private でないリポジトリに対して Fail-Closed で即座に中断する", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "image-drip",
+        version: "1.0.0-pre.3",
+        private: true,
+      }),
+    });
+    const runner: CommandRunner = (cmd) => {
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] === "/repos/Ank-red/image-drip"
+      ) {
+        return { exitCode: 0, stdout: "false\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        draft: true,
+        requirePrivate: true,
+        env: {
+          GITHUB_EVENT_NAME: "push",
+          GITHUB_REF: "refs/heads/prime",
+          GITHUB_REPOSITORY: "Ank-red/image-drip",
+        },
+        runCommand: runner,
+      }),
+    ).rejects.toThrow(/Private ではないためリリースを緊急中止/);
+  });
+
+  test("--draft で単一 Draft Release を作成し、--finalize --fix-updater-json で latest.json 書換＋公開ができる", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "machirun-driver",
+        version: "2.0.0-pre.3",
+        private: true,
+      }),
+    });
+    const outputDraft = path.join(dir, "out-draft.txt");
+    const outputFinal = path.join(dir, "out-final.txt");
+    const calls: string[][] = [];
+    let uploadedLatestJson = "";
+
+    const runner: CommandRunner = (cmd) => {
+      calls.push(cmd);
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        return { exitCode: 1, stdout: "", stderr: "" };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] === "/repos/Ank-red/machirun-driver/releases"
+      ) {
+        return { exitCode: 0, stdout: "[]", stderr: "" };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] === "-X" &&
+        cmd[3] === "POST" &&
+        cmd[4] === "/repos/Ank-red/machirun-driver/releases"
+      ) {
+        return { exitCode: 0, stdout: "987654\n", stderr: "" };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] ===
+          "/repos/Ank-red/machirun-driver/releases/987654/assets?per_page=100"
+      ) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify([{ id: 555, name: "latest.json" }]),
+          stderr: "",
+        };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd.includes("/repos/Ank-red/machirun-driver/releases/assets/555")
+      ) {
+        return {
+          exitCode: 0,
+          stdout: JSON.stringify({
+            version: "2.0.0-pre.3",
+            platforms: {
+              "windows-x86_64": {
+                url: "https://github.com/Ank-red/machirun-driver/releases/latest/download/app.nsis.zip",
+              },
+            },
+          }),
+          stderr: "",
+        };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd.some((a) => a.includes("uploads.github.com"))
+      ) {
+        const inputIdx = cmd.indexOf("--input");
+        const inputPath = inputIdx >= 0 ? cmd[inputIdx + 1] : undefined;
+        if (inputPath) {
+          uploadedLatestJson = readFileSync(inputPath, "utf8");
+        }
+        return { exitCode: 0, stdout: "{}", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const draftRes = await runCiRelease({
+      cwd: dir,
+      draft: true,
+      titlePrefix: "Machirun Driver",
+      outputPath: outputDraft,
+      env: {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/prime",
+        GITHUB_REPOSITORY: "Ank-red/machirun-driver",
+        GITHUB_SHA: "deadbeef1234",
+      },
+      runCommand: runner,
+      generateNotes: () => "### 追加\n- テスト",
+    });
+
+    expect(draftRes.skipped).toBe(false);
+    expect(draftRes.releaseId).toBe("987654");
+    expect(draftRes.isPrerelease).toBe(true);
+    expect(draftRes.deployTarget).toBe("preview");
+    expect(readFileSync(outputDraft, "utf8")).toContain("release_id=987654");
+
+    const finalRes = await runCiRelease({
+      cwd: dir,
+      finalize: true,
+      releaseId: "987654",
+      tag: "v2.0.0-pre.3",
+      fixUpdaterJson: true,
+      outputPath: outputFinal,
+      env: {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/prime",
+        GITHUB_REPOSITORY: "Ank-red/machirun-driver",
+      },
+      runCommand: runner,
+    });
+
+    expect(finalRes.releaseUpdated).toBe(true);
+    expect(finalRes.releaseId).toBe("987654");
+    expect(uploadedLatestJson).toContain(
+      "/releases/download/v2.0.0-pre.3/app.nsis.zip",
+    );
+    expect(uploadedLatestJson).not.toContain("/releases/latest/download/");
+    expect(calls).toContainEqual([
+      "gh",
+      "api",
+      "-X",
+      "PATCH",
+      "/repos/Ank-red/machirun-driver/releases/987654",
+      "-F",
+      "draft=false",
+      "-F",
+      "prerelease=true",
+    ]);
+  });
+
+  test("deploy_target は prime/tag/workflow_dispatch に応じて preview/production/none を解決し、プレリリースでの production 指定は拒否する", async () => {
+    const stableDir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "poto",
+        version: "1.0.0",
+        private: true,
+      }),
+    });
+    const noopRunner: CommandRunner = (cmd) => {
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        return { exitCode: 1, stdout: "", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const prodRes = await runCiRelease({
+      cwd: stableDir,
+      dryRun: true,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/prime" },
+      runCommand: noopRunner,
+      generateNotes: () => "Release v1.0.0",
+    });
+    expect(prodRes.deployTarget).toBe("production");
+
+    const preDir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "poto",
+        version: "1.0.0-pre.1",
+        private: true,
+      }),
+    });
+    const preTagRes = await runCiRelease({
+      cwd: preDir,
+      dryRun: true,
+      env: {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/tags/v1.0.0-pre.1",
+        GITHUB_REF_NAME: "v1.0.0-pre.1",
+      },
+      runCommand: noopRunner,
+      generateNotes: () => "Release v1.0.0-pre.1",
+    });
+    expect(preTagRes.deployTarget).toBe("none");
+
+    await expect(
+      runCiRelease({
+        cwd: preDir,
+        dryRun: true,
+        deployTarget: "production",
+        env: { GITHUB_EVENT_NAME: "workflow_dispatch" },
+        runCommand: noopRunner,
+        generateNotes: () => "Release v1.0.0-pre.1",
+      }),
+    ).rejects.toThrow(/プレリリース版.*公開できません/);
+  });
 });

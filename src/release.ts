@@ -608,7 +608,7 @@ export function runRelease(options: ReleaseOptions): void {
   }
 
   console.log(
-    "[release] 完了！手動でタグ作成・公開する場合は `bun run release:r`（または `ank-release release`）を実行してください。",
+    "[release] 完了！手動でタグ作成・公開する場合は `bun run release release`（または `ank-release release`）を実行してください。",
   );
 }
 
