@@ -123,7 +123,7 @@ describe("外部レジストリ公開済み判定", () => {
 });
 
 describe("runCiRelease — プレリリース隔離・冪等性・公開フロー", () => {
-  test("prime push 時に既存タグがある場合はタグ作成・Release・公開を全てスキップする", async () => {
+  test("prime push 時に過去コミットの既存タグがある場合はタグ作成・Release・公開を全てスキップする", async () => {
     const dir = createTempProject({
       "package.json": JSON.stringify({
         name: "@ankred/toolkit-ui",
@@ -136,7 +136,11 @@ describe("runCiRelease — プレリリース隔離・冪等性・公開フロ�
     const runner: CommandRunner = (cmd) => {
       calls.push(cmd);
       if (cmd[0] === "git" && cmd[1] === "rev-parse") {
-        return { exitCode: 0, stdout: "abc123\n", stderr: "" };
+        const rev = cmd[cmd.length - 1];
+        if (rev === "HEAD") {
+          return { exitCode: 0, stdout: "new-merge-sha\n", stderr: "" };
+        }
+        return { exitCode: 0, stdout: "old-tag-sha\n", stderr: "" };
       }
       return { exitCode: 0, stdout: "", stderr: "" };
     };
@@ -153,8 +157,49 @@ describe("runCiRelease — プレリリース隔離・冪等性・公開フロ�
     expect(result.skipped).toBe(true);
     expect(result.tagCreated).toBe(false);
     expect(result.npmPublished).toBe(false);
-    expect(calls).toHaveLength(1);
+    expect(calls.some((c) => c[0] === "gh" || c[0] === "npm")).toBe(false);
     expect(readFileSync(outputFile, "utf8")).toContain("skipped=true");
+  });
+
+  test("prime push の再実行時（既存タグが現在の HEAD を指す場合）はタグ作成のみスキップし、未完了の Release・npm 公開を続行する", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "@ankred/toolkit-dev",
+        version: "1.0.1",
+        private: false,
+      }),
+    });
+    const calls: string[][] = [];
+    const runner: CommandRunner = (cmd) => {
+      calls.push(cmd);
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        return { exitCode: 0, stdout: "same-head-sha\n", stderr: "" };
+      }
+      if (cmd[0] === "gh" && cmd[1] === "release" && cmd[2] === "view") {
+        return { exitCode: 0, stdout: "v1.0.1\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const fetcher: RegistryFetcher = async () => ({
+      status: 200,
+      json: async () => ({ versions: { "1.0.0": {} } }),
+    });
+
+    const result = await runCiRelease({
+      cwd: dir,
+      npm: true,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/prime" },
+      runCommand: runner,
+      fetchRegistry: fetcher,
+      generateNotes: () => "### 修正\n- 再実行対応",
+    });
+
+    expect(result.skipped).toBe(false);
+    expect(result.tagCreated).toBe(false);
+    expect(result.releaseUpdated).toBe(true);
+    expect(result.npmPublished).toBe(true);
+    expect(calls.some((c) => c[0] === "git" && c.includes("tag"))).toBe(false);
+    expect(calls).toContainEqual(["npm", "publish", "--access", "public"]);
   });
 
   test("プレリリース版は --prerelease=false や --npm / --crates が指定されても強制的にプレリリース扱いとし、レジストリ公開を完全に遮断する", async () => {

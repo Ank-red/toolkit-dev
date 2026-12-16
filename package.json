@@ -11,13 +11,13 @@
   "main": "./index.ts",
   "types": "./index.ts",
   "bin": {
-    "toolkit-dev": "./cli.ts",
-    "ank-dev": "./cli.ts",
-    "ank-release": "./src/release.ts",
-    "ank-context": "./src/context.ts",
-    "ank-release-notes": "./src/releaseNotes.ts",
-    "ank-changelog": "./src/changelog.ts",
-    "ank-ci-release": "./src/ciRelease.ts"
+    "toolkit-dev": "cli.ts",
+    "ank-dev": "cli.ts",
+    "ank-release": "src/release.ts",
+    "ank-context": "src/context.ts",
+    "ank-release-notes": "src/releaseNotes.ts",
+    "ank-changelog": "src/changelog.ts",
+    "ank-ci-release": "src/ciRelease.ts"
   },
   "files": [
     "cli.ts",
