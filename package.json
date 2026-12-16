@@ -47,7 +47,12 @@
     "./vite": {
       "types": "./dist/vite.d.ts",
       "default": "./dist/vite.js"
-    }
+    },
+    "./env": {
+      "types": "./dist/env.d.ts",
+      "default": "./dist/env.d.ts"
+    },
+    "./env.d.ts": "./dist/env.d.ts"
   },
   "author": {
     "name": "ANKRED",
