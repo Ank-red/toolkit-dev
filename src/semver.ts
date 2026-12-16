@@ -1,7 +1,7 @@
 /**
  * SemVer パース・比較・プレリリース識別子検証・安全な Git 参照／パス検証ユーティリティ
  *
- * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` / `update.ts` から一方向に参照されるコア層。
+ * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` / `commitHistory.ts` から一方向に参照されるコア層。
  */
 
 import { lstatSync, realpathSync, type Stats } from "node:fs";
@@ -77,6 +77,76 @@ export function compareSemver(a: string, b: string): number {
   if (aTag !== bTag) return aTag < bTag ? -1 : 1;
 
   return (va.preNum ?? 0) - (vb.preNum ?? 0);
+}
+
+/** サポートするリリースサブコマンド */
+export type BumpCommand = "major" | "minor" | "patch" | "pre" | "release";
+
+/**
+ * 現在バージョンとコマンドから次の SemVer バージョンを算出する
+ *
+ * - `major` / `minor`: 常に該当桁を繰り上げる（プレリリースからの昇格時も繰り上げ）
+ * - `patch`: プレリリース版なら安定版（`X.Y.Z`）へ昇格、安定版ならパッチ桁を +1
+ * - `pre`: プレリリース中かつ同タグなら番号を +1、別タグ指定なら `<tag>.1` へ切替、安定版なら次パッチの `-<tag>.1`
+ * - `release`: バージョンを変更せず現在値を返す
+ * - `startPrerelease` 指定時（CLI の `--pre`）: `major` / `minor` / `patch` の繰り上げ先を
+ *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` → `1.0.0-pre.1`）。
+ *   識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
+ */
+export function computeNextVersion(
+  current: string,
+  command: BumpCommand,
+  preTagOverride?: string,
+  options: { startPrerelease?: boolean } = {},
+): string {
+  const v = parseSemver(current);
+  const validatedOverride =
+    preTagOverride !== undefined
+      ? assertValidPreTag(preTagOverride)
+      : undefined;
+
+  if (options.startPrerelease) {
+    if (command === "pre" || command === "release") {
+      throw new Error(
+        `--pre は major / minor / patch と組み合わせて指定してください（${command} には指定できません）`,
+      );
+    }
+    if (command === "patch" && v.preTag !== null) {
+      throw new Error(
+        `プレリリース版 ${current} からの patch --pre は現在より前のバージョンになるため指定できません（pre を使用してください）`,
+      );
+    }
+    const base =
+      command === "major"
+        ? `${v.major + 1}.0.0`
+        : command === "minor"
+          ? `${v.major}.${v.minor + 1}.0`
+          : `${v.major}.${v.minor}.${v.patch + 1}`;
+    return `${base}-${validatedOverride ?? v.preTag ?? "pre"}.1`;
+  }
+
+  switch (command) {
+    case "major":
+      return `${v.major + 1}.0.0`;
+    case "minor":
+      return `${v.major}.${v.minor + 1}.0`;
+    case "patch":
+      return v.preTag
+        ? `${v.major}.${v.minor}.${v.patch}`
+        : `${v.major}.${v.minor}.${v.patch + 1}`;
+    case "pre": {
+      if (v.preTag && v.preNum !== null) {
+        if (validatedOverride && validatedOverride !== v.preTag) {
+          return `${v.major}.${v.minor}.${v.patch}-${validatedOverride}.1`;
+        }
+        return `${v.major}.${v.minor}.${v.patch}-${v.preTag}.${v.preNum + 1}`;
+      }
+      const tag = validatedOverride || "pre";
+      return `${v.major}.${v.minor}.${v.patch + 1}-${tag}.1`;
+    }
+    case "release":
+      return current;
+  }
 }
 
 /** Git 参照として危険・不正な文字パターン（空白・制御文字・範囲/グロブ/リビジョン演算子） */

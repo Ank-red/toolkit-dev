@@ -1,6 +1,340 @@
+// src/commitHistory.ts
+import { spawnSync } from "node:child_process";
+import path from "node:path";
+
+// src/semver.ts
+function parseSemver(version) {
+  const match =
+    /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
+      version.trim(),
+    );
+  if (!match) {
+    throw new Error(`サポートされていないバージョン形式です: ${version}`);
+  }
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    preTag: match[4] ?? null,
+    preNum: match[5] !== undefined ? Number(match[5]) : null,
+  };
+}
+function compareSemver(a, b) {
+  const va = parseSemver(a.trim().replace(/^v/, ""));
+  const vb = parseSemver(b.trim().replace(/^v/, ""));
+  if (va.major !== vb.major) return va.major - vb.major;
+  if (va.minor !== vb.minor) return va.minor - vb.minor;
+  if (va.patch !== vb.patch) return va.patch - vb.patch;
+  const aIsStable = va.preTag === null;
+  const bIsStable = vb.preTag === null;
+  if (aIsStable && bIsStable) return 0;
+  if (aIsStable) return 1;
+  if (bIsStable) return -1;
+  const aTag = va.preTag ?? "";
+  const bTag = vb.preTag ?? "";
+  if (aTag !== bTag) return aTag < bTag ? -1 : 1;
+  return (va.preNum ?? 0) - (vb.preNum ?? 0);
+}
+
+// src/commitHistory.ts
+var HIDDEN_PREFIXES = new Set([
+  "dev",
+  "chore",
+  "ci",
+  "test",
+  "build",
+  "init",
+  "temp",
+  "wip",
+]);
+var IGNORED_STANDALONE_SUBJECT =
+  /^(?:temp|wip|init|initial(?:\s+commit)?)\s*[:：.。]?$/i;
+var CATEGORY_RULES = [
+  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
+  {
+    key: "change",
+    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
+  },
+  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
+  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
+];
+function classifyCommitSubject(subject) {
+  const subj = subject.trim();
+  if (
+    !subj ||
+    IGNORED_STANDALONE_SUBJECT.test(subj) ||
+    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
+  ) {
+    return null;
+  }
+  const m = /^([a-zA-Z]+)(?:\([^)]+\))?!?\s*[:：]\s*(.+)$/.exec(subj);
+  let category = "other";
+  let summary = subj;
+  if (m?.[1] && m[2]) {
+    const prefix = m[1].toLowerCase();
+    if (HIDDEN_PREFIXES.has(prefix)) return null;
+    summary = m[2].trim();
+    const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
+    if (hit) category = hit.key;
+  }
+  return { category, summary, rawSubject: subj };
+}
+function compareTagSafely(a, b) {
+  try {
+    return compareSemver(a, b);
+  } catch {
+    const aStable = !a.includes("-");
+    const bStable = !b.includes("-");
+    if (aStable !== bStable) return aStable ? 1 : -1;
+    return a.localeCompare(b);
+  }
+}
+var SEMVER_TAG_NAME_RE = /^(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
+function normalizeSemverTagName(tagName, includePrereleaseTags) {
+  const m = SEMVER_TAG_NAME_RE.exec(tagName.trim());
+  const raw = m?.[1];
+  if (!raw) return null;
+  if (!includePrereleaseTags && raw.includes("-")) return null;
+  return `v${raw}`;
+}
+function parseRangeLog(raw) {
+  if (!raw) return [];
+  const commits = [];
+  for (const record of raw.split("\x1E")) {
+    const trimmed = record.trim();
+    if (!trimmed) continue;
+    const [hash, date, ...rest] = trimmed.split("\x1F");
+    const subject = rest.join("\x1F").trim();
+    if (!hash?.trim() || !subject) continue;
+    commits.push({ hash: hash.trim(), date: (date ?? "").trim(), subject });
+  }
+  return commits;
+}
+function collectCommitsByTag(runGit, options) {
+  const refsRaw =
+    runGit([
+      "for-each-ref",
+      "--merged=HEAD",
+      "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)",
+      "refs/tags",
+    ]) ?? "";
+  const bestByCommit = new Map();
+  for (const line of refsRaw.split(/\r?\n/)) {
+    const [name, objectId, peeledId] = line.split("\x1F");
+    if (!name) continue;
+    const version = normalizeSemverTagName(name, options.includePrereleaseTags);
+    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
+    if (!version || !commitId) continue;
+    const current = bestByCommit.get(commitId);
+    if (!current || compareTagSafely(version, current) > 0) {
+      bestByCommit.set(commitId, version);
+    }
+  }
+  const tags = [...bestByCommit.entries()]
+    .map(([commit, version]) => ({ commit, version }))
+    .sort((a, b) => compareTagSafely(a.version, b.version));
+  const logRange = (range) =>
+    parseRangeLog(
+      runGit([
+        "log",
+        "--no-merges",
+        "--format=%h%x1f%cs%x1f%s%x1e",
+        "--end-of-options",
+        range,
+        "--",
+      ]),
+    );
+  const ranges = [];
+  let prevCommit = null;
+  for (const tag of tags) {
+    const range = prevCommit ? `${prevCommit}..${tag.commit}` : tag.commit;
+    const date =
+      runGit([
+        "log",
+        "-1",
+        "--format=%cs",
+        "--end-of-options",
+        tag.commit,
+        "--",
+      ])?.trim() ?? "";
+    ranges.push({ version: tag.version, date, commits: logRange(range) });
+    prevCommit = tag.commit;
+  }
+  const headCommits = logRange(prevCommit ? `${prevCommit}..HEAD` : "HEAD");
+  ranges.push({
+    version: null,
+    date: headCommits[0]?.date ?? "",
+    commits: headCommits,
+  });
+  const newestFirst = ranges.reverse();
+  if (options.limit > 0) {
+    let remaining = options.limit;
+    for (const range of newestFirst) {
+      range.commits = range.commits.slice(0, Math.max(0, remaining));
+      remaining -= range.commits.length;
+    }
+  }
+  return newestFirst;
+}
+function runGitRaw(args, cwd) {
+  const proc = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return {
+    status: proc.status,
+    stdout: typeof proc.stdout === "string" ? proc.stdout : "",
+    stderr: typeof proc.stderr === "string" ? proc.stderr : "",
+    error: proc.error,
+  };
+}
+function formatGitError(res) {
+  if (res.error) return res.error.message;
+  const stderr = res.stderr.trim();
+  if (stderr) return stderr;
+  return `exitCode=${String(res.status)}`;
+}
+function formatTodayLocalDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+function normalizeTagVersion(tag) {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+function collectGitChangelog(options = {}) {
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const limit = options.limit ?? 300;
+  const strict = options.strict ?? true;
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new Error(
+      `limit には 0 以上の整数を指定してください: ${String(limit)}`,
+    );
+  }
+  const includeUnreleased = options.includeUnreleased ?? true;
+  const includePrereleaseTags = options.includePrereleaseTags ?? true;
+  const pendingTag = options.pendingReleaseTag?.trim()
+    ? normalizeTagVersion(options.pendingReleaseTag)
+    : null;
+  const pendingDate =
+    options.pendingReleaseDate?.trim() || formatTodayLocalDate();
+  if (strict) {
+    const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
+    if (
+      workTreeRes.error ||
+      workTreeRes.status !== 0 ||
+      workTreeRes.stdout.trim() !== "true"
+    ) {
+      throw new Error(
+        `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
+      );
+    }
+    const headRes = runGitRaw(
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
+      cwd,
+    );
+    if (headRes.error) {
+      throw new Error(
+        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+      );
+    }
+    if (headRes.status !== 0) {
+      const symbolicRes = runGitRaw(
+        ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
+        cwd,
+      );
+      if (
+        !symbolicRes.error &&
+        symbolicRes.status === 0 &&
+        symbolicRes.stdout.trim().startsWith("refs/heads/") &&
+        headRes.stderr.trim() === ""
+      ) {
+        return [];
+      }
+      throw new Error(
+        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+      );
+    }
+  }
+  const runGit = (args) => {
+    const res = runGitRaw(args, cwd);
+    if (res.error || res.status !== 0) {
+      if (strict) {
+        throw new Error(
+          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
+        );
+      }
+      return null;
+    }
+    return res.stdout.trim();
+  };
+  const releases = [];
+  for (const range of collectCommitsByTag(runGit, {
+    includePrereleaseTags,
+    limit,
+  })) {
+    let version;
+    let date;
+    if (range.version) {
+      version = range.version;
+      date = range.date;
+    } else if (pendingTag) {
+      version = pendingTag;
+      date = pendingDate;
+    } else if (includeUnreleased) {
+      version = "開発中 (未リリース)";
+      date = range.date;
+    } else {
+      continue;
+    }
+    const commits = [];
+    for (const commit of range.commits) {
+      const classified = classifyCommitSubject(commit.subject);
+      if (!classified) continue;
+      commits.push({
+        hash: commit.hash,
+        date: commit.date,
+        category: classified.category,
+        message: classified.rawSubject,
+        summary: classified.summary,
+      });
+    }
+    releases.push({ version, date, commits });
+  }
+  return releases.filter((rel) => rel.commits.length > 0);
+}
+function toFlatChangelogEntries(releases) {
+  const entries = [];
+  for (const rel of releases) {
+    const bareVersion = rel.version.startsWith("v")
+      ? rel.version.slice(1)
+      : undefined;
+    const isStable = bareVersion !== undefined && !bareVersion.includes("-");
+    for (let i = 0; i < rel.commits.length; i++) {
+      const c = rel.commits[i];
+      if (!c) continue;
+      entries.push({
+        hash: c.hash,
+        date: c.date,
+        subject: c.message,
+        ...(i === 0 && isStable && bareVersion
+          ? { versionTag: bareVersion }
+          : {}),
+      });
+    }
+  }
+  return entries;
+}
+
 // src/readme.ts
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import path from "node:path";
+import path2 from "node:path";
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
 var FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
 var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
@@ -905,7 +1239,7 @@ function resolveSafeReadmeFile(cwd, readmeFile) {
     throw new Error(`不正な README ファイルパスです: ${readmeFile}`);
   }
   CONTROL_CHARS_RE.lastIndex = 0;
-  if (path.isAbsolute(trimmed)) {
+  if (path2.isAbsolute(trimmed)) {
     throw new Error(`README ファイルに絶対パスは指定できません: ${readmeFile}`);
   }
   const normalizedRel = trimmed.replace(/\\/g, "/");
@@ -915,15 +1249,15 @@ function resolveSafeReadmeFile(cwd, readmeFile) {
       `README ファイルパスで上位ディレクトリ参照 (..) は禁止されています: ${readmeFile}`,
     );
   }
-  const resolvedCwd = path.resolve(cwd);
-  const resolvedPath = path.resolve(resolvedCwd, normalizedRel);
-  const rel = path.relative(resolvedCwd, resolvedPath).replace(/\\/g, "/");
+  const resolvedCwd = path2.resolve(cwd);
+  const resolvedPath = path2.resolve(resolvedCwd, normalizedRel);
+  const rel = path2.relative(resolvedCwd, resolvedPath).replace(/\\/g, "/");
   if (
     !rel ||
     rel === "." ||
     rel === ".." ||
     rel.startsWith("../") ||
-    path.isAbsolute(rel)
+    path2.isAbsolute(rel)
   ) {
     throw new Error(
       `README ファイルパスが基準ディレクトリ外を指しています: ${readmeFile}`,
@@ -932,7 +1266,7 @@ function resolveSafeReadmeFile(cwd, readmeFile) {
   return resolvedPath;
 }
 function loadAndRenderAppReadme(options = {}) {
-  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const cwd = path2.resolve(options.cwd ?? process.cwd());
   const readmeFile = options.readmeFile ?? "README.md";
   const resolvedPath = resolveSafeReadmeFile(cwd, readmeFile);
   if (!existsSync(resolvedPath)) {
@@ -940,13 +1274,13 @@ function loadAndRenderAppReadme(options = {}) {
   }
   const realCwd = realpathSync(cwd);
   const realTarget = realpathSync(resolvedPath);
-  const realRel = path.relative(realCwd, realTarget).replace(/\\/g, "/");
+  const realRel = path2.relative(realCwd, realTarget).replace(/\\/g, "/");
   if (
     !realRel ||
     realRel === "." ||
     realRel === ".." ||
     realRel.startsWith("../") ||
-    path.isAbsolute(realRel)
+    path2.isAbsolute(realRel)
   ) {
     throw new Error(
       `シンボリックリンクにより基準ディレクトリ外を参照しています: ${readmeFile}`,
@@ -959,275 +1293,6 @@ function loadAndRenderAppReadme(options = {}) {
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
   });
-}
-
-// src/viteChangelog.ts
-import { spawnSync } from "node:child_process";
-import path2 from "node:path";
-
-// src/semver.ts
-function parseSemver(version) {
-  const match =
-    /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
-      version.trim(),
-    );
-  if (!match) {
-    throw new Error(`サポートされていないバージョン形式です: ${version}`);
-  }
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    preTag: match[4] ?? null,
-    preNum: match[5] !== undefined ? Number(match[5]) : null,
-  };
-}
-function compareSemver(a, b) {
-  const va = parseSemver(a.trim().replace(/^v/, ""));
-  const vb = parseSemver(b.trim().replace(/^v/, ""));
-  if (va.major !== vb.major) return va.major - vb.major;
-  if (va.minor !== vb.minor) return va.minor - vb.minor;
-  if (va.patch !== vb.patch) return va.patch - vb.patch;
-  const aIsStable = va.preTag === null;
-  const bIsStable = vb.preTag === null;
-  if (aIsStable && bIsStable) return 0;
-  if (aIsStable) return 1;
-  if (bIsStable) return -1;
-  const aTag = va.preTag ?? "";
-  const bTag = vb.preTag ?? "";
-  if (aTag !== bTag) return aTag < bTag ? -1 : 1;
-  return (va.preNum ?? 0) - (vb.preNum ?? 0);
-}
-
-// src/commitHistory.ts
-var HIDDEN_PREFIXES = new Set([
-  "dev",
-  "chore",
-  "ci",
-  "test",
-  "build",
-  "init",
-  "temp",
-  "wip",
-]);
-var IGNORED_STANDALONE_SUBJECT =
-  /^(?:temp|wip|init|initial(?:\s+commit)?)\s*[:：.。]?$/i;
-var CATEGORY_RULES = [
-  { key: "add", prefixes: ["add", "feat", "feature", "new"] },
-  {
-    key: "change",
-    prefixes: ["change", "update", "improve", "refactor", "perf", "style"],
-  },
-  { key: "fix", prefixes: ["fix", "bugfix", "hotfix"] },
-  { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
-];
-function classifyCommitSubject(subject) {
-  const subj = subject.trim();
-  if (
-    !subj ||
-    IGNORED_STANDALONE_SUBJECT.test(subj) ||
-    /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(subj)
-  ) {
-    return null;
-  }
-  const m = /^([a-zA-Z]+)(?:\([^)]+\))?!?\s*[:：]\s*(.+)$/.exec(subj);
-  let category = "other";
-  let summary = subj;
-  if (m?.[1] && m[2]) {
-    const prefix = m[1].toLowerCase();
-    if (HIDDEN_PREFIXES.has(prefix)) return null;
-    summary = m[2].trim();
-    const hit = CATEGORY_RULES.find((r) => r.prefixes.includes(prefix));
-    if (hit) category = hit.key;
-  }
-  return { category, summary, rawSubject: subj };
-}
-function compareTagSafely(a, b) {
-  try {
-    return compareSemver(a, b);
-  } catch {
-    const aStable = !a.includes("-");
-    const bStable = !b.includes("-");
-    if (aStable !== bStable) return aStable ? 1 : -1;
-    return a.localeCompare(b);
-  }
-}
-var SEMVER_TAG_NAME_RE = /^(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
-function normalizeSemverTagName(tagName, includePrereleaseTags) {
-  const m = SEMVER_TAG_NAME_RE.exec(tagName.trim());
-  const raw = m?.[1];
-  if (!raw) return null;
-  if (!includePrereleaseTags && raw.includes("-")) return null;
-  return `v${raw}`;
-}
-function parseRangeLog(raw) {
-  if (!raw) return [];
-  const commits = [];
-  for (const record of raw.split("\x1E")) {
-    const trimmed = record.trim();
-    if (!trimmed) continue;
-    const [hash, date, ...rest] = trimmed.split("\x1F");
-    const subject = rest.join("\x1F").trim();
-    if (!hash?.trim() || !subject) continue;
-    commits.push({ hash: hash.trim(), date: (date ?? "").trim(), subject });
-  }
-  return commits;
-}
-function collectCommitsByTag(runGit, options) {
-  const refsRaw =
-    runGit([
-      "for-each-ref",
-      "--merged=HEAD",
-      "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)",
-      "refs/tags",
-    ]) ?? "";
-  const bestByCommit = new Map();
-  for (const line of refsRaw.split(/\r?\n/)) {
-    const [name, objectId, peeledId] = line.split("\x1F");
-    if (!name) continue;
-    const version = normalizeSemverTagName(name, options.includePrereleaseTags);
-    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
-    if (!version || !commitId) continue;
-    const current = bestByCommit.get(commitId);
-    if (!current || compareTagSafely(version, current) > 0) {
-      bestByCommit.set(commitId, version);
-    }
-  }
-  const tags = [...bestByCommit.entries()]
-    .map(([commit, version]) => ({ commit, version }))
-    .sort((a, b) => compareTagSafely(a.version, b.version));
-  const logRange = (range) =>
-    parseRangeLog(
-      runGit([
-        "log",
-        "--no-merges",
-        "--format=%h%x1f%cs%x1f%s%x1e",
-        "--end-of-options",
-        range,
-        "--",
-      ]),
-    );
-  const ranges = [];
-  let prevCommit = null;
-  for (const tag of tags) {
-    const range = prevCommit ? `${prevCommit}..${tag.commit}` : tag.commit;
-    const date =
-      runGit([
-        "log",
-        "-1",
-        "--format=%cs",
-        "--end-of-options",
-        tag.commit,
-        "--",
-      ])?.trim() ?? "";
-    ranges.push({ version: tag.version, date, commits: logRange(range) });
-    prevCommit = tag.commit;
-  }
-  const headCommits = logRange(prevCommit ? `${prevCommit}..HEAD` : "HEAD");
-  ranges.push({
-    version: null,
-    date: headCommits[0]?.date ?? "",
-    commits: headCommits,
-  });
-  const newestFirst = ranges.reverse();
-  if (options.limit > 0) {
-    let remaining = options.limit;
-    for (const range of newestFirst) {
-      range.commits = range.commits.slice(0, Math.max(0, remaining));
-      remaining -= range.commits.length;
-    }
-  }
-  return newestFirst;
-}
-
-// src/viteChangelog.ts
-function runNodeGit(args, cwd) {
-  const proc = spawnSync("git", args, {
-    cwd,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    windowsHide: true,
-  });
-  if (proc.error || proc.status !== 0) return null;
-  return (proc.stdout ?? "").trim();
-}
-function formatTodayLocalDate() {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-function normalizeTagVersion(tag) {
-  const trimmed = tag.trim();
-  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
-}
-function collectNodeSafeGitChangelog(options = {}) {
-  const cwd = path2.resolve(options.cwd ?? process.cwd());
-  const limit = options.limit ?? 300;
-  const includeUnreleased = options.includeUnreleased ?? true;
-  const includePrereleaseTags = options.includePrereleaseTags ?? true;
-  const pendingTag = options.pendingReleaseTag?.trim()
-    ? normalizeTagVersion(options.pendingReleaseTag)
-    : null;
-  const pendingDate =
-    options.pendingReleaseDate?.trim() || formatTodayLocalDate();
-  const releases = [];
-  for (const range of collectCommitsByTag((args) => runNodeGit(args, cwd), {
-    includePrereleaseTags,
-    limit,
-  })) {
-    let version;
-    let date;
-    if (range.version) {
-      version = range.version;
-      date = range.date;
-    } else if (pendingTag) {
-      version = pendingTag;
-      date = pendingDate;
-    } else if (includeUnreleased) {
-      version = "開発中 (未リリース)";
-      date = range.date;
-    } else {
-      continue;
-    }
-    const commits = [];
-    for (const commit of range.commits) {
-      const classified = classifyCommitSubject(commit.subject);
-      if (!classified) continue;
-      commits.push({
-        hash: commit.hash,
-        date: commit.date,
-        category: classified.category,
-        message: classified.rawSubject,
-        summary: classified.summary,
-      });
-    }
-    releases.push({ version, date, commits });
-  }
-  return releases.filter((rel) => rel.commits.length > 0);
-}
-function toFlatNodeSafeEntries(releases) {
-  const entries = [];
-  for (const rel of releases) {
-    const bareVersion = rel.version.startsWith("v")
-      ? rel.version.slice(1)
-      : undefined;
-    const isStable = bareVersion !== undefined && !bareVersion.includes("-");
-    for (let i = 0; i < rel.commits.length; i++) {
-      const c = rel.commits[i];
-      if (!c) continue;
-      entries.push({
-        hash: c.hash,
-        date: c.date,
-        subject: c.message,
-        ...(i === 0 && isStable && bareVersion
-          ? { versionTag: bareVersion }
-          : {}),
-      });
-    }
-  }
-  return entries;
 }
 
 // src/vite.ts
@@ -1325,15 +1390,16 @@ function createAppDefines(options) {
   };
   if (options.includeChangelog) {
     try {
-      const releases = collectNodeSafeGitChangelog({
+      const releases = collectGitChangelog({
         cwd: options.cwd ?? process.cwd(),
         limit: options.changelogLimit ?? 120,
         includeUnreleased: options.includeUnreleased ?? true,
         includePrereleaseTags: options.includePrereleaseTags ?? true,
+        strict: false,
       });
       const payload =
         options.changelogFormat === "flat"
-          ? toFlatNodeSafeEntries(releases)
+          ? toFlatChangelogEntries(releases)
           : releases;
       defines.__APP_CHANGELOG__ = JSON.stringify(payload);
     } catch {

@@ -5,11 +5,11 @@
  * Node.js / Bun いずれの `vite.config.ts` でもそのまま利用できる純粋な定義オブジェクトを生成する。
  */
 
-import { loadAndRenderAppReadme } from "./readme.ts";
 import {
-  collectNodeSafeGitChangelog,
-  toFlatNodeSafeEntries,
-} from "./viteChangelog.ts";
+  collectGitChangelog,
+  toFlatChangelogEntries,
+} from "./commitHistory.ts";
+import { loadAndRenderAppReadme } from "./readme.ts";
 
 /** 正規化済みアプリメタ情報 */
 export interface AppMeta {
@@ -172,15 +172,16 @@ export function createAppDefines(
 
   if (options.includeChangelog) {
     try {
-      const releases = collectNodeSafeGitChangelog({
+      const releases = collectGitChangelog({
         cwd: options.cwd ?? process.cwd(),
         limit: options.changelogLimit ?? 120,
         includeUnreleased: options.includeUnreleased ?? true,
         includePrereleaseTags: options.includePrereleaseTags ?? true,
+        strict: false,
       });
       const payload =
         options.changelogFormat === "flat"
-          ? toFlatNodeSafeEntries(releases)
+          ? toFlatChangelogEntries(releases)
           : releases;
       defines.__APP_CHANGELOG__ = JSON.stringify(payload);
     } catch {

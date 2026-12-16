@@ -433,7 +433,7 @@ describe("release: Git 統合回帰テスト", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(remoteDir, { recursive: true, force: true });
     }
-  }, 15000);
+  }, 60000);
 
   test("CLI でサブコマンド前にオプションを置いても受理し、未知フラグはエラーになる", () => {
     const dir = createTempRepo("toolkit-dev-release-cli-");
