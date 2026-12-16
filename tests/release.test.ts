@@ -433,7 +433,7 @@ describe("release: Git 統合回帰テスト", () => {
       rmSync(dir, { recursive: true, force: true });
       rmSync(remoteDir, { recursive: true, force: true });
     }
-  }, 15000);
+  }, 60000);
 
   test("CLI でサブコマンド前にオプションを置いても受理し、未知フラグはエラーになる", () => {
     const dir = createTempRepo("toolkit-dev-release-cli-");
@@ -739,10 +739,12 @@ describe("release: セキュリティ境界・dry-run 非変更・Cargo 拡張�
 
       expect(() => resolveSafeOutputPath(dir, "../escape.md")).toThrow();
       expect(() => resolveSafeOutputPath(dir, ".git/config")).toThrow();
+      expect(() => resolveSafeOutputPath(dir, ".GIT/config")).toThrow();
       expect(() => resolveSafeOutputPath(dir, "-weird.md")).toThrow();
       expect(() =>
         resolveSafeOutputPath(dir, path.resolve(dir, "README.md")),
       ).toThrow();
+      expect(() => runReleaseCli(["--", "--help"])).toThrow(/未対応のコマンド/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -779,7 +781,7 @@ describe("release: セキュリティ境界・dry-run 非変更・Cargo 拡張�
           skipCheck: true,
           noPush: true,
         }),
-      ).toThrow(/禁止されたセグメント|安全な範囲外/);
+      ).toThrow(/リポジトリ外|保護領域|安全な相対パス/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

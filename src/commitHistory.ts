@@ -1,10 +1,12 @@
 /**
- * コミット履歴の分類とタグ単位の範囲収集（`changelog.ts` / `viteChangelog.ts` 共通のコア層）
+ * コミット履歴の分類とタグ単位の範囲収集（`changelog.ts` / `vite.ts` 共通のコア層）
  *
- * `Bun.` グローバル API に依存せず、Git の実行は呼び出し側から関数で受け取る。
+ * `Bun.` グローバル API に依存せず、`node:child_process` の `spawnSync` のみで完結する。
  * そのため Node.js 互換サブパス（`@ankred/toolkit-dev/vite`）からも安全に利用できる。
  */
 
+import { spawnSync } from "node:child_process";
+import path from "node:path";
 import { compareSemver } from "./semver.ts";
 
 /** コミット変更履歴の分類カテゴリ */
@@ -245,4 +247,238 @@ export function collectCommitsByTag(
     }
   }
   return newestFirst;
+}
+
+/** 1 コミット分の変更履歴レコード */
+export interface ChangelogCommitEntry {
+  hash: string;
+  date: string;
+  category: ChangelogCategory;
+  /** 元の 1 行目サブジェクト */
+  message: string;
+  /** プレフィックス除去済みの本文 */
+  summary: string;
+}
+
+/** タグ単位でまとめた変更履歴リリース */
+export interface ChangelogRelease {
+  /** バージョン表記（例: `v1.0.0`, `v1.0.0-pre.3`, `開発中 (未リリース)`） */
+  version: string;
+  /** リリース日（YYYY-MM-DD） */
+  date: string;
+  /** 当該リリースに含まれるユーザー向けコミット一覧 */
+  commits: ChangelogCommitEntry[];
+}
+
+/** フラット配列形式のコミットエントリ */
+export interface FlatCommitEntry {
+  hash: string;
+  date: string;
+  subject: string;
+  versionTag?: string;
+}
+
+/** Git 履歴収集オプション */
+export interface CollectGitChangelogOptions {
+  cwd?: string;
+  limit?: number;
+  includeUnreleased?: boolean;
+  includePrereleaseTags?: boolean;
+  /** 未タグ HEAD 側コミット群に付与する予定リリースバージョン（例: `v1.0.0` または `1.0.0`） */
+  pendingReleaseTag?: string;
+  /** `pendingReleaseTag` 指定時に見出しへ記載する日付（YYYY-MM-DD、既定: 当日） */
+  pendingReleaseDate?: string;
+  /**
+   * 非 Git ディレクトリや Git 実行失敗時に例外を送出するか（既定: `true`）
+   * `false` を指定すると Vite ビルド注入向けに空配列へ安全フォールバックする
+   */
+  strict?: boolean;
+}
+
+interface GitRunResult {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  error?: Error;
+}
+
+function runGitRaw(args: string[], cwd: string): GitRunResult {
+  const proc = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return {
+    status: proc.status,
+    stdout: typeof proc.stdout === "string" ? proc.stdout : "",
+    stderr: typeof proc.stderr === "string" ? proc.stderr : "",
+    error: proc.error,
+  };
+}
+
+function formatGitError(res: GitRunResult): string {
+  if (res.error) return res.error.message;
+  const stderr = res.stderr.trim();
+  if (stderr) return stderr;
+  return `exitCode=${String(res.status)}`;
+}
+
+function formatTodayLocalDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, "0");
+  const d = String(now.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeTagVersion(tag: string): string {
+  const trimmed = tag.trim();
+  return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
+}
+
+/**
+ * Git ログからタグ単位でグルーピングされた変更履歴配列を構築する（Node.js / Bun 両対応）
+ */
+export function collectGitChangelog(
+  options: CollectGitChangelogOptions = {},
+): ChangelogRelease[] {
+  const cwd = path.resolve(options.cwd ?? process.cwd());
+  const limit = options.limit ?? 300;
+  const strict = options.strict ?? true;
+
+  if (!Number.isInteger(limit) || limit < 0) {
+    throw new Error(
+      `limit には 0 以上の整数を指定してください: ${String(limit)}`,
+    );
+  }
+
+  const includeUnreleased = options.includeUnreleased ?? true;
+  const includePrereleaseTags = options.includePrereleaseTags ?? true;
+  const pendingTag = options.pendingReleaseTag?.trim()
+    ? normalizeTagVersion(options.pendingReleaseTag)
+    : null;
+  const pendingDate =
+    options.pendingReleaseDate?.trim() || formatTodayLocalDate();
+
+  if (strict) {
+    const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
+    if (
+      workTreeRes.error ||
+      workTreeRes.status !== 0 ||
+      workTreeRes.stdout.trim() !== "true"
+    ) {
+      throw new Error(
+        `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
+      );
+    }
+
+    const headRes = runGitRaw(
+      ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
+      cwd,
+    );
+    if (headRes.error) {
+      throw new Error(
+        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+      );
+    }
+    if (headRes.status !== 0) {
+      // 未コミットの空リポジトリ（unborn HEAD）のみ空配列を返し、それ以外の実エラーは送出する
+      const symbolicRes = runGitRaw(
+        ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
+        cwd,
+      );
+      if (
+        !symbolicRes.error &&
+        symbolicRes.status === 0 &&
+        symbolicRes.stdout.trim().startsWith("refs/heads/") &&
+        headRes.stderr.trim() === ""
+      ) {
+        return [];
+      }
+      throw new Error(
+        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+      );
+    }
+  }
+
+  const runGit: GitRunner = (args) => {
+    const res = runGitRaw(args, cwd);
+    if (res.error || res.status !== 0) {
+      if (strict) {
+        throw new Error(
+          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
+        );
+      }
+      return null;
+    }
+    return res.stdout.trim();
+  };
+
+  const releases: ChangelogRelease[] = [];
+  for (const range of collectCommitsByTag(runGit, {
+    includePrereleaseTags,
+    limit,
+  })) {
+    let version: string;
+    let date: string;
+    if (range.version) {
+      version = range.version;
+      date = range.date;
+    } else if (pendingTag) {
+      version = pendingTag;
+      date = pendingDate;
+    } else if (includeUnreleased) {
+      version = "開発中 (未リリース)";
+      date = range.date;
+    } else {
+      continue;
+    }
+
+    const commits: ChangelogCommitEntry[] = [];
+    for (const commit of range.commits) {
+      const classified = classifyCommitSubject(commit.subject);
+      if (!classified) continue;
+      commits.push({
+        hash: commit.hash,
+        date: commit.date,
+        category: classified.category,
+        message: classified.rawSubject,
+        summary: classified.summary,
+      });
+    }
+    releases.push({ version, date, commits });
+  }
+
+  return releases.filter((rel) => rel.commits.length > 0);
+}
+
+/**
+ * タグ単位のリリース履歴配列をフラットなコミット配列へ変換する
+ */
+export function toFlatChangelogEntries(
+  releases: readonly ChangelogRelease[],
+): FlatCommitEntry[] {
+  const entries: FlatCommitEntry[] = [];
+  for (const rel of releases) {
+    const bareVersion = rel.version.startsWith("v")
+      ? rel.version.slice(1)
+      : undefined;
+    const isStable = bareVersion !== undefined && !bareVersion.includes("-");
+
+    for (let i = 0; i < rel.commits.length; i++) {
+      const c = rel.commits[i];
+      if (!c) continue;
+      entries.push({
+        hash: c.hash,
+        date: c.date,
+        subject: c.message,
+        ...(i === 0 && isStable && bareVersion
+          ? { versionTag: bareVersion }
+          : {}),
+      });
+    }
+  }
+  return entries;
 }

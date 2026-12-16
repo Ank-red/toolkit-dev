@@ -98,26 +98,6 @@ export {
   type ReleaseCommit,
 } from "./src/releaseNotes.ts";
 export {
-  findInternalCargoDeps,
-  findInternalPackageJsonDeps,
-  INTERNAL_OWNER,
-  parseInternalPackageSpec,
-  replacePackageJsonSpec,
-  retargetCargoDeps,
-  retargetWorkflowRefs,
-  runUpdate,
-  runUpdateCli,
-  toTrackingSpec,
-  TRACKING_BRANCH,
-  type CargoRefKind,
-  type InternalCargoDep,
-  type InternalDepUpdateItem,
-  type InternalPackageJsonDep,
-  type UpdateOptions,
-  type UpdateResult,
-  type WorkflowRefChange,
-} from "./src/update.ts";
-export {
   createAppDefines,
   extractAppMeta,
   type AppMeta,

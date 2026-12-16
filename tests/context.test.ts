@@ -222,6 +222,12 @@ describe("context: generateContextMarkdown", () => {
         "utf8",
       );
 
+      // 拡張子は対象 (.json) だが NUL バイトを含むバイナリファイル
+      writeFileSync(
+        path.join(dir, "src", "binary-corrupt.json"),
+        Buffer.from([0x7b, 0x00, 0x7d]),
+      );
+
       // リポジトリ外ディレクトリへのジャンクション / Symlink
       writeFileSync(
         path.join(outsideDir, "outside.ts"),
@@ -265,6 +271,7 @@ describe("context: generateContextMarkdown", () => {
       expect(md).not.toContain("secretOutside");
       expect(res.skippedFiles).toContain("src/embedded-pem.ts");
       expect(res.skippedFiles).toContain("src/embedded-age.ts");
+      expect(res.skippedFiles).toContain("src/binary-corrupt.json");
       if (fileSymlinkCreated) {
         expect(res.skippedFiles).toContain("src/linked-file.ts");
       }

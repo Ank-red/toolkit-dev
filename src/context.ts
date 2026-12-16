@@ -12,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   type Stats,
+  writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { parseCliArgs, parseNonNegativeNumberOption } from "./cliArgs.ts";
@@ -406,6 +407,11 @@ export async function generateContextMarkdown(
     }
 
     const content = readFileSync(realPath, "utf8");
+    if (content.includes("\u0000")) {
+      console.warn(`⚠️ スキップ (バイナリコンテンツ検出): ${relPath}`);
+      skippedFiles.push(relPath);
+      continue;
+    }
     if (containsSecretContent(content)) {
       console.warn(`⚠️ スキップ (秘密鍵コンテンツ検出): ${relPath}`);
       skippedFiles.push(relPath);
@@ -432,7 +438,7 @@ export async function generateContextMarkdown(
   }
 
   mkdirSync(path.dirname(outputPath), { recursive: true });
-  await Bun.write(outputPath, output);
+  writeFileSync(outputPath, output, "utf8");
   console.log(`✅ ${fileCount} 個のファイルを ${outputFile} に出力しました`);
 
   return { outputPath, fileCount, skippedFiles };

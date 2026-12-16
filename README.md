@@ -13,10 +13,9 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 | `ank-release-notes` (`@ankred/toolkit-dev/releaseNotes`) | Git コミット履歴からのリリースノート自動分類・安定版タグ範囲自動解決・プレリリースチャネル判定                                                                                     |
 | `ank-changelog` (`@ankred/toolkit-dev/changelog`)        | 外部バイナリ不要の `README/CHANGELOG.md` 自動生成およびタグ単位構造化履歴パーサー                                                                                                  |
 | `ank-context` (`@ankred/toolkit-dev/context`)            | AI コンテキスト用 Markdown 集約出力（256KB サイズ上限ガード・機密ファイル自動除外・除外パターン対応）                                                                              |
-| `ank-update` (`@ankred/toolkit-dev/update`)              | 自社 Git 依存（`package.json`・`Cargo.toml`・`.github/workflows`）の `#prime` 追従統一＋ロックファイル最新化・失敗時ロールバック                                                   |
 | `@ankred/toolkit-dev/vite` _(Node/Bun 互換 ESM)_         | `vite.config.ts` 向け `__APP_*__` メタ情報・`__APP_CHANGELOG__`・`__APP_README_HTML__` / `__APP_README_TOC__` 共通注入ヘルパー                                                     |
 | `@ankred/toolkit-dev/readme` _(Node/Bun 互換 ESM)_       | ルート `README.md` の安全 HTML 変換・XSS / 危険 URL 遮断・見出し目次（TOC）自動抽出・相対画像ベース URL 解決ヘルパー                                                               |
-| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context\|update>`）                                                                                    |
+| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context>`）                                                                                            |
 
 ## 導入ガイド（`package.json`）
 
@@ -26,7 +25,6 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
     "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#prime"
   },
   "scripts": {
-    "update": "ank-update",
     "changelog": "ank-changelog",
     "release:patch": "ank-release patch",
     "release:minor": "ank-release minor",
@@ -105,20 +103,14 @@ const preview = renderSafeReadmeMarkdown(
 
 ## 依存更新・自動プレリリース・Pure Rust 利用
 
-### 依存更新 (`ank-update`)
+### 依存更新
 
-自社リポジトリ（`Ank-red`）への Git 依存を、次のとおり `prime` ブランチ追従へ統一してからロックファイルを最新化します。
-
-- `package.json`: `github:Ank-red/<repo>#<任意の参照>` / `git+https://github.com/Ank-red/<repo>...` → `github:Ank-red/<repo>#prime`
-- `Cargo.toml`（`src-tauri/Cargo.toml` 優先）: `git = "https://github.com/Ank-red/..."` の `tag` / `rev` / `branch` → `branch = "prime"`（参照指定が無い場合は追加）
-- `.github/workflows/*.yml`: `github:Ank-red/<repo>#<参照>` → `#prime`
-
-`bun update` / `cargo update` のいずれかが失敗した場合は、書き換えたマニフェスト・ワークフローと `bun.lock` / `Cargo.lock` を実行前の内容へ戻してからエラー終了します。
+内部パッケージ（`@ankred/toolkit-dev`・`@ankred/toolkit-ui`・`toolkit-vr` 等）は `#prime` ブランチ追従（`github:Ank-red/<repo>#prime`、`Cargo.toml` は `branch = "prime"`）とロックファイル固定で管理するため、専用の更新ラッパーは不要です。依存更新は標準コマンドを直接実行します。
 
 ```bash
-ank-update                 # 自社依存の #prime 統一 + bun update / cargo update（外部依存も最新化）
-ank-update --dry-run       # 変更せず変更予定と実行予定コマンドのみ確認
-ank-update --internal-only # 自社依存のみ prime の最新 HEAD へ更新（外部依存のバージョンは据え置き）
+bun update                                          # JS/TS 依存および自社 #prime 依存をまとめて最新化
+bun update @ankred/toolkit-dev                      # 自社パッケージのみ最新化
+cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェクトの Cargo.lock を最新化
 ```
 
 ### バージョン更新のコマンド早見表

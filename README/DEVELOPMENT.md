@@ -10,7 +10,7 @@
 ```bash
 bun install             # 依存関係（@types/bun）のインストール
 bun run build:exports   # Node/Bun 互換 ESM (dist/vite.js, dist/readme.js + .d.ts) を再生成
-bun run check           # 型チェック + 自動フォーマット（bun check --no-script && bun fmt）
+bun run check           # dist 再生成 + 型チェック + 自動フォーマット
 bun run check:ci        # CI 同等検証（型チェック + フォーマット差分検査）
 bun test                # ユニットテスト実行
 ```
@@ -22,7 +22,7 @@ bun test                # ユニットテスト実行
 下流リポジトリの `vite.config.ts` や IDE 言語サーバー（Node.js ベース）から `node_modules/@ankred/toolkit-dev` 配下を読み込むと、`.ts` ファイル直接参照で `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` が発生します。これを防ぐため、`package.json#exports` の `./vite` と `./readme` は生成済み ESM `.js` + `.d.ts` を公開しています。
 
 - **ビルド元**:
-  - `src/vite.ts`（`src/viteChangelog.ts` + `src/readme.ts` を参照）
+  - `src/vite.ts`（`src/commitHistory.ts` + `src/readme.ts` を参照）
   - `src/readme.ts`
 - **生成先（Git コミット必須）**:
   - `dist/vite.js`, `dist/vite.d.ts`
@@ -37,13 +37,13 @@ bun test                # ユニットテスト実行
 
 ### プレリリース（推奨：PR マージ自動公開）
 
-1. 機能ブランチで実装・`bun run build:exports`・`bun run check:ci`・`bun test` を通過させ、変更をコミットします。
-2. クリーンツリー状態でプレリリースバージョンを更新します：
+1. `develop` ブランチで実装・`bun run check`・`bun run check:ci`・`bun test` を通過させ、`origin/develop` へ push して動作確認を行います。
+2. 開発者（司令）の判断でクリーンツリー状態のプレリリースバージョンを更新します：
    ```bash
    bun run release:pre -- --no-push
    ```
    これにより `package.json` のバージョン更新と `README/CHANGELOG.md` の最新化コミットが作成されます。
-3. 作業ブランチを push して `prime` 向け Pull Request を作成・マージします。
+3. `develop` → `prime` 向け Pull Request を作成・マージします。
 4. `prime` へのマージ時に `.github/workflows/release.yml` が自動起動し、`check:ci`・`bun test` 通過後に注釈付きタグ `vX.Y.Z-pre.N` の作成・push および GitHub Release（`--prerelease`）作成までを自動完走します。
 
 ### 安定版リリース（明示実行）

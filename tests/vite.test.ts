@@ -59,4 +59,18 @@ describe("vite: extractAppMeta / createAppDefines", () => {
     });
     expect(defines.__APP_REPOSITORY_NAME__).toBe('"sample-app"');
   });
+
+  test("license 未指定時は private に応じて安全な既定値（UNLICENSED / 空文字）へフォールバックする", () => {
+    expect(
+      extractAppMeta({ name: "private-app", private: true }).APP_LICENSE,
+    ).toBe("UNLICENSED");
+    expect(extractAppMeta({ name: "public-app" }).APP_LICENSE).toBe("");
+    expect(
+      extractAppMeta({
+        name: "explicit-app",
+        private: true,
+        license: "MPL-2.0 OR GPL-3.0-only",
+      }).APP_LICENSE,
+    ).toBe("MPL-2.0 OR GPL-3.0-only");
+  });
 });

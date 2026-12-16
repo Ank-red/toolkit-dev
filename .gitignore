@@ -2,6 +2,7 @@ node_modules
 out
 *.tgz
 context*.md
+/context/
 coverage
 *.lcov
 *.log

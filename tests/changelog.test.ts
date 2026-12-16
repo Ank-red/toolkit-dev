@@ -14,7 +14,6 @@ import {
   runChangelogCli,
   toFlatChangelogEntries,
 } from "../src/changelog.ts";
-import { collectNodeSafeGitChangelog } from "../src/viteChangelog.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -358,7 +357,7 @@ describe("changelog: マージコミットに付いたタグの区切り", () =>
       ) => releases.map((r) => [r.version, r.commits.map((c) => c.summary)]);
 
       expect(shape(collectGitChangelog({ cwd: dir }))).toEqual(expected);
-      expect(shape(collectNodeSafeGitChangelog({ cwd: dir }))).toEqual(
+      expect(shape(collectGitChangelog({ cwd: dir, strict: false }))).toEqual(
         expected,
       );
 
