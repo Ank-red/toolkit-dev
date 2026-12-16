@@ -17,19 +17,19 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { generateChangelogFile } from "./changelog.ts";
-import { parseCliArgs } from "./cliArgs.ts";
+import { hasHelpFlag, parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig, type ReleaseConfig } from "./config.ts";
 import {
   assertValidPreTag,
   type ParsedVersion,
   parseSemver,
+  resolveSafeRepoPath,
 } from "./semver.ts";
 
 export { parseSemver, type ParsedVersion };
@@ -873,77 +873,14 @@ function isGitTracked(cwd: string, relPath: string): boolean {
 }
 
 /**
- * 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止）であることを検証して解決する
+ * 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止・Symlink 禁止）であることを検証して解決する
  */
 export function resolveSafeOutputPath(
   cwd: string,
   relPath: string,
 ): { absPath: string; relPath: string } {
-  const trimmed = relPath.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
-    throw new Error(`不正な出力ファイルパスです: ${relPath}`);
-  }
-  if (trimmed.startsWith("-")) {
-    throw new Error(
-      `先頭がハイフン (-) の出力ファイルパスは指定できません: ${relPath}`,
-    );
-  }
-  if (path.isAbsolute(trimmed)) {
-    throw new Error(`出力ファイルに絶対パスは指定できません: ${relPath}`);
-  }
-
-  const normalizedInput = trimmed.replace(/\\/g, "/");
-  const rawSegments = normalizedInput.split("/");
-  if (rawSegments.some((seg) => seg === ".." || seg === ".git")) {
-    throw new Error(
-      `出力ファイルパスに禁止されたセグメント (.. / .git) が含まれています: ${relPath}`,
-    );
-  }
-
-  const resolvedCwd = path.resolve(cwd);
-  const absPath = path.resolve(resolvedCwd, normalizedInput);
-  const rel = path.relative(resolvedCwd, absPath).replace(/\\/g, "/");
-
-  if (
-    !rel ||
-    rel === "." ||
-    rel === ".." ||
-    rel.startsWith("../") ||
-    path.isAbsolute(rel) ||
-    rel === ".git" ||
-    rel.startsWith(".git/") ||
-    rel.startsWith("-")
-  ) {
-    throw new Error(
-      `出力ファイルパスがリポジトリ配下の安全な範囲外です: ${relPath}`,
-    );
-  }
-
-  if (existsSync(resolvedCwd)) {
-    const realCwd = realpathSync(resolvedCwd);
-    let checkTarget = absPath;
-    while (!existsSync(checkTarget)) {
-      const parent = path.dirname(checkTarget);
-      if (parent === checkTarget) break;
-      checkTarget = parent;
-    }
-    if (existsSync(checkTarget)) {
-      const realCheck = realpathSync(checkTarget);
-      const realRel = path.relative(realCwd, realCheck).replace(/\\/g, "/");
-      if (
-        realRel === ".." ||
-        realRel.startsWith("../") ||
-        path.isAbsolute(realRel) ||
-        realRel === ".git" ||
-        realRel.startsWith(".git/")
-      ) {
-        throw new Error(
-          `シンボリックリンクによりリポジトリ外または .git 配下を参照しています: ${relPath}`,
-        );
-      }
-    }
-  }
-
+  const absPath = resolveSafeRepoPath(cwd, relPath, "出力ファイルパス");
+  const rel = path.relative(path.resolve(cwd), absPath).replace(/\\/g, "/");
   return { absPath, relPath: rel };
 }
 
@@ -1229,7 +1166,7 @@ export function runRelease(options: ReleaseOptions): void {
  * CLI 引数をパースして `runRelease` を実行する
  */
 export function runReleaseCli(argv: string[]): void {
-  if (argv.includes("--help") || argv.includes("-h")) {
+  if (hasHelpFlag(argv)) {
     console.log(
       [
         "使い方: ank-release <major|minor|patch|pre|release> [オプション]",

@@ -131,6 +131,8 @@ export function extractAppMeta(
     authorUrl = asNonEmptyString(a.url) ?? authorUrl;
   }
 
+  const fallbackLicense = packageJson.private === true ? "UNLICENSED" : "";
+
   const base: AppMeta = {
     APP_TITLE: asNonEmptyString(packageJson.appTitle) ?? pkgName,
     APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
@@ -140,7 +142,7 @@ export function extractAppMeta(
     APP_AUTHOR_URL: authorUrl,
     APP_REPOSITORY_URL: normalizedRepoUrl,
     APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
-    APP_LICENSE: asNonEmptyString(packageJson.license) ?? "GPL-3.0-only",
+    APP_LICENSE: asNonEmptyString(packageJson.license) ?? fallbackLicense,
   };
 
   return {
