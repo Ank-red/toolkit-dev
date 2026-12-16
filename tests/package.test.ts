@@ -9,14 +9,17 @@ interface PackageJsonShape {
 }
 
 describe("package.json: bin エントリ検証", () => {
-  test("bin に toolkit-dev が登録されており ./cli.ts を指している", () => {
+  test("bin に toolkit-dev が登録されており cli.ts を指している（先頭 ./ なし）", () => {
     const pkg = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "package.json"), "utf8"),
     ) as PackageJsonShape;
 
     expect(pkg.bin).toBeDefined();
-    expect(pkg.bin?.["toolkit-dev"]).toBe("./cli.ts");
-    expect(pkg.bin?.["ank-dev"]).toBe("./cli.ts");
+    expect(pkg.bin?.["toolkit-dev"]).toBe("cli.ts");
+    expect(pkg.bin?.["ank-dev"]).toBe("cli.ts");
+    for (const [, relPath] of Object.entries(pkg.bin ?? {})) {
+      expect(relPath.startsWith("./")).toBe(false);
+    }
   });
 
   test("bin に登録されたすべてのエントリファイルが実在する", () => {

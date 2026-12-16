@@ -246,6 +246,18 @@ function tagExists(
   return res.exitCode === 0;
 }
 
+function resolveCommitHash(
+  runner: CommandRunner,
+  cwd: string,
+  env: Record<string, string | undefined>,
+  rev: string,
+): string | null {
+  const res = runner(["git", "rev-parse", "-q", "--verify", rev], { cwd, env });
+  if (res.exitCode !== 0) return null;
+  const hash = res.stdout.trim();
+  return hash.length > 0 ? hash : null;
+}
+
 /**
  * 統合 CI リリース処理（タグ作成・GitHub Release 更新・npm / crates.io 公開判定および実行）
  */
@@ -337,32 +349,48 @@ export async function runCiRelease(
     version = manifestVersion;
     tagName = assertSafeGitRef(`v${version}`, "タグ名");
     if (tagExists(runner, cwd, env, tagName)) {
-      const isPre = parseSemver(version).preTag !== null;
-      console.log(
-        `[ci-release] タグ ${tagName} はすでに存在するためリリース処理をスキップします。`,
+      const headCommit = resolveCommitHash(runner, cwd, env, "HEAD");
+      const tagCommit = resolveCommitHash(
+        runner,
+        cwd,
+        env,
+        `refs/tags/${tagName}^{commit}`,
       );
-      writeOutputs(outputPath, {
-        skipped: true,
-        tag_name: tagName,
-        version,
-        is_prerelease: isPre,
-        tag_created: false,
-        should_publish_crates: false,
-      });
-      return {
-        skipped: true,
-        reason: `タグ ${tagName} が既に存在`,
-        tagName,
-        version,
-        isPrerelease: isPre,
-        tagCreated: false,
-        releaseUpdated: false,
-        npmPublished: false,
-        cratesPublished: false,
-        shouldPublishCrates: false,
-      };
+      const isSameTargetCommit =
+        headCommit !== null && tagCommit !== null && headCommit === tagCommit;
+      if (!isSameTargetCommit) {
+        const isPre = parseSemver(version).preTag !== null;
+        console.log(
+          `[ci-release] タグ ${tagName} は過去コミットで作成済みのためリリース処理をスキップします。`,
+        );
+        writeOutputs(outputPath, {
+          skipped: true,
+          tag_name: tagName,
+          version,
+          is_prerelease: isPre,
+          tag_created: false,
+          should_publish_crates: false,
+        });
+        return {
+          skipped: true,
+          reason: `タグ ${tagName} が既に存在`,
+          tagName,
+          version,
+          isPrerelease: isPre,
+          tagCreated: false,
+          releaseUpdated: false,
+          npmPublished: false,
+          cratesPublished: false,
+          shouldPublishCrates: false,
+        };
+      }
+      console.log(
+        `[ci-release] タグ ${tagName} は現在の HEAD に作成済みのため、タグ作成をスキップして未完了の公開処理を続行します。`,
+      );
+      shouldCreateTag = false;
+    } else {
+      shouldCreateTag = true;
     }
-    shouldCreateTag = true;
   } else if (eventName === "push") {
     const resolvedTag =
       refName ||

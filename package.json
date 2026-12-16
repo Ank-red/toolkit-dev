@@ -5,19 +5,19 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
   "types": "./index.ts",
   "bin": {
-    "toolkit-dev": "./cli.ts",
-    "ank-dev": "./cli.ts",
-    "ank-release": "./src/release.ts",
-    "ank-context": "./src/context.ts",
-    "ank-release-notes": "./src/releaseNotes.ts",
-    "ank-changelog": "./src/changelog.ts",
-    "ank-ci-release": "./src/ciRelease.ts"
+    "toolkit-dev": "cli.ts",
+    "ank-dev": "cli.ts",
+    "ank-release": "src/release.ts",
+    "ank-context": "src/context.ts",
+    "ank-release-notes": "src/releaseNotes.ts",
+    "ank-changelog": "src/changelog.ts",
+    "ank-ci-release": "src/ciRelease.ts"
   },
   "files": [
     "cli.ts",
