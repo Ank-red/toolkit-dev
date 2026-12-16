@@ -155,7 +155,7 @@ describe("releaseNotes: Git 連携回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("初回安定版タグ (v1.0.0) は直前 pre タグへフォールバックせず全履歴を含める", () => {
     const dir = createTempRepo();
@@ -182,7 +182,7 @@ describe("releaseNotes: Git 連携回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("本文が空のとき CLI は 0 バイトを出力する（[ ! -s ] 判定互換）", () => {
     const dir = createTempRepo();

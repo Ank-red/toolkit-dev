@@ -2,7 +2,10 @@
   "name": "@ankred/toolkit-dev",
   "appTitle": "ANKRED Toolkit Dev",
   "private": false,
-  "version": "1.0.0",
+  "publishConfig": {
+    "access": "public"
+  },
+  "version": "1.0.1",
   "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
@@ -13,7 +16,8 @@
     "ank-release": "./src/release.ts",
     "ank-context": "./src/context.ts",
     "ank-release-notes": "./src/releaseNotes.ts",
-    "ank-changelog": "./src/changelog.ts"
+    "ank-changelog": "./src/changelog.ts",
+    "ank-ci-release": "./src/ciRelease.ts"
   },
   "files": [
     "cli.ts",
@@ -32,6 +36,7 @@
     "./versionFiles": "./src/versionFiles.ts",
     "./fileSnapshot": "./src/fileSnapshot.ts",
     "./release": "./src/release.ts",
+    "./ciRelease": "./src/ciRelease.ts",
     "./releaseNotes": "./src/releaseNotes.ts",
     "./changelog": "./src/changelog.ts",
     "./context": "./src/context.ts",
@@ -63,15 +68,12 @@
   "license": "GPL-3.0-only",
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
+    "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
     "check": "bun run build:exports && bun check --no-script && bun fmt",
     "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",
     "changelog": "bun run ./src/changelog.ts",
-    "release:patch": "bun run ./src/release.ts patch",
-    "release:minor": "bun run ./src/release.ts minor",
-    "release:major": "bun run ./src/release.ts major",
-    "release:pre": "bun run ./src/release.ts pre",
-    "release:r": "bun run ./src/release.ts release"
+    "release": "bun run ./src/release.ts"
   },
   "toolkitDev": {
     "release": {

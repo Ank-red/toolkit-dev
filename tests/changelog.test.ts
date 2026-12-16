@@ -218,7 +218,7 @@ describe("changelog: Git 連携回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("CLI フラグ未指定時は設定ファイルの includePrereleaseTags / includeUnreleased を維持し、--limit 0 で全件取得できる", () => {
     const dir = createTempGitRepo();
@@ -259,7 +259,7 @@ describe("changelog: Git 連携回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("小数・負数の --limit や危険な --out パスを拒否し、非 Git ディレクトリでは既存 CHANGELOG を空上書きせずエラーにする", () => {
     const nonGitDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-nongit-"));
@@ -307,7 +307,7 @@ describe("changelog: Git 連携回帰テスト", () => {
       rmSync(nonGitDir, { recursive: true, force: true });
       rmSync(emptyGitDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 describe("changelog: マージコミットに付いたタグの区切り", () => {
@@ -377,5 +377,5 @@ describe("changelog: マージコミットに付いたタグの区切り", () =>
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });

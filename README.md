@@ -13,27 +13,27 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 | `ank-release-notes` (`@ankred/toolkit-dev/releaseNotes`) | Git コミット履歴からのリリースノート自動分類・安定版タグ範囲自動解決・プレリリースチャネル判定                                                                                     |
 | `ank-changelog` (`@ankred/toolkit-dev/changelog`)        | 外部バイナリ不要の `README/CHANGELOG.md` 自動生成およびタグ単位構造化履歴パーサー                                                                                                  |
 | `ank-context` (`@ankred/toolkit-dev/context`)            | AI コンテキスト用 Markdown 集約出力（256KB サイズ上限ガード・機密ファイル自動除外・除外パターン対応）                                                                              |
+| `ank-ci-release` (`@ankred/toolkit-dev/ciRelease`)       | 統合 CI リリース（注釈付きタグ自動作成・GitHub Release 公開・npm / crates.io 冪等公開・プレリリース隔離ガード）                                                                    |
 | `@ankred/toolkit-dev/vite` _(Node/Bun 互換 ESM)_         | `vite.config.ts` 向け `__APP_*__` メタ情報・`__APP_CHANGELOG__`・`__APP_README_HTML__` / `__APP_README_TOC__` 共通注入ヘルパー                                                     |
 | `@ankred/toolkit-dev/readme` _(Node/Bun 互換 ESM)_       | ルート `README.md` の安全 HTML 変換・XSS / 危険 URL 遮断・見出し目次（TOC）自動抽出・相対画像ベース URL 解決ヘルパー                                                               |
-| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context>`）                                                                                            |
+| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context\|ci-release\|assert-stable>`）                                                                 |
 
 ## 導入ガイド（`package.json`）
 
 ```json
 {
   "devDependencies": {
-    "@ankred/toolkit-dev": "github:Ank-red/toolkit-dev#prime"
+    "@ankred/toolkit-dev": "^1.0.0"
   },
   "scripts": {
     "changelog": "ank-changelog",
-    "release:patch": "ank-release patch",
-    "release:minor": "ank-release minor",
-    "release:major": "ank-release major",
-    "release:pre": "ank-release pre",
-    "release:r": "ank-release release"
+    "release": "ank-release",
+    "prepublishOnly": "bun run build:exports && bunx @ankred/toolkit-dev@latest assert-stable"
   }
 }
 ```
+
+リリース時のサブコマンド（`patch` / `minor` / `major` / `pre` 等）は `bun run release patch --no-push` や `bun run release pre --no-push` のように引数で直接渡します。
 
 ANKRED の各リポジトリでは、AI コンテキストの出力は `ankred-handler-one` の `bun run context <repo>` で一元的に行うため、個別の `"context"` スクリプトや `toolkitDev.context` 設定は追加しません。`ank-context` は単体での利用向けに引き続き提供します。
 
@@ -105,23 +105,23 @@ const preview = renderSafeReadmeMarkdown(
 
 ### 依存更新
 
-内部パッケージ（`@ankred/toolkit-dev`・`@ankred/toolkit-ui`・`toolkit-vr` 等）は `#prime` ブランチ追従（`github:Ank-red/<repo>#prime`、`Cargo.toml` は `branch = "prime"`）とロックファイル固定で管理するため、専用の更新ラッパーは不要です。依存更新は標準コマンドを直接実行します。
+公開済みツールキット（`@ankred/toolkit-dev`・`@ankred/toolkit-ui`・`toolkit-vr` 等）は npm / crates.io レジストリの SemVer レンジ（`^1.0.0` / `"1.0"`）とロックファイル固定で管理します。依存更新は標準コマンドを直接実行します。
 
 ```bash
-bun update                                          # JS/TS 依存および自社 #prime 依存をまとめて最新化
+bun update                                          # JS/TS 依存および公開済み自社パッケージをまとめて最新化
 bun update @ankred/toolkit-dev                      # 自社パッケージのみ最新化
 cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェクトの Cargo.lock を最新化
 ```
 
 ### バージョン更新のコマンド早見表
 
-| 現在              | コマンド                  | 結果          |
-| :---------------- | :------------------------ | :------------ |
-| `1.0.0-pre.3`     | `ank-release pre`         | `1.0.0-pre.4` |
-| `1.3.2-pre.6`     | `ank-release minor --pre` | `1.4.0-pre.1` |
-| `0.1.1-pre.3`     | `ank-release major --pre` | `1.0.0-pre.1` |
-| `1.0.0-pre.4`     | `ank-release patch`       | `1.0.0`       |
-| `1.0.0`（未タグ） | `ank-release release`     | タグ `v1.0.0` |
+| 現在              | コマンド                        | 結果          |
+| :---------------- | :------------------------------ | :------------ |
+| `1.0.0-pre.3`     | `bun run release pre --no-push` | `1.0.0-pre.4` |
+| `1.3.2-pre.6`     | `bun run release minor --pre`   | `1.4.0-pre.1` |
+| `0.1.1-pre.3`     | `bun run release major --pre`   | `1.0.0-pre.1` |
+| `1.0.0-pre.4`     | `bun run release patch`         | `1.0.0`       |
+| `1.0.0`（未タグ） | `bun run release release`       | タグ `v1.0.0` |
 
 - `--pre` は `major` / `minor` / `patch` の繰り上げ先を `-<識別子>.1` のプレリリースとして開始します（識別子は `--pre-tag` → 現在の識別子 → `pre` の順）。
 - `package.json`・`src-tauri/tauri.conf.json`・`Cargo.toml`・`Cargo.lock`・`README/CHANGELOG.md` を一括で更新し、`Dev: バージョンを vX へ更新` コミットを作成します。PR 経由で進める場合は `--no-push` を付けます。
@@ -132,16 +132,21 @@ cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェク
 - プレリリースタグは直前のタグからの差分のみを掲載します。
 - `Dev:` などの内部向けプレフィックスと、`Init` / `Init:` / `Initial commit` / `Temp` / `WIP` 単体のコミットは掲載しません。
 
-### PR マージ連携の自動プレリリース
+### PR マージ連携の統合 CI・リリース・レジストリ公開（`ci-release`）
 
-作業ブランチ上で `bun run release:pre -- --no-push`（`ank-release pre --no-push`）を実行してバージョン更新コミットを作成し、Pull Request を `prime` へマージすると、GitHub Actions（`.github/workflows/release.yml`）が未タグのプレリリースを自動検知し、検証通過後に注釈付きタグ作成・push・GitHub Release（`--prerelease`）公開までを自動完走します。
+作業ブランチ上で `bun run release pre --no-push`（または安定版なら `bun run release patch --no-push` 等）を実行してバージョン更新コミットを作成し、Pull Request を `prime` へマージすると、統合ワークフロー（`.github/workflows/ci.yml`）が検証通過後に `ank-dev ci-release` を自動実行します。
+
+- 未タグのバージョンを検知すると、注釈付きタグの作成・push・GitHub Release 公開までを一気通貫で完了します（既存タグ時はスキップ）。
+- **プレリリース隔離（4 層防御）**: `-pre.*` 等のプレリリース識別子を含むバージョンは、`--prerelease=false` を指定しても強制的に GitHub プレリリース扱いとなり、npm / crates.io への外部公開を無条件で遮断します（`prepublishOnly` の `assert-stable` ガードも二重に保護）。
+- **安定版のみ自動公開**: 安定版（`X.Y.Z`）かつ未公開の場合のみ、npm（Trusted Publishing OIDC）または crates.io（`rust-lang/crates-io-auth-action@v1`）へ冪等に公開します。
 
 ### Pure Rust クレートでの利用
 
-`package.json` を持たない Rust 単体リポジトリでも、`--cwd` 指定またはカレントディレクトリから直接実行できます：
+`package.json` を持たない Rust 単体リポジトリでも、`bunx @ankred/toolkit-dev@latest` またはローカルパスから直接実行できます：
 
 ```bash
-bun run ../toolkit-dev/src/release.ts pre --dry-run
+bunx @ankred/toolkit-dev@latest release pre --dry-run
+bunx @ankred/toolkit-dev@latest ci-release --crates --dry-run
 ```
 
 ## ドキュメント・変更履歴

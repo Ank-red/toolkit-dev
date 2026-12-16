@@ -3,10 +3,11 @@
  * ANKRED 共通開発ツールキット統合 CLI ルーター (`ank-dev`)
  *
  * 使い方:
- *   ank-dev <release|release-notes|changelog|context> [引数...]
+ *   ank-dev <release|release-notes|changelog|context|ci-release|assert-stable> [引数...]
  */
 
 import { runChangelogCli } from "./src/changelog.ts";
+import { runAssertStableCli, runCiReleaseCli } from "./src/ciRelease.ts";
 import { runContextCli } from "./src/context.ts";
 import { runReleaseCli } from "./src/release.ts";
 import { runReleaseNotesCli } from "./src/releaseNotes.ts";
@@ -23,9 +24,11 @@ function printHelp(): void {
       "  release-notes  Git コミット履歴からリリースノート生成／プレリリース判定",
       "  changelog      Git コミット履歴から README/CHANGELOG.md を生成",
       "  context        AI コンテキスト用 Markdown ファイル集約出力",
+      "  ci-release     統合 CI リリース（タグ作成・GitHub Release・npm / crates.io 公開）",
+      "  assert-stable  安定版 SemVer 検証ガード（プレリリース版の公開遮断）",
       "",
       "個別コマンド:",
-      "  ank-release / ank-release-notes / ank-changelog / ank-context",
+      "  ank-release / ank-release-notes / ank-changelog / ank-context / ank-ci-release",
     ].join("\n"),
   );
 }
@@ -53,9 +56,15 @@ async function main(): Promise<void> {
     case "context":
       await runContextCli(rest);
       return;
+    case "ci-release":
+      await runCiReleaseCli(rest);
+      return;
+    case "assert-stable":
+      runAssertStableCli(rest);
+      return;
     default:
       throw new Error(
-        `未対応のサブコマンドです: ${sub}（release / release-notes / changelog / context を指定してください）`,
+        `未対応のサブコマンドです: ${sub}（release / release-notes / changelog / context / ci-release / assert-stable を指定してください）`,
       );
   }
 }
