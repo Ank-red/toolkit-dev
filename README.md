@@ -15,7 +15,9 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 | `ank-context` (`@ankred/toolkit-dev/context`)            | AI コンテキスト用 Markdown 集約出力（256KB サイズ上限ガード・機密ファイル自動除外・除外パターン対応）                                                                              |
 | `ank-ci-release` (`@ankred/toolkit-dev/ciRelease`)       | 統合 CI リリース（注釈付きタグ自動作成・GitHub Release 公開・npm / crates.io 冪等公開・プレリリース隔離ガード）                                                                    |
 | `@ankred/toolkit-dev/vite` _(Node/Bun 互換 ESM)_         | `vite.config.ts` 向け `__APP_*__` メタ情報・`__APP_CHANGELOG__`・`__APP_README_HTML__` / `__APP_README_TOC__` 共通注入ヘルパー                                                     |
+| `@ankred/toolkit-dev/env` _(アンビエント型定義)_         | `createAppDefines` が注入する `__APP_*__` グローバル定数群の共通型定義（`/// <reference types="@ankred/toolkit-dev/env" />` で利用）                                               |
 | `@ankred/toolkit-dev/readme` _(Node/Bun 互換 ESM)_       | ルート `README.md` の安全 HTML 変換・XSS / 危険 URL 遮断・見出し目次（TOC）自動抽出・相対画像ベース URL 解決ヘルパー                                                               |
+| `@ankred/toolkit-dev/packageVerify`                      | `dist/` 成果物とビルド結果の完全一致・`.ts` 参照 / `import type` / `<script lang="ts">` 残留ゼロ・`package.json` 公開ターゲット整合検証ヘルパー                                    |
 | `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context\|ci-release\|assert-stable>`）                                                                 |
 
 ## 導入ガイド（`package.json`）
@@ -75,6 +77,41 @@ export default defineConfig({
 ```
 
 `includeReadme: true` を指定すると、ルート `README.md` を安全に HTML 化した `__APP_README_HTML__` と目次配列 `__APP_README_TOC__` が自動で `define` へ注入されます。
+
+### 共通アンビエント型定義（`@ankred/toolkit-dev/env`）
+
+アプリの `src/app.d.ts` では、重複する `declare const __APP_*__` 宣言を書く代わりに次の 1 行を読み込むだけで、すべての注入定数と関連型（`AppChangelogRelease` / `AppFlatCommitEntry` / `AppReadmeTocItem` 等）が利用可能になります。
+
+```ts
+/// <reference types="@ankred/toolkit-dev/env" />
+```
+
+`changelogFormat: "flat"` を使用するアプリでは、`AnkredAppEnvOverrides` を宣言して `__APP_CHANGELOG__` の型だけを上書きできます。
+
+```ts
+/// <reference types="@ankred/toolkit-dev/env" />
+
+interface AnkredAppEnvOverrides {
+  changelog: AppFlatCommitEntry[];
+}
+```
+
+## パッケージ公開物・`dist/` 同期検証（`@ankred/toolkit-dev/packageVerify`）
+
+ビルド済み公開成果物（`dist/`）を同梱するライブラリでは、`verifyDistExportsSync` と `verifyPackageJsonFiles` を使ってテストを共通化できます。
+
+```ts
+import {
+  verifyDistExportsSync,
+  verifyPackageJsonFiles,
+} from "@ankred/toolkit-dev/packageVerify";
+
+verifyDistExportsSync({
+  rootDir: REPO_ROOT,
+  expectedFiles: await buildExports(REPO_ROOT, { write: false, format: true }),
+});
+verifyPackageJsonFiles({ rootDir: REPO_ROOT });
+```
 
 ## 安全 README HTML 変換（`@ankred/toolkit-dev/readme`）
 
