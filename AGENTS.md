@@ -34,7 +34,7 @@
 コードを変更したら、完了報告前に以下がエラー・警告ゼロで通過することを確認する：
 
 - Node 互換 ESM 出力同期（`src/vite.ts` / `src/commitHistory.ts` / `src/readme.ts` / `src/buildExports.ts` 変更時）: `bun run build:exports`（`bun run check` にも内包）
-- 型・フォーマットチェック: `bun run check`（CI 同等検証: `bun run check`）
+- 型・フォーマットチェック: `bun run check`
 - ユニットテスト: `bun test`
 
 ## 5. コミット規約
