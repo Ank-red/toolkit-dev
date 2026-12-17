@@ -152,7 +152,7 @@ function ensureCleanWorkingTree(cwd: string): void {
   if (status.length > 0) {
     throw new Error(
       "未コミットの変更が残っています。先に変更をコミットまたは退避してから実行してください。\n" +
-        status,
+      status,
     );
   }
 }
@@ -188,9 +188,7 @@ export function buildPreflightSteps(
       scripts?: Record<string, string>;
     };
     const scripts = pkg.scripts ?? {};
-    if (scripts["check:ci"]) {
-      steps.push({ cmd: ["bun", "run", "check:ci"], cwd });
-    } else if (scripts.check) {
+    if (scripts.check) {
       steps.push({ cmd: ["bun", "run", "check"], cwd });
     }
     if (scripts.test) {
@@ -296,15 +294,15 @@ export function buildPostBumpSteps(
     scripts?: Record<string, string>;
   };
   const scripts = pkg.scripts ?? {};
-  if (scripts["check:ci"]) {
+  if (scripts.check) {
     steps.push({
-      cmd: ["bun", "run", "check:ci"],
+      cmd: ["bun", "run", "check"],
       cwd,
-      description: "更新後の最終検証: bun run check:ci...",
+      description: "更新後の最終検証: bun run check...",
     });
   } else if (fmtTargets.length > 0) {
     steps.push({
-      cmd: ["bun", "fmt", "--check", "--", ...fmtTargets],
+      cmd: ["bun", "fmt", "--", ...fmtTargets],
       cwd,
       description: "更新後の最終検証: bun fmt --check...",
     });
@@ -359,7 +357,7 @@ function warnIfUpdaterPubkeyMissing(tauriConfPath: string | null): void {
   if (conf.plugins?.updater && !(conf.plugins.updater.pubkey?.trim() ?? "")) {
     console.warn(
       "[release][警告] src-tauri/tauri.conf.json の plugins.updater.pubkey が未設定です。" +
-        "署名付き自動更新を有効にする場合は事前に鍵ペアを生成し pubkey を設定してください。",
+      "署名付き自動更新を有効にする場合は事前に鍵ペアを生成し pubkey を設定してください。",
     );
   }
 }

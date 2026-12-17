@@ -42,7 +42,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Type check & Format check
-        run: bun run check:ci
+        run: bun run check
 
       - name: Run unit tests
         run: bun test

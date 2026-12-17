@@ -217,7 +217,7 @@ describe("release: buildPreflightSteps & assertConsistentVersions", () => {
         JSON.stringify({
           name: "tauri-app",
           version: "1.0.0",
-          scripts: { "check:ci": "bun check", test: "bun test" },
+          scripts: { "check": "bun check", test: "bun test" },
         }),
         "utf8",
       );
@@ -236,7 +236,7 @@ describe("release: buildPreflightSteps & assertConsistentVersions", () => {
       const targets = detectVersionTargets(dir);
       const steps = buildPreflightSteps(dir, targets);
       expect(steps.map((s) => s.cmd.join(" "))).toEqual([
-        "bun run check:ci",
+        "bun run check",
         "bun run test",
         "cargo fmt --check",
         "cargo clippy -- -D warnings",
@@ -460,10 +460,10 @@ describe("release: Git 統合回帰テスト", () => {
 });
 
 describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
-  test("bun fmt コマンド生成に --no-script が含まれない（check:ci 無し／有り両対応）", () => {
+  test("bun fmt コマンド生成に --no-script が含まれない（check 無し／有り両対応）", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-postbump-"));
     try {
-      // 1. check:ci が無い場合: bun fmt と bun fmt --check の両方に --no-script が付かない
+      // 1. check が無い場合: bun fmt と bun fmt --check の両方に --no-script が付かない
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify({ name: "no-check-ci", version: "1.0.0" }, null, 2),
@@ -497,14 +497,14 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
       ]);
       expect(stepsSkipCheck[0]?.cmd).not.toContain("--no-script");
 
-      // 3. check:ci がある場合は bun fmt 後に bun run check:ci が生成され --no-script が付かない
+      // 3. check がある場合は bun fmt 後に bun run check が生成され --no-script が付かない
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify(
           {
             name: "with-check-ci",
             version: "1.0.0",
-            scripts: { "check:ci": "bun check --no-script && bun fmt --check" },
+            scripts: { "check": "bun check --no-script && bun fmt --check" },
           },
           null,
           2,
@@ -519,7 +519,7 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
       );
       expect(stepsWithCheckCi.map((s) => s.cmd)).toEqual([
         ["bun", "fmt", "--", "package.json"],
-        ["bun", "run", "check:ci"],
+        ["bun", "run", "check"],
       ]);
       for (const step of stepsWithCheckCi) {
         expect(step.cmd).not.toContain("--no-script");
@@ -565,7 +565,7 @@ describe("release: スナップショットと途中失敗時ロールバック"
           name: "rollback-app",
           version: "1.0.0",
           scripts: {
-            "check:ci": "bun run ./fail-check.ts",
+            "check": "bun run ./fail-check.ts",
           },
           toolkitDev: {
             release: {
@@ -637,7 +637,7 @@ describe("release: スナップショットと途中失敗時ロールバック"
           name: "rollback-existing",
           version: "1.0.0",
           scripts: {
-            "check:ci": "bun run ./fail-check.ts",
+            "check": "bun run ./fail-check.ts",
           },
           toolkitDev: {
             release: {

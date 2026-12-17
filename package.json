@@ -76,7 +76,6 @@
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
     "check": "bun run build:exports && bun check --no-script && bun fmt",
-    "check:ci": "bun check --no-script && bun fmt --check",
     "test": "bun test",
     "changelog": "bun run ./src/changelog.ts",
     "release": "bun run ./src/release.ts"

@@ -11,7 +11,7 @@
 bun install             # 依存関係（@types/bun）のインストール
 bun run build:exports   # Node/Bun 互換 ESM (dist/vite.js, dist/readme.js + .d.ts) を再生成
 bun run check           # dist 再生成 + 型チェック + 自動フォーマット
-bun run check:ci        # CI 同等検証（型チェック + フォーマット差分検査）
+bun run check        # CI 同等検証（型チェック + フォーマット差分検査）
 bun test                # ユニットテスト実行
 ```
 
@@ -39,7 +39,7 @@ bun test                # ユニットテスト実行
 
 ### 通常リリース（プレリリース / 安定版共通：PR マージ自動完走）
 
-1. `develop` ブランチで実装・`bun run check`・`bun run check:ci`・`bun test` を通過させ、`origin/develop` へ push します。
+1. `develop` ブランチで実装・`bun run check`・`bun run check`・`bun test` を通過させ、`origin/develop` へ push します。
 2. 開発者の判断でクリーンツリー状態のバージョンを更新します：
    ```bash
    bun run release pre --no-push     # プレリリース（例: 1.0.1-pre.1）
