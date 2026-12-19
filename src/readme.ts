@@ -8,648 +8,58 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import {
+  allocateHeadingId,
+  CONTROL_CHARS_RE,
+  escapeHtml,
+  extractPlainText,
+  renderInline,
+  sanitizeReadmeUrl,
+  stripHtmlCommentsOutsideFences,
+  type LoadAppReadmeOptions,
+  type ReadmeTocItem,
+  type RenderedReadmeResult,
+  type RenderReadmeOptions,
+  type SanitizeReadmeUrlOptions,
+} from "./readmeInline.ts";
 
-/** 抽出された見出し目次項目 */
-export interface ReadmeTocItem {
-  level: 1 | 2 | 3 | 4;
-  id: string;
-  text: string;
-}
+export {
+  sanitizeReadmeUrl,
+  type LoadAppReadmeOptions,
+  type ReadmeTocItem,
+  type RenderedReadmeResult,
+  type RenderReadmeOptions,
+  type SanitizeReadmeUrlOptions,
+};
 
-/** Markdown 変換結果 */
-export interface RenderedReadmeResult {
-  title: string;
-  html: string;
-  toc: ReadmeTocItem[];
-}
-
-/** `renderSafeReadmeMarkdown` のオプション */
-export interface RenderReadmeOptions {
-  /** 相対画像パスを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
-  imageBaseUrl?: string;
-}
-
-/** `loadAndRenderAppReadme` のオプション */
-export interface LoadAppReadmeOptions extends RenderReadmeOptions {
-  /** 基準ディレクトリ（既定: `process.cwd()`） */
-  cwd?: string;
-  /** 読み込む README の相対ファイルパス（既定: `"README.md"`） */
-  readmeFile?: string;
-}
-
-/** `sanitizeReadmeUrl` のオプション */
-export interface SanitizeReadmeUrlOptions {
-  /** 相対パス（`./README/img/...` 等）を許可するか（既定: `true`） */
-  allowRelative?: boolean;
-  /** 相対パス解決用のベース URL（`https://` / `http://` または `/` 始まり） */
-  imageBaseUrl?: string;
-}
-
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
-const FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
 const SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
 const ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
-const MAX_INLINE_DEPTH = 8;
 const MAX_BLOCK_DEPTH = 8;
 
-function escapeHtml(text: string): string {
-  return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
+type TableAlignment = "left" | "center" | "right" | null;
+
+interface ListItemMatch {
+  /** リスト項目の正規化インデント幅 */
+  indent: number;
+  /** 順序付きリストかどうか */
+  ordered: boolean;
+  /** マーカー除去後の項目本文 */
+  body: string;
 }
 
-function hasUnsafeRelativeSegment(rawPath: string): boolean {
-  const pathOnly = rawPath.split(/[?#]/, 1)[0] ?? "";
-  const segments = pathOnly.split("/");
-  for (const seg of segments) {
-    if (seg === "..") return true;
-    let decoded = seg;
-    try {
-      decoded = decodeURIComponent(seg);
-    } catch {
-      return true;
-    }
-    if (
-      decoded === ".." ||
-      decoded.includes("/") ||
-      decoded.includes("\\") ||
-      CONTROL_CHARS_RE.test(decoded)
-    ) {
-      CONTROL_CHARS_RE.lastIndex = 0;
-      return true;
-    }
-    CONTROL_CHARS_RE.lastIndex = 0;
-  }
-  return false;
-}
-
-function normalizeImageBaseUrl(rawBase: string): string | null {
-  const cleaned = rawBase.replace(CONTROL_CHARS_RE, "").trim();
-  if (!cleaned) return "";
-  if (cleaned.includes("\\") || cleaned.startsWith("//")) return null;
-
-  if (/^https?:\/\//i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return null;
-      }
-      return cleaned.replace(/\/+$/, "");
-    } catch {
-      return null;
-    }
-  }
-
-  if (cleaned.startsWith("/")) {
-    if (hasUnsafeRelativeSegment(cleaned)) return null;
-    return cleaned === "/" ? "/" : cleaned.replace(/\/+$/, "");
-  }
-
-  return null;
-}
-
-function decodeNumericHtmlEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-f]{1,6});?/gi, (_m, hex: string) => {
-      const code = Number.parseInt(hex, 16);
-      return Number.isFinite(code) && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : "";
-    })
-    .replace(/&#(\d{1,7});?/g, (_m, dec: string) => {
-      const code = Number.parseInt(dec, 10);
-      return Number.isFinite(code) && code <= 0x10ffff
-        ? String.fromCodePoint(code)
-        : "";
-    });
-}
-
-/**
- * README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す
- */
-export function sanitizeReadmeUrl(
-  rawUrl: string,
-  options: SanitizeReadmeUrlOptions = {},
-): string | null {
-  const cleaned = rawUrl.replace(CONTROL_CHARS_RE, "").trim();
-  if (!cleaned) return null;
-  if (cleaned.includes("\\")) return null;
-
-  const compactLower = cleaned.replace(/\s+/g, "").toLowerCase();
-  if (compactLower.startsWith("//")) return null;
-  if (FORBIDDEN_SCHEME_RE.test(compactLower)) return null;
-
-  // 数値文字参照によるスキーム偽装（例: &#106;avascript: / &#x6a;avascript:）も遮断
-  const decodedCompact = decodeNumericHtmlEntities(cleaned)
-    .replace(CONTROL_CHARS_RE, "")
-    .replace(/\s+/g, "")
-    .toLowerCase();
-  if (
-    decodedCompact.startsWith("//") ||
-    FORBIDDEN_SCHEME_RE.test(decodedCompact)
-  ) {
-    return null;
-  }
-
-  if (cleaned.startsWith("#")) {
-    return cleaned;
-  }
-
-  if (/^https?:\/\//i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return null;
-      }
-      return cleaned;
-    } catch {
-      return null;
-    }
-  }
-
-  // パス区切り・クエリ・ハッシュより前にコロンがある場合は未許可スキーム（エンティティ偽装含む）として遮断
-  const firstDelimiter = cleaned.search(/[/?#]/);
-  const head =
-    firstDelimiter === -1 ? cleaned : cleaned.slice(0, firstDelimiter);
-  if (head.includes(":")) return null;
-
-  const allowRelative = options.allowRelative ?? true;
-  if (!allowRelative) return null;
-  if (hasUnsafeRelativeSegment(cleaned)) return null;
-
-  if (options.imageBaseUrl !== undefined) {
-    const base = normalizeImageBaseUrl(options.imageBaseUrl);
-    if (base === null) return null;
-    if (base.length > 0) {
-      if (cleaned.startsWith("/")) {
-        if (/^https?:\/\//i.test(base)) {
-          return `${base}${cleaned}`;
-        }
-        return cleaned;
-      }
-      const stripped = cleaned.replace(/^(?:\.\/)+/, "");
-      if (!stripped) return null;
-      if (base === "/") return `/${stripped}`;
-      return `${base}/${stripped}`;
-    }
-  }
-
-  return cleaned;
-}
-
-/**
- * コードフェンス外の HTML コメント（`<!-- ... -->`）を安全に除去する
- */
-function stripHtmlCommentsOutsideFences(markdown: string): string {
-  const lines = markdown.split("\n");
-  const out: string[] = [];
-  let inFenceLen = 0;
-  let inComment = false;
-
-  for (const line of lines) {
-    if (inFenceLen > 0) {
-      out.push(line);
-      const closeMatch = /^ {0,3}(`{3,})\s*$/.exec(line);
-      if (closeMatch?.[1] && closeMatch[1].length >= inFenceLen) {
-        inFenceLen = 0;
-      }
-      continue;
-    }
-
-    if (!inComment) {
-      const openMatch = /^ {0,3}(`{3,})([^`]*)$/.exec(line);
-      if (openMatch?.[1]) {
-        inFenceLen = openMatch[1].length;
-        out.push(line);
-        continue;
-      }
-    }
-
-    let result = "";
-    let i = 0;
-    while (i < line.length) {
-      if (inComment) {
-        const endIdx = line.indexOf("-->", i);
-        if (endIdx === -1) {
-          i = line.length;
-          break;
-        }
-        inComment = false;
-        i = endIdx + 3;
-        continue;
-      }
-
-      // インラインコード内のコメント記法はそのまま残す
-      if (line[i] === "`") {
-        let tickEnd = i;
-        while (tickEnd < line.length && line[tickEnd] === "`") {
-          tickEnd++;
-        }
-        const ticks = line.slice(i, tickEnd);
-        const closeTick = line.indexOf(ticks, tickEnd);
-        if (closeTick !== -1) {
-          result += line.slice(i, closeTick + ticks.length);
-          i = closeTick + ticks.length;
-          continue;
-        }
-        result += ticks;
-        i = tickEnd;
-        continue;
-      }
-
-      if (line.startsWith("<!--", i)) {
-        const endIdx = line.indexOf("-->", i + 4);
-        if (endIdx === -1) {
-          inComment = true;
-          break;
-        }
-        i = endIdx + 3;
-        continue;
-      }
-
-      result += line[i] ?? "";
-      i++;
-    }
-
-    // 複数行コメントの途中行（元は非空だったが行全体がコメントだった行）は余分な空行を増やさない
-    if (result.length === 0 && line.trim().length > 0) {
-      continue;
-    }
-    out.push(result);
-  }
-
-  return out.join("\n");
-}
-
-function findMatchingBracket(text: string, openIdx: number): number {
-  let depth = 0;
-  let i = openIdx;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === "\\") {
-      i += 2;
-      continue;
-    }
-    if (ch === "`") {
-      let tickEnd = i;
-      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
-      const ticks = text.slice(i, tickEnd);
-      const closeTick = text.indexOf(ticks, tickEnd);
-      if (closeTick !== -1) {
-        i = closeTick + ticks.length;
-        continue;
-      }
-      i = tickEnd;
-      continue;
-    }
-    if (ch === "[") {
-      depth++;
-    } else if (ch === "]") {
-      depth--;
-      if (depth === 0) return i;
-    }
-    i++;
-  }
-  return -1;
-}
-
-interface ParsedLinkDestination {
-  url: string;
-  title?: string;
-  endIdx: number;
-}
-
-function parseLinkDestination(
-  text: string,
-  openParenIdx: number,
-): ParsedLinkDestination | null {
-  if (text[openParenIdx] !== "(") return null;
-  let i = openParenIdx + 1;
-  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
-
-  let url = "";
-  if (text[i] === "<") {
-    const closeAngle = text.indexOf(">", i + 1);
-    if (closeAngle === -1) return null;
-    url = text.slice(i + 1, closeAngle);
-    i = closeAngle + 1;
-  } else {
-    let parenDepth = 0;
-    const urlStart = i;
-    while (i < text.length) {
-      const ch = text[i];
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === "(") {
-        parenDepth++;
-        i++;
-        continue;
-      }
-      if (ch === ")") {
-        if (parenDepth === 0) break;
-        parenDepth--;
-        i++;
-        continue;
-      }
-      if (/\s/.test(ch ?? "")) break;
-      i++;
-    }
-    url = text.slice(urlStart, i);
-  }
-
-  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
-
-  let title: string | undefined;
-  if (text[i] === '"' || text[i] === "'") {
-    const quote = text[i];
-    i++;
-    const titleStart = i;
-    while (i < text.length && text[i] !== quote) {
-      if (text[i] === "\\") i++;
-      i++;
-    }
-    if (text[i] !== quote) return null;
-    title = text.slice(titleStart, i);
-    i++;
-    while (i < text.length && /\s/.test(text[i] ?? "")) i++;
-  }
-
-  if (text[i] !== ")") return null;
-  return { url, title, endIdx: i };
-}
-
-function findInlineClosingDelimiter(
-  text: string,
-  startIdx: number,
-  delim: string,
-): number {
-  let i = startIdx;
-  while (i < text.length) {
-    if (text[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (text[i] === "`") {
-      let tickEnd = i;
-      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
-      const ticks = text.slice(i, tickEnd);
-      const closeTick = text.indexOf(ticks, tickEnd);
-      if (closeTick !== -1) {
-        i = closeTick + ticks.length;
-        continue;
-      }
-      i = tickEnd;
-      continue;
-    }
-    if (text.startsWith(delim, i)) {
-      const prev = text[i - 1] ?? "";
-      if (i > startIdx && !/\s/.test(prev)) {
-        return i;
-      }
-    }
-    i++;
-  }
-  return -1;
-}
-
-function isWordChar(ch: string | undefined): boolean {
-  return Boolean(ch && /[0-9A-Za-z_]/.test(ch));
-}
-
-function renderInline(
-  text: string,
-  options: RenderReadmeOptions,
-  depth = 0,
-): string {
-  if (depth > MAX_INLINE_DEPTH) {
-    return escapeHtml(text);
-  }
-
-  let out = "";
-  let i = 0;
-
-  while (i < text.length) {
-    const ch = text[i] ?? "";
-
-    // バックスラッシュエスケープ
-    if (ch === "\\" && i + 1 < text.length) {
-      const next = text[i + 1] ?? "";
-      if (/^[\\`*_{}[\]()#+\-.!~|<>]$/.test(next)) {
-        out += escapeHtml(next);
-        i += 2;
-        continue;
-      }
-    }
-
-    // インラインコード（可変長バッククォート）
-    if (ch === "`") {
-      let tickEnd = i;
-      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
-      const ticks = text.slice(i, tickEnd);
-      let searchFrom = tickEnd;
-      let closeIdx = -1;
-      while (searchFrom < text.length) {
-        const candidate = text.indexOf(ticks, searchFrom);
-        if (candidate === -1) break;
-        const beforeOk = candidate === 0 || text[candidate - 1] !== "`";
-        const afterOk =
-          candidate + ticks.length >= text.length ||
-          text[candidate + ticks.length] !== "`";
-        if (beforeOk && afterOk) {
-          closeIdx = candidate;
-          break;
-        }
-        searchFrom = candidate + 1;
-      }
-      if (closeIdx !== -1) {
-        let code = text.slice(tickEnd, closeIdx);
-        if (
-          code.length >= 2 &&
-          code.startsWith(" ") &&
-          code.endsWith(" ") &&
-          code.trim().length > 0
-        ) {
-          code = code.slice(1, -1);
-        }
-        out += `<code>${escapeHtml(code)}</code>`;
-        i = closeIdx + ticks.length;
-        continue;
-      }
-      out += escapeHtml(ticks);
-      i = tickEnd;
-      continue;
-    }
-
-    // 画像 ![alt](url "title")
-    if (ch === "!" && text[i + 1] === "[") {
-      const closeBracket = findMatchingBracket(text, i + 1);
-      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
-        const dest = parseLinkDestination(text, closeBracket + 1);
-        if (dest) {
-          const alt = text.slice(i + 2, closeBracket);
-          const safeSrc = sanitizeReadmeUrl(dest.url, {
-            allowRelative: true,
-            imageBaseUrl: options.imageBaseUrl,
-          });
-          if (safeSrc === null) {
-            out += `<span class="readme-blocked-image">${escapeHtml(alt)}</span>`;
-          } else {
-            const titleAttr = dest.title
-              ? ` title="${escapeHtml(dest.title)}"`
-              : "";
-            out += `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy"${titleAttr} />`;
-          }
-          i = dest.endIdx + 1;
-          continue;
-        }
-      }
-    }
-
-    // リンク [label](url "title")
-    if (ch === "[") {
-      const closeBracket = findMatchingBracket(text, i);
-      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
-        const dest = parseLinkDestination(text, closeBracket + 1);
-        if (dest) {
-          const label = text.slice(i + 1, closeBracket);
-          const renderedLabel = renderInline(label, options, depth + 1);
-          const safeHref = sanitizeReadmeUrl(dest.url, { allowRelative: true });
-          if (safeHref === null) {
-            out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
-          } else {
-            const isExternal = /^https?:\/\//i.test(safeHref);
-            const relAttrs = isExternal
-              ? ' target="_blank" rel="noopener noreferrer"'
-              : "";
-            const titleAttr = dest.title
-              ? ` title="${escapeHtml(dest.title)}"`
-              : "";
-            out += `<a href="${escapeHtml(safeHref)}"${relAttrs}${titleAttr}>${renderedLabel}</a>`;
-          }
-          i = dest.endIdx + 1;
-          continue;
-        }
-      }
-    }
-
-    // 自動リンク <https://...> / <http://...> のみ許可（それ以外の <...> はすべてエスケープ）
-    if (ch === "<") {
-      const closeAngle = text.indexOf(">", i + 1);
-      if (closeAngle !== -1) {
-        const candidate = text.slice(i + 1, closeAngle);
-        if (/^https?:\/\/[^\s<>]+$/i.test(candidate)) {
-          const safeHref = sanitizeReadmeUrl(candidate, {
-            allowRelative: false,
-          });
-          if (safeHref) {
-            out += `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeHref)}</a>`;
-            i = closeAngle + 1;
-            continue;
-          }
-        }
-      }
-    }
-
-    // 打消線 ~~text~~
-    if (text.startsWith("~~", i) && !/\s/.test(text[i + 2] ?? "")) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 2, "~~");
-      if (closeIdx !== -1) {
-        out += `<del>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</del>`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-
-    // 太字＋斜体 ***text***
-    if (text.startsWith("***", i) && !/\s/.test(text[i + 3] ?? "")) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 3, "***");
-      if (closeIdx !== -1) {
-        out += `<strong><em>${renderInline(text.slice(i + 3, closeIdx), options, depth + 1)}</em></strong>`;
-        i = closeIdx + 3;
-        continue;
-      }
-    }
-
-    // 太字 **text** または __text__
-    if (
-      (text.startsWith("**", i) ||
-        (text.startsWith("__", i) && !isWordChar(text[i - 1]))) &&
-      !/\s/.test(text[i + 2] ?? "")
-    ) {
-      const delim = text.slice(i, i + 2);
-      const closeIdx = findInlineClosingDelimiter(text, i + 2, delim);
-      if (
-        closeIdx !== -1 &&
-        (delim === "**" || !isWordChar(text[closeIdx + 2]))
-      ) {
-        out += `<strong>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</strong>`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-
-    // 斜体 *text* または _text_
-    if (
-      (ch === "*" || (ch === "_" && !isWordChar(text[i - 1]))) &&
-      text[i + 1] !== ch &&
-      !/\s/.test(text[i + 1] ?? "")
-    ) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 1, ch);
-      if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
-        out += `<em>${renderInline(text.slice(i + 1, closeIdx), options, depth + 1)}</em>`;
-        i = closeIdx + 1;
-        continue;
-      }
-    }
-
-    out += escapeHtml(ch);
-    i++;
-  }
-
-  return out;
-}
-
-function extractPlainText(markdownInline: string): string {
-  return markdownInline
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/`+([^`]+)`+/g, "$1")
-    .replace(/(\*\*\*|\*\*|\*|___|__|_|~~)/g, "")
-    .replace(/\\([\\`*_{}[\]()#+\-.!~|<>])/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function slugifyHeading(plainText: string): string {
-  const slug = plainText
-    .normalize("NFKC")
-    .toLowerCase()
-    .trim()
-    .replace(/[\s_]+/g, "-")
-    .replace(/[^\p{L}\p{N}-]+/gu, "-")
-    .replace(/-+/g, "-")
-    .replace(/^-|-$/g, "");
-  return slug || "section";
-}
-
-function allocateHeadingId(plainText: string, usedIds: Set<string>): string {
-  const base = slugifyHeading(plainText);
-  if (!usedIds.has(base)) {
-    usedIds.add(base);
-    return base;
-  }
-  let suffix = 2;
-  while (usedIds.has(`${base}-${suffix}`)) {
-    suffix++;
-  }
-  const unique = `${base}-${suffix}`;
-  usedIds.add(unique);
-  return unique;
+interface RenderBlocksContext {
+  /** 変換オプション */
+  options: RenderReadmeOptions;
+  /** 収集済み目次リスト */
+  toc: ReadmeTocItem[];
+  /** 重複回避用の使用済み見出し ID 集合 */
+  usedIds: Set<string>;
+  /** このブロック階層で目次を収集するか */
+  collectToc: boolean;
+  /** 抽出された先頭 H1 タイトル */
+  title: string;
+  /** 現在のブロック再帰深さ */
+  depth: number;
 }
 
 function splitTableRow(line: string): string[] {
@@ -698,8 +108,6 @@ function splitTableRow(line: string): string[] {
   return cells;
 }
 
-type TableAlignment = "left" | "center" | "right" | null;
-
 function parseTableDelimiterRow(line: string): TableAlignment[] | null {
   if (!line.includes("|")) return null;
   const cells = splitTableRow(line);
@@ -721,12 +129,6 @@ function parseTableDelimiterRow(line: string): TableAlignment[] | null {
     }
   }
   return alignments;
-}
-
-interface ListItemMatch {
-  indent: number;
-  ordered: boolean;
-  body: string;
 }
 
 function matchListItem(line: string): ListItemMatch | null {
@@ -771,15 +173,6 @@ function isBlockStart(lines: readonly string[], index: number): boolean {
   return false;
 }
 
-interface RenderBlocksContext {
-  options: RenderReadmeOptions;
-  toc: ReadmeTocItem[];
-  usedIds: Set<string>;
-  collectToc: boolean;
-  title: string;
-  depth: number;
-}
-
 function renderListBlock(
   lines: readonly string[],
   startIdx: number,
@@ -796,7 +189,6 @@ function renderListBlock(
   while (i < lines.length) {
     const line = lines[i] ?? "";
     if (!line.trim()) {
-      // 空行の直後が同一リストの続きなら継続、そうでなければリスト終了
       const nextLine = lines[i + 1];
       const nextMatch = nextLine ? matchListItem(nextLine) : null;
       if (
@@ -820,7 +212,6 @@ function renderListBlock(
     }
 
     if (itemMatch.indent > baseIndent) {
-      // 子リストを直前の <li> の末尾へネスト
       const nested = renderListBlock(lines, i, ctx);
       const lastIdx = items.length - 1;
       if (lastIdx >= 0 && items[lastIdx]) {
