@@ -216,6 +216,13 @@ export function collectCommitsByTag(
     );
 
   const ranges: TagRange[] = [];
+  const seenHashes = new Set<string>();
+  const dedupeCommits = (commits: RangeCommit[]): RangeCommit[] =>
+    commits.filter((c) => {
+      if (seenHashes.has(c.hash)) return false;
+      seenHashes.add(c.hash);
+      return true;
+    });
   let prevCommit: string | null = null;
   for (const tag of tags) {
     const range = prevCommit ? `${prevCommit}..${tag.commit}` : tag.commit;
@@ -228,10 +235,16 @@ export function collectCommitsByTag(
         tag.commit,
         "--",
       ])?.trim() ?? "";
-    ranges.push({ version: tag.version, date, commits: logRange(range) });
+    ranges.push({
+      version: tag.version,
+      date,
+      commits: dedupeCommits(logRange(range)),
+    });
     prevCommit = tag.commit;
   }
-  const headCommits = logRange(prevCommit ? `${prevCommit}..HEAD` : "HEAD");
+  const headCommits = dedupeCommits(
+    logRange(prevCommit ? `${prevCommit}..HEAD` : "HEAD"),
+  );
   ranges.push({
     version: null,
     date: headCommits[0]?.date ?? "",

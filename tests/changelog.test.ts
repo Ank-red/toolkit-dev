@@ -14,6 +14,7 @@ import {
   runChangelogCli,
   toFlatChangelogEntries,
 } from "../src/changelog.ts";
+import { collectCommitsByTag } from "../src/commitHistory.ts";
 
 function runGitIn(cwd: string, args: string[]): void {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -378,4 +379,38 @@ describe("changelog: マージコミットに付いたタグの区切り", () =>
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("collectCommitsByTag は非線形タグ履歴やバックポートで重複ハッシュが返っても初出タグにのみ帰属させる", () => {
+    const runGit = (args: string[]): string | null => {
+      if (args[0] === "for-each-ref") {
+        return ["v1.0.0\x1fcommit1\x1f", "v2.0.0\x1fcommit2\x1f"].join("\n");
+      }
+      if (args[0] === "log" && args[1] === "-1") {
+        return "2026-12-01";
+      }
+      if (args[0] === "log" && args[1] === "--no-merges") {
+        const range = args[4];
+        if (range === "commit1") {
+          return "aaa1111\x1f2026-12-01\x1fAdd: 初期機能\x1e";
+        }
+        if (range === "commit1..commit2") {
+          return [
+            "bbb2222\x1f2026-12-02\x1fFix: v2 修正\x1e",
+            "aaa1111\x1f2026-12-01\x1fAdd: 初期機能\x1e",
+          ].join("");
+        }
+        if (range === "commit2..HEAD") {
+          return "bbb2222\x1f2026-12-02\x1fFix: v2 修正\x1e";
+        }
+      }
+      return "";
+    };
+
+    const ranges = collectCommitsByTag(runGit, {
+      includePrereleaseTags: true,
+      limit: 0,
+    });
+    const allHashes = ranges.flatMap((r) => r.commits.map((c) => c.hash));
+    expect(allHashes).toEqual(["bbb2222", "aaa1111"]);
+  });
 });
