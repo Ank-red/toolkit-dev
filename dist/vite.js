@@ -335,12 +335,11 @@ function toFlatChangelogEntries(releases) {
 // src/readme.ts
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path2 from "node:path";
+
+// src/readmeInline.ts
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
 var FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
-var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
-var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 var MAX_INLINE_DEPTH = 8;
-var MAX_BLOCK_DEPTH = 8;
 function escapeHtml(text) {
   return text
     .replace(/&/g, "&amp;")
@@ -854,6 +853,11 @@ function allocateHeadingId(plainText, usedIds) {
   usedIds.add(unique);
   return unique;
 }
+
+// src/readme.ts
+var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
+var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
+var MAX_BLOCK_DEPTH = 8;
 function splitTableRow(line) {
   let trimmed = line.trim();
   if (trimmed.startsWith("|")) trimmed = trimmed.slice(1);

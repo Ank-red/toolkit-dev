@@ -1,4 +1,17 @@
 export {
+  EXCLUDED_ARCHITECTURE_DIRS,
+  generateArchitectureMarkdown,
+  MAX_MERMAID_MODULE_NODES,
+  MAX_RECOMMENDED_FILE_LINES,
+  runArchitectureCli,
+  type ArchitectureMetrics,
+  type GenerateArchitectureOptions,
+  type GenerateArchitectureResult,
+  type PublicFunctionEntry,
+  type PublicTypeEntry,
+  type ScannedModule,
+} from "./src/architecture.ts";
+export {
   CATEGORY_RULES,
   CATEGORY_TITLES,
   classifyCommitSubject,
@@ -106,10 +119,58 @@ export {
   type ReleaseOptions,
 } from "./src/release.ts";
 export {
+  AES_GCM_IV_LENGTH,
+  base64ToBytes,
+  base64UrlToBytes,
+  bytesToBase64,
+  bytesToBase64Url,
+  constantTimeEqual,
+  decryptAesGcmBytes,
+  decryptAesGcmText,
+  DEFAULT_PBKDF2_ITERATIONS,
+  DEFAULT_PBKDF2_SALT_LENGTH,
+  derivePbkdf2Bytes,
+  derivePbkdf2Key,
+  encryptAesGcm,
+  type AesGcmEncryptedPayload,
+  type AesGcmOptions,
+  type Pbkdf2DeriveOptions,
+} from "./src/crypto.ts";
+export {
   assertValidPreTag,
   compareSemver,
   PRE_TAG_PATTERN,
 } from "./src/semver.ts";
+export {
+  decodeCssEscapes,
+  inspectCustomCss,
+  MAX_CUSTOM_CSS_LENGTH,
+  sanitizeCustomCss,
+  stripCssComments,
+  type SanitizeCssOptions,
+  type SanitizeCssReport,
+} from "./src/sanitizeCss.ts";
+export {
+  FORBIDDEN_OBJECT_KEYS,
+  isDisallowedIpv4Octets,
+  isDisallowedIpv6,
+  isDisallowedRemoteHost,
+  isSafePlainRecord,
+  normalizeSecureRemoteOrigin,
+  sanitizeExternalHttpUrl,
+} from "./src/security.ts";
+export {
+  assertStructuredCloneable,
+  createMemoryStorage,
+  createProxyTrapMock,
+  createTempDirTracker,
+  mockFetchSequence,
+  withTempDir,
+  type FetchMockHandler,
+  type MockFetchController,
+  type RecordedFetchCall,
+  type TempDirTracker,
+} from "./src/testing.ts";
 export {
   formatReleaseNotes,
   generateReleaseNotesFromGit,

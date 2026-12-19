@@ -189,12 +189,168 @@ declare const __APP_README_HTML__: string;
 declare const __APP_README_TOC__: AppReadmeTocItem[];
 `;
 
+const SECURITY_DTS = `/** プロトタイプ汚染を引き起こす危険なオブジェクトキー集合 */
+export declare const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string>;
+
+/** 値がプロトタイプ汚染キーを含まない安全なプレーンレコードかどうかを判定する */
+export declare function isSafePlainRecord(
+  value: unknown,
+): value is Record<string, unknown>;
+
+/** 外部由来 URL が安全な \`http:\` / \`https:\` URL か検証し、正規化済み URL 文字列を返す */
+export declare function sanitizeExternalHttpUrl(
+  rawUrl: unknown,
+): string | undefined;
+
+/** IPv4 アドレスの 4 オクテットが禁止帯域かどうかを判定する */
+export declare function isDisallowedIpv4Octets(
+  octets: [number, number, number, number],
+): boolean;
+
+/** IPv6 アドレスが禁止帯域かどうかを判定する */
+export declare function isDisallowedIpv6(address: string): boolean;
+
+/** 外部通信先のホスト名が禁止宛先かどうかを判定する */
+export declare function isDisallowedRemoteHost(hostname: string): boolean;
+
+/** リモートサービス URL を検証し、\`https://host\` 形式のオリジン文字列へ正規化する */
+export declare function normalizeSecureRemoteOrigin(
+  endpoint: string,
+  serviceLabel?: string,
+): string;
+`;
+
+const CRYPTO_DTS = `/** PBKDF2-HMAC-SHA-256 の既定反復回数 */
+export declare const DEFAULT_PBKDF2_ITERATIONS: number;
+
+/** AES-256-GCM の既定 IV バイト長（96 bit） */
+export declare const AES_GCM_IV_LENGTH: number;
+
+/** PBKDF2 既定ソルトバイト長（128 bit） */
+export declare const DEFAULT_PBKDF2_SALT_LENGTH: number;
+
+/** PBKDF2 鍵導出オプション */
+export interface Pbkdf2DeriveOptions {
+  iterations?: number;
+  lengthBits?: 128 | 192 | 256;
+}
+
+/** AES-256-GCM 暗号化結果ペイロード（Base64URL エンコード文字列） */
+export interface AesGcmEncryptedPayload {
+  alg: "A256GCM";
+  iv: string;
+  ciphertext: string;
+  salt?: string;
+  iterations?: number;
+}
+
+/** AES-256-GCM 暗号化・復号オプション */
+export interface AesGcmOptions {
+  additionalData?: Uint8Array;
+  iterations?: number;
+}
+
+/** バイト列を標準 Base64 文字列へエンコードする */
+export declare function bytesToBase64(bytes: Uint8Array): string;
+
+/** 標準 Base64 文字列をバイト列へデコードする */
+export declare function base64ToBytes(base64: string): Uint8Array;
+
+/** バイト列を Base64URL（パディングなし）文字列へエンコードする */
+export declare function bytesToBase64Url(bytes: Uint8Array): string;
+
+/** Base64URL 文字列をバイト列へデコードする */
+export declare function base64UrlToBytes(base64Url: string): Uint8Array;
+
+/** 2 つの文字列またはバイト列を定数時間で比較する */
+export declare function constantTimeEqual(
+  a: string | Uint8Array,
+  b: string | Uint8Array,
+): boolean;
+
+/** PBKDF2-HMAC-SHA-256 を用いてパスワードとソルトから AES-GCM 用の CryptoKey を導出する */
+export declare function derivePbkdf2Key(
+  password: string,
+  salt: Uint8Array,
+  options?: Pbkdf2DeriveOptions,
+): Promise<CryptoKey>;
+
+/** PBKDF2-HMAC-SHA-256 を用いてパスワードから生のバイト列を導出する */
+export declare function derivePbkdf2Bytes(
+  password: string,
+  salt: Uint8Array,
+  options?: Pbkdf2DeriveOptions,
+): Promise<Uint8Array>;
+
+/** AES-256-GCM で文字列またはバイト列を暗号化する */
+export declare function encryptAesGcm(
+  plaintext: string | Uint8Array,
+  keyOrPassword: CryptoKey | string,
+  options?: AesGcmOptions,
+): Promise<AesGcmEncryptedPayload>;
+
+/** AES-256-GCM ペイロードを復号してバイト列を返す */
+export declare function decryptAesGcmBytes(
+  payload: AesGcmEncryptedPayload,
+  keyOrPassword: CryptoKey | string,
+  options?: AesGcmOptions,
+): Promise<Uint8Array>;
+
+/** AES-256-GCM ペイロードを復号して UTF-8 文字列を返す */
+export declare function decryptAesGcmText(
+  payload: AesGcmEncryptedPayload,
+  keyOrPassword: CryptoKey | string,
+  options?: AesGcmOptions,
+): Promise<string>;
+`;
+
+const SANITIZE_CSS_DTS = `/** カスタム CSS の最大許容長（文字数） */
+export declare const MAX_CUSTOM_CSS_LENGTH: number;
+
+/** \`sanitizeCustomCss\` のオプション */
+export interface SanitizeCssOptions {
+  maxLength?: number;
+  allowHttpsUrls?: boolean;
+}
+
+/** \`inspectCustomCss\` の診断結果 */
+export interface SanitizeCssReport {
+  css: string;
+  truncated: boolean;
+  blockedReasons: string[];
+}
+
+/** CSS コメントを安全に除去する */
+export declare function stripCssComments(css: string): string;
+
+/** CSS エスケープシーケンスを復号する */
+export declare function decodeCssEscapes(css: string): string;
+
+/** カスタム CSS をサニタイズし、結果と遮断理由の詳細レポートを返す */
+export declare function inspectCustomCss(
+  rawCss: string,
+  options?: SanitizeCssOptions,
+): SanitizeCssReport;
+
+/** カスタム CSS をサニタイズし、安全な CSS 文字列のみを返す */
+export declare function sanitizeCustomCss(
+  rawCss: string,
+  options?: SanitizeCssOptions,
+): string;
+`;
+
 /** 出力対象のファイル名一覧 */
 export const EXPORT_ARTIFACT_FILES = [
   "vite.js",
   "vite.d.ts",
   "readme.js",
   "readme.d.ts",
+  "security.js",
+  "security.d.ts",
+  "crypto.js",
+  "crypto.d.ts",
+  "sanitizeCss.js",
+  "sanitizeCss.d.ts",
   "env.d.ts",
 ] as const;
 
@@ -241,6 +397,9 @@ export async function buildNodeCompatibleExports(
       entrypoints: [
         path.resolve(root, "src", "vite.ts"),
         path.resolve(root, "src", "readme.ts"),
+        path.resolve(root, "src", "security.ts"),
+        path.resolve(root, "src", "crypto.ts"),
+        path.resolve(root, "src", "sanitizeCss.ts"),
       ],
       outdir: targetDir,
       target: "node",
@@ -254,7 +413,13 @@ export async function buildNodeCompatibleExports(
       throw new Error(`ESM エクスポートのビルドに失敗しました:\n${detail}`);
     }
 
-    for (const jsName of ["vite.js", "readme.js"] as const) {
+    for (const jsName of [
+      "vite.js",
+      "readme.js",
+      "security.js",
+      "crypto.js",
+      "sanitizeCss.js",
+    ] as const) {
       const jsPath = path.resolve(targetDir, jsName);
       const normalized = normalizeBuiltSource(readFileSync(jsPath, "utf8"));
       assertNodeSafeBundle(jsName, normalized);
@@ -263,6 +428,17 @@ export async function buildNodeCompatibleExports(
 
     writeFileSync(path.resolve(targetDir, "vite.d.ts"), VITE_DTS, "utf8");
     writeFileSync(path.resolve(targetDir, "readme.d.ts"), README_DTS, "utf8");
+    writeFileSync(
+      path.resolve(targetDir, "security.d.ts"),
+      SECURITY_DTS,
+      "utf8",
+    );
+    writeFileSync(path.resolve(targetDir, "crypto.d.ts"), CRYPTO_DTS, "utf8");
+    writeFileSync(
+      path.resolve(targetDir, "sanitizeCss.d.ts"),
+      SANITIZE_CSS_DTS,
+      "utf8",
+    );
     writeFileSync(path.resolve(targetDir, "env.d.ts"), ENV_DTS, "utf8");
 
     if (shouldFormat) {
