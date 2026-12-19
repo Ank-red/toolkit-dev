@@ -1,0 +1,170 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import {
+  generateArchitectureMarkdown,
+  runArchitectureCli,
+} from "../src/architecture.ts";
+import { withTempDir } from "../src/testing.ts";
+
+describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () => {
+  test("TS/Rust モジュール解析・Mermaid 依存図・型/関数/Tauri コマンド抽出・除外ディレクトリ・manual ブロック保持が機能する", async () => {
+    await withTempDir("ank-arch-test-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      mkdirSync(path.join(dir, "src-tauri", "src"), { recursive: true });
+      mkdirSync(path.join(dir, "node_modules", "pkg"), { recursive: true });
+      mkdirSync(path.join(dir, "dist"), { recursive: true });
+      mkdirSync(path.join(dir, "README"), { recursive: true });
+
+      // 除外ディレクトリ配下のファイルは含まれないこと
+      writeFileSync(
+        path.join(dir, "node_modules", "pkg", "index.js"),
+        "export function ignored() {}\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "dist", "bundle.js"),
+        "export function ignoredDist() {}\n",
+        "utf8",
+      );
+
+      writeFileSync(
+        path.join(dir, "src", "types.ts"),
+        [
+          "/** 共通型定義モジュール */",
+          "/** 操作イベント */",
+          "export type ActionEvent =",
+          '  | { kind: "start"; id: string }',
+          '  | { kind: "stop"; reason: string };',
+          "",
+          "export interface UndocumentedConfig {",
+          "  flag: boolean;",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      writeFileSync(
+        path.join(dir, "src", "app.ts"),
+        [
+          "/** アプリ本体エントリ */",
+          'import type { ActionEvent } from "./types.ts";',
+          "/** イベントを処理する */",
+          "export function handleEvent(ev: ActionEvent): string {",
+          "  return ev.kind;",
+          "}",
+          "export function undocumentedHelper(): void {}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      writeFileSync(
+        path.join(dir, "src-tauri", "src", "main.rs"),
+        [
+          "//! Tauri バックエンドエントリ",
+          "/// アプリ状態",
+          "pub struct AppState {",
+          "    pub ready: bool,",
+          "}",
+          "/// 処理ステータス",
+          "pub enum RunStatus {",
+          "    Idle,",
+          "    Running,",
+          "}",
+          "/// バージョンを取得する",
+          "#[tauri::command]",
+          "pub fn get_version() -> String {",
+          '    "1.0.0".to_string()',
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // 既存 manual ブロック
+      const archPath = path.join(dir, "README", "ARCHITECTURE.md");
+      writeFileSync(
+        archPath,
+        [
+          "# old",
+          "<!-- manual:start -->",
+          "## 手動設計メモ",
+          "ここは再生成後も必ず保持される。",
+          "<!-- manual:end -->",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const result = generateArchitectureMarkdown({ dir });
+      expect(existsSync(result.outputFile)).toBe(true);
+      expect(result.markdown).not.toContain("node_modules/pkg/index.js");
+      expect(result.markdown).not.toContain("dist/bundle.js");
+      expect(result.markdown).toContain("src/types.ts");
+      expect(result.markdown).toContain("src/app.ts");
+      expect(result.markdown).toContain("src-tauri/src/main.rs");
+      expect(result.markdown).toContain("n_src_app_ts --> n_src_types_ts");
+      expect(result.markdown).toContain("discriminated-union");
+      expect(result.markdown).toContain("ActionEvent");
+      expect(result.markdown).toContain("pub struct");
+      expect(result.markdown).toContain("AppState");
+      expect(result.markdown).toContain("pub enum");
+      expect(result.markdown).toContain("RunStatus");
+      expect(result.markdown).toContain("tauri-command");
+      expect(result.markdown).toContain("get_version");
+      expect(result.markdown).toContain("ここは再生成後も必ず保持される。");
+      expect(result.metrics.undocumentedExports.map((u) => u.name)).toEqual([
+        "UndocumentedConfig",
+        "undocumentedHelper",
+      ]);
+
+      // --check は差分なしなら正常終了
+      expect(() => runArchitectureCli(["--dir", dir, "--check"])).not.toThrow();
+
+      // 手動で外枠を崩すと --check は非ゼロ相当の例外を送出する
+      writeFileSync(
+        archPath,
+        readFileSync(archPath, "utf8").replace("src/app.ts", "src/stale.ts"),
+        "utf8",
+      );
+      expect(() => runArchitectureCli(["--dir", dir, "--check"])).toThrow(
+        /差分があります/,
+      );
+    });
+  });
+
+  test("ノード数過多時は Mermaid 図をレイヤー集約へ切り替え、800 行超ファイルを警告する", async () => {
+    await withTempDir("ank-arch-agg-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      mkdirSync(path.join(dir, "scripts"), { recursive: true });
+
+      const bigLines = Array.from(
+        { length: 805 },
+        (_, i) => `// line ${i + 1}`,
+      );
+      writeFileSync(
+        path.join(dir, "src", "huge.ts"),
+        bigLines.join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "scripts", "build.ts"),
+        'import "../src/huge.ts";\n',
+        "utf8",
+      );
+
+      const result = generateArchitectureMarkdown({
+        dir,
+        maxMermaidNodes: 1,
+        maxFileLines: 800,
+      });
+
+      expect(result.markdown).toContain("レイヤー単位に集約して表示");
+      expect(result.markdown).toContain('n_scripts["scripts (1)"]');
+      expect(result.markdown).toContain('n_src["src (1)"]');
+      expect(result.markdown).toContain("n_scripts --> n_src");
+      expect(result.metrics.oversizedFiles).toEqual([
+        { relPath: "src/huge.ts", lines: 805 },
+      ]);
+      expect(result.markdown).toContain("`src/huge.ts`: **805** 行");
+    });
+  });
+});
