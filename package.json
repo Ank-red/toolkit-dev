@@ -17,7 +17,8 @@
     "ank-context": "src/context.ts",
     "ank-release-notes": "src/releaseNotes.ts",
     "ank-changelog": "src/changelog.ts",
-    "ank-ci-release": "src/ciRelease.ts"
+    "ank-ci-release": "src/ciRelease.ts",
+    "ank-architecture": "src/architecture.ts"
   },
   "files": [
     "cli.ts",
@@ -40,7 +41,21 @@
     "./releaseNotes": "./src/releaseNotes.ts",
     "./changelog": "./src/changelog.ts",
     "./context": "./src/context.ts",
+    "./architecture": "./src/architecture.ts",
+    "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
+    "./security": {
+      "types": "./dist/security.d.ts",
+      "default": "./dist/security.js"
+    },
+    "./crypto": {
+      "types": "./dist/crypto.d.ts",
+      "default": "./dist/crypto.js"
+    },
+    "./sanitizeCss": {
+      "types": "./dist/sanitizeCss.d.ts",
+      "default": "./dist/sanitizeCss.js"
+    },
     "./readme": {
       "types": "./dist/readme.d.ts",
       "default": "./dist/readme.js"

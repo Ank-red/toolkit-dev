@@ -374,7 +374,13 @@ describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検
       forbidBunGlobal: true,
     });
     expect(verified.files).toContain("env.d.ts");
-    expect(verified.runtimeFiles).toEqual(["readme.js", "vite.js"]);
+    expect(verified.runtimeFiles).toEqual([
+      "crypto.js",
+      "readme.js",
+      "sanitizeCss.js",
+      "security.js",
+      "vite.js",
+    ]);
 
     // 生成済み ESM モジュールがそのまま動的 import で動作することも確認
     const distReadme = (await import(
