@@ -333,7 +333,7 @@ flowchart LR
 | `function` | `export function readCurrentVersion(targets: DetectedVersionTargets): string`                                                                                    | `src/versionFiles.ts`      | 検出済みターゲットから現在の基準バージョンを読み取る（package.json 優先、無ければ Cargo.toml）                           |
 | `function` | `export function resolveCargoLockPath( cwd: string, cargoDir: string \| null, ): string \| null`                                                                 | `src/versionFiles.ts`      | Cargo.lock の場所を解決する（cargoDir/Cargo.lock 優先、無ければ Cargo Workspace ルート cwd/Cargo.lock へフォールバック） |
 | `function` | `export function extractAppMeta( packageJson: Record<string, unknown>, overrides: Partial<AppMeta> =`                                                            | `src/vite.ts`              | package.json から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する                                                    |
-| `function` | `export function createAppDefines( options: CreateAppDefinesOptions, ): Record<string, string>`                                                                  | `src/vite.ts`              | Vite の define オプションへそのまま展開できる _*APP**__ 定数マップを生成する                                             |
+| `function` | `export function createAppDefines( options: CreateAppDefinesOptions, ): Record<string, string>`                                                                  | `src/vite.ts`              | Vite の define オプションへそのまま展開できる _\*APP**__ 定数マップを生成する                                            |
 
 ## 5. 品質メトリクス
 
