@@ -152,15 +152,19 @@ cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェク
 
 ### バージョン更新のコマンド早見表
 
-| 現在              | コマンド                        | 結果          |
-| :---------------- | :------------------------------ | :------------ |
-| `1.0.0-pre.3`     | `bun run release pre --no-push` | `1.0.0-pre.4` |
-| `1.3.2-pre.6`     | `bun run release minor --pre`   | `1.4.0-pre.1` |
-| `0.1.1-pre.3`     | `bun run release major --pre`   | `1.0.0-pre.1` |
-| `1.0.0-pre.4`     | `bun run release patch`         | `1.0.0`       |
-| `1.0.0`（未タグ） | `bun run release release`       | タグ `v1.0.0` |
+| 現在              | コマンド                        | 結果                                  |
+| :---------------- | :------------------------------ | :------------------------------------ |
+| `1.0.0-pre.3`     | `bun run release pre --no-push` | `1.0.0-pre.4`（コミットのみ）         |
+| `1.3.2-pre.6`     | `bun run release minor --pre`   | `1.4.0-pre.1`（コミット＆push）       |
+| `0.1.1-pre.3`     | `bun run release major --pre`   | `1.0.0-pre.1`（コミット＆push）       |
+| `1.0.0-pre.4`     | `bun run release patch`         | `1.0.0`（コミット＆push）             |
+| `1.0.0-pre.3`     | `bun run release pre --tag`     | `1.0.0-pre.4`＋注釈付きタグ原子的送信 |
+| `1.0.0`（未タグ） | `bun run release release`       | タグ `v1.0.0`（原子的 push）          |
 
 - `--pre` は `major` / `minor` / `patch` の繰り上げ先を `-<識別子>.1` のプレリリースとして開始します（識別子は `--pre-tag` → 現在の識別子 → `pre` の順）。
+- `--tag` はバージョン更新コミット作成後に注釈付きタグも即時作成します。`--no-push` 未指定時は `git push --atomic origin HEAD vX` でコミットとタグを原子的に push します（`release` サブコマンドとの併用は不可）。
+- **通常の統合 CI 運用（1 回完結フロー）**: `bun run release pre --no-push` 等で作成した更新コミットを PR で `prime` へマージすると、`ci-release` が自動でタグ作成・GitHub Release 公開・レジストリ公開まで完了するため、手動の `bun run release release` は不要です。
+- 統合 CI を導入していない場合や既存コミットへ後からタグ付けする場合のみ `bun run release release` を使用してください（push 時はコミットとタグを `--atomic` で送信）。
 - `package.json`・`src-tauri/tauri.conf.json`・`Cargo.toml`・`Cargo.lock`・`README/CHANGELOG.md` を一括で更新し、`Dev: バージョンを vX へ更新` コミットを作成します。PR 経由で進める場合は `--no-push` を付けます。
 
 ### リリースノートの範囲とノイズ除外

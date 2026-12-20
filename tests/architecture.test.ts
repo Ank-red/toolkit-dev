@@ -5,6 +5,7 @@ import {
   generateArchitectureMarkdown,
   runArchitectureCli,
 } from "../src/architecture.ts";
+import { cleanDocLine } from "../src/architectureFormat.ts";
 import { withTempDir } from "../src/testing.ts";
 
 describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () => {
@@ -165,6 +166,94 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
         { relPath: "src/huge.ts", lines: 805 },
       ]);
       expect(result.markdown).toContain("`src/huge.ts`: **805** 行");
+    });
+  });
+
+  test("dist-playground と dist-site 配下のファイルが解析対象から除外される", async () => {
+    await withTempDir("ank-arch-excluded-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      mkdirSync(path.join(dir, "dist-playground"), { recursive: true });
+      mkdirSync(path.join(dir, "dist-site", "assets"), { recursive: true });
+
+      writeFileSync(
+        path.join(dir, "src", "entry.ts"),
+        "/** エントリポイント */\nexport function run(): void {}\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "dist-playground", "app.js"),
+        "export function ignoredPlayground() {}\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "dist-site", "assets", "bundle.js"),
+        "export function ignoredSite() {}\n",
+        "utf8",
+      );
+
+      const result = generateArchitectureMarkdown({ dir });
+      expect(result.markdown).toContain("src/entry.ts");
+      expect(result.markdown).not.toContain("dist-playground");
+      expect(result.markdown).not.toContain("dist-site");
+      expect(result.metrics.totalModules).toBe(1);
+    });
+  });
+
+  test("cleanDocLine はエスケープ済みバッククォートを正規化し、偶数時は保持・奇数時のみ除去と記号エスケープを行う", () => {
+    expect(cleanDocLine("/** \\`__APP_VERSION__\\` を返す */")).toBe(
+      "`__APP_VERSION__` を返す",
+    );
+    expect(cleanDocLine(" * `__APP_VERSION__` と `__APP_*__` の説明")).toBe(
+      "`__APP_VERSION__` と `__APP_*__` の説明",
+    );
+    expect(cleanDocLine(" * `__APP_VERSION__ の未閉じ説明")).toBe(
+      "\\_\\_APP\\_VERSION\\_\\_ の未閉じ説明",
+    );
+    expect(cleanDocLine(" * `__APP_*__ 未閉じ")).toBe(
+      "\\_\\_APP\\_\\*\\_\\_ 未閉じ",
+    );
+  });
+
+  test("`__APP_VERSION__` や __APP_*__ を含む doc コメントから生成した ARCHITECTURE.md が bun fmt と --check で完全一致する", async () => {
+    await withTempDir("ank-arch-fmt-idempotent-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+
+      writeFileSync(
+        path.join(dir, "src", "defines.ts"),
+        [
+          "/** Vite 向け `__APP_*__` および `__APP_VERSION__` 定義モジュール */",
+          "/** `__APP_VERSION__` 定数を格納する設定 */",
+          "export interface AppDefineOptions {",
+          "  version: string;",
+          "}",
+          "/** 未クォート __APP_*__ を含む説明 */",
+          "export function createQuoted(): string {",
+          '  return "ok";',
+          "}",
+          "/** \\`__APP_TITLE__\\` と未閉じ `__APP_NAME__ の説明 */",
+          "export function createMixed(): string {",
+          '  return "mixed";',
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const result = generateArchitectureMarkdown({ dir });
+      expect(result.markdown).toContain("`__APP_VERSION__`");
+      expect(result.markdown).toContain("`__APP_*__`");
+      expect(result.markdown).toContain("\\_\\_APP\\_NAME\\_\\_");
+
+      const fmtCheck = Bun.spawnSync(
+        ["bun", "fmt", "--no-script", "--check", result.outputFile],
+        {
+          cwd: dir,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      expect(fmtCheck.exitCode).toBe(0);
+
+      expect(() => runArchitectureCli(["--dir", dir, "--check"])).not.toThrow();
     });
   });
 });

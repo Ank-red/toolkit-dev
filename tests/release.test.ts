@@ -26,6 +26,11 @@ import {
   runRelease,
   runReleaseCli,
 } from "../src/release.ts";
+import {
+  formatBumpCompletionMessages,
+  listDirtyWorkingTreePaths,
+  parsePorcelainStatusZ,
+} from "../src/releaseGit.ts";
 
 function runGitIn(cwd: string, args: string[]): string {
   const proc = Bun.spawnSync(["git", ...args], {
@@ -892,5 +897,275 @@ version = "1.2.3"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("release: Fail-Closed 作業ツリー汚染ガード・--tag・原子的 push", () => {
+  test("parsePorcelainStatusZ は R/C の移動元トークン・先頭空白付き行・未追跡ファイルを正確にパースする", () => {
+    const raw =
+      " M src/app.ts\0" +
+      "R  src/new-name.ts\0src/old-name.ts\0" +
+      "C  docs/copy.md\0docs/orig.md\0" +
+      "?? temp/untracked.txt\0";
+    expect(parsePorcelainStatusZ(raw)).toEqual([
+      "docs/copy.md",
+      "docs/orig.md",
+      "src/app.ts",
+      "src/new-name.ts",
+      "src/old-name.ts",
+      "temp/untracked.txt",
+    ]);
+  });
+
+  test("preflight 実行で未コミット変更が残った場合は Fail-Closed で停止し、対象外ファイルを勝手に削除しない", () => {
+    const dir = createTempRepo("toolkit-dev-preflight-dirty-");
+    try {
+      const strayPath = path.join(dir, "generated", "stray.txt");
+      writeFileSync(
+        path.join(dir, "dirty-preflight.ts"),
+        [
+          'import { mkdirSync, writeFileSync } from "node:fs";',
+          'mkdirSync("generated", { recursive: true });',
+          'writeFileSync("generated/stray.txt", "dirty\\n", "utf8");',
+        ].join("\n"),
+        "utf8",
+      );
+      const originalPkg = `${JSON.stringify(
+        {
+          name: "preflight-dirty-pkg",
+          version: "1.0.0",
+          toolkitDev: {
+            release: {
+              preflight: [["bun", "run", "./dirty-preflight.ts"]],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/generated\/stray\.txt/);
+
+      expect(existsSync(strayPath)).toBe(true);
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(listDirtyWorkingTreePaths(dir)).toEqual(["generated/stray.txt"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("post-bump 検証で filesToStage 外ファイルが変更された場合はエラー停止し、package.json をロールバックしつつ対象外ファイルは保持する", () => {
+    const dir = createTempRepo("toolkit-dev-postbump-dirty-");
+    try {
+      const strayPath = path.join(dir, "extra.txt");
+      writeFileSync(
+        path.join(dir, "dirty-check.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync("extra.txt", "side-effect\\n", "utf8");\n',
+        "utf8",
+      );
+      const originalPkg = `${JSON.stringify(
+        {
+          name: "postbump-dirty-pkg",
+          version: "1.0.0",
+          scripts: {
+            check: "bun run ./dirty-check.ts",
+          },
+          toolkitDev: {
+            release: {
+              preflight: [],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`;
+      writeFileSync(path.join(dir, "package.json"), originalPkg, "utf8");
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/extra\.txt/);
+
+      // package.json は元の内容へロールバックされ、対象外ファイルは勝手に消されない
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        originalPkg,
+      );
+      expect(existsSync(strayPath)).toBe(true);
+      expect(listDirtyWorkingTreePaths(dir)).toEqual(["extra.txt"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("pre --tag --no-push はローカルにコミットと注釈付きタグを作成し、既存タグ重複や release --tag 併用は事前エラー拒否する", () => {
+    const dir = createTempRepo("toolkit-dev-pre-tag-local-");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify({ name: "tag-local-pkg", version: "1.0.0" }, null, 2)}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runReleaseCli(["release", "--tag", "--dry-run", "--cwd", dir]),
+      ).toThrow(/--tag は major \/ minor \/ patch \/ pre/);
+
+      runReleaseCli([
+        "pre",
+        "--tag",
+        "--no-push",
+        "--skip-check",
+        "--cwd",
+        dir,
+      ]);
+      expect(runGitIn(dir, ["tag", "-l", "v1.0.1-pre.1"])).toBe("v1.0.1-pre.1");
+      expect(runGitIn(dir, ["log", "-1", "--pretty=%s"])).toBe(
+        "Dev: バージョンを v1.0.1-pre.1 へ更新",
+      );
+      expect(runGitIn(dir, ["status", "--porcelain"])).toBe("");
+
+      // 次のバージョン予定タグ v1.0.1-pre.2 を先に作っておくと事前エラーで停止する
+      runGitIn(dir, ["tag", "-a", "v1.0.1-pre.2", "-m", "Pre-existing"]);
+      const beforePkg = readFileSync(path.join(dir, "package.json"), "utf8");
+      const beforeHead = runGitIn(dir, ["rev-parse", "HEAD"]);
+      expect(() =>
+        runRelease({
+          command: "pre",
+          cwd: dir,
+          tag: true,
+          dryRun: false,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).toThrow(/タグ v1\.0\.1-pre\.2 は既に存在します/);
+
+      expect(readFileSync(path.join(dir, "package.json"), "utf8")).toBe(
+        beforePkg,
+      );
+      expect(runGitIn(dir, ["rev-parse", "HEAD"])).toBe(beforeHead);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("pre --tag と release が bare remote へコミットと注釈付きタグを --atomic で push する", () => {
+    const remoteDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-atomic-r-"));
+    const dir = createTempRepo("toolkit-dev-atomic-");
+    try {
+      runGitIn(remoteDir, ["init", "--bare"]);
+
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify({ name: "atomic-pkg", version: "1.0.0" }, null, 2)}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+      runGitIn(dir, ["remote", "add", "origin", remoteDir]);
+      runGitIn(dir, ["push", "-u", "origin", "main"]);
+
+      // 1. pre --tag でコミットとタグを同時 push
+      runReleaseCli(["pre", "--tag", "--skip-check", "--cwd", dir]);
+      const localHeadAfterPre = runGitIn(dir, ["rev-parse", "HEAD"]);
+      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/main"])).toBe(
+        localHeadAfterPre,
+      );
+      expect(runGitIn(remoteDir, ["tag", "-l", "v1.0.1-pre.1"])).toBe(
+        "v1.0.1-pre.1",
+      );
+
+      // 2. リモートに次タグが既にある場合、pre --tag はバンプ前に停止
+      runGitIn(dir, ["tag", "-a", "v1.0.1-pre.2", "-m", "Remote pre-tag"]);
+      runGitIn(dir, ["push", "origin", "v1.0.1-pre.2"]);
+      runGitIn(dir, ["tag", "-d", "v1.0.1-pre.2"]);
+      expect(() =>
+        runRelease({
+          command: "pre",
+          cwd: dir,
+          tag: true,
+          dryRun: false,
+          skipCheck: true,
+          noPush: false,
+        }),
+      ).toThrow(/リモート origin にタグ v1\.0\.1-pre\.2 は既に存在します/);
+      expect(runGitIn(dir, ["rev-parse", "HEAD"])).toBe(localHeadAfterPre);
+
+      // 3. 通常の patch（タグ無し）→ release サブコマンドで --atomic push
+      runRelease({
+        command: "patch",
+        cwd: dir,
+        dryRun: false,
+        skipCheck: true,
+        noPush: true,
+      });
+      const localHeadAfterPatch = runGitIn(dir, ["rev-parse", "HEAD"]);
+      runRelease({
+        command: "release",
+        cwd: dir,
+        dryRun: false,
+        skipCheck: true,
+        noPush: false,
+      });
+      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/main"])).toBe(
+        localHeadAfterPatch,
+      );
+      expect(runGitIn(remoteDir, ["tag", "-l", "v1.0.1"])).toBe("v1.0.1");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(remoteDir, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("formatBumpCompletionMessages が tagged / noPush / prime 分岐に応じた正確な案内を返す", () => {
+    const noTagDevelop = formatBumpCompletionMessages({
+      nextVersion: "1.0.1-pre.1",
+      branch: "develop",
+      tagged: false,
+      noPush: true,
+    }).join("\n");
+    expect(noTagDevelop).toContain("ci-release");
+    expect(noTagDevelop).toContain("不要");
+
+    const taggedPrimePushed = formatBumpCompletionMessages({
+      nextVersion: "1.0.1",
+      branch: "prime",
+      tagged: true,
+      noPush: false,
+    }).join("\n");
+    expect(taggedPrimePushed).toContain("原子的");
+    expect(taggedPrimePushed).toContain("v1.0.1");
+
+    const taggedDevelopNoPush = formatBumpCompletionMessages({
+      nextVersion: "1.0.1-pre.2",
+      branch: "develop",
+      tagged: true,
+      noPush: true,
+    }).join("\n");
+    expect(taggedDevelopNoPush).toContain(
+      "git push --atomic origin HEAD v1.0.1-pre.2",
+    );
+    expect(taggedDevelopNoPush).toContain("ci-release");
   });
 });

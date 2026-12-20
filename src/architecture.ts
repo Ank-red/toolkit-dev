@@ -17,6 +17,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import {
+  buildMermaidGraph,
+  cleanDocLine,
+  escapeMarkdownCell,
+  extractManualBlock,
+  formatMarkdownWithBunFmt,
+  MANUAL_END_MARKER,
+  MANUAL_START_MARKER,
+} from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 
 /** 走査から除外するディレクトリ名集合 */
@@ -24,6 +33,8 @@ export const EXCLUDED_ARCHITECTURE_DIRS: ReadonlySet<string> = new Set([
   "node_modules",
   "target",
   "dist",
+  "dist-playground",
+  "dist-site",
   "build",
   ".svelte-kit",
   ".svelte-check",
@@ -52,11 +63,6 @@ const SOURCE_EXTENSIONS = new Set([
   ".cjs",
   ".rs",
 ]);
-
-/** 手動記述保護ブロック開始マーカー */
-const MANUAL_START_MARKER = "<!-- manual:start -->";
-/** 手動記述保護ブロック終了マーカー */
-const MANUAL_END_MARKER = "<!-- manual:end -->";
 
 /** 公開型カタログの 1 項目 */
 export interface PublicTypeEntry {
@@ -193,17 +199,6 @@ function collectSourceFiles(
     }
     results.push(rel);
   }
-}
-
-function cleanDocLine(raw: string): string {
-  return raw
-    .replace(/^\s*\/\*\*\s?/, "")
-    .replace(/\*\/\s*$/, "")
-    .replace(/^\s*\*+\s?/, "")
-    .replace(/^\s*\/\/[!/]\s?/, "")
-    .replace(/`/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
 }
 
 function extractLeadingSummary(
@@ -495,77 +490,6 @@ function parseRustModule(
   };
 }
 
-function sanitizeMermaidId(raw: string): string {
-  return `n_${raw.replace(/[^A-Za-z0-9_]/g, "_")}`;
-}
-
-function escapeMarkdownCell(text: string): string {
-  return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
-}
-
-function buildMermaidGraph(
-  modules: readonly ScannedModule[],
-  maxMermaidNodes: number,
-): string {
-  const lines: string[] = ["```mermaid", "flowchart LR"];
-  const aggregateByLayer = modules.length > maxMermaidNodes;
-
-  if (aggregateByLayer) {
-    const layers = Array.from(new Set(modules.map((m) => m.layer))).sort();
-    for (const layer of layers) {
-      const count = modules.filter((m) => m.layer === layer).length;
-      lines.push(`  ${sanitizeMermaidId(layer)}["${layer} (${count})"]`);
-    }
-    const edgeSet = new Set<string>();
-    const layerByFile = new Map(modules.map((m) => [m.relPath, m.layer]));
-    for (const mod of modules) {
-      for (const target of mod.imports) {
-        const targetLayer = layerByFile.get(target);
-        if (!targetLayer || targetLayer === mod.layer) continue;
-        edgeSet.add(
-          `  ${sanitizeMermaidId(mod.layer)} --> ${sanitizeMermaidId(targetLayer)}`,
-        );
-      }
-    }
-    const sortedEdges = Array.from(edgeSet).sort();
-    if (sortedEdges.length > 0) {
-      lines.push(...sortedEdges);
-    }
-  } else {
-    for (const mod of modules) {
-      lines.push(`  ${sanitizeMermaidId(mod.relPath)}["${mod.relPath}"]`);
-    }
-    const edges: string[] = [];
-    for (const mod of modules) {
-      for (const target of mod.imports) {
-        edges.push(
-          `  ${sanitizeMermaidId(mod.relPath)} --> ${sanitizeMermaidId(target)}`,
-        );
-      }
-    }
-    edges.sort();
-    if (edges.length > 0) {
-      lines.push(...edges);
-    }
-  }
-
-  lines.push("```");
-  return lines.join("\n");
-}
-
-function extractManualBlock(existingContent: string): string | null {
-  const startMatch = /^<!-- manual:start -->[ \t]*$/m.exec(existingContent);
-  if (!startMatch || startMatch.index === undefined) {
-    return null;
-  }
-  const rest = existingContent.slice(startMatch.index);
-  const endMatch = /^<!-- manual:end -->[ \t]*$/m.exec(rest);
-  if (!endMatch || endMatch.index === undefined) {
-    return null;
-  }
-  return rest.slice(0, endMatch.index + endMatch[0].length);
-}
-
 /**
  * 指定リポジトリを走査し、`README/ARCHITECTURE.md` の内容を生成・出力・検証する
  */
@@ -702,8 +626,10 @@ export function generateArchitectureMarkdown(
 
   const existingContent = existsSync(outputFile)
     ? readFileSync(outputFile, "utf8").replace(/\r\n/g, "\n")
-    : "";
-  const preservedManual = extractManualBlock(existingContent);
+    : null;
+  const preservedManual = existingContent
+    ? extractManualBlock(existingContent)
+    : null;
   sections.push("");
   sections.push(
     preservedManual ??
@@ -714,8 +640,12 @@ export function generateArchitectureMarkdown(
       ].join("\n"),
   );
 
-  const markdown = `${sections.join("\n")}\n`;
-  const hasDiff = existingContent !== markdown;
+  const rawMarkdown = `${sections.join("\n")}\n`;
+  const markdown = formatMarkdownWithBunFmt(rawMarkdown, outputFile, rootDir);
+  const hasDiff =
+    existingContent !== null
+      ? existingContent.replace(/\r\n/g, "\n") !== markdown
+      : true;
 
   if (!options.check) {
     mkdirSync(path.dirname(outputFile), { recursive: true });
