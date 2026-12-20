@@ -3,36 +3,45 @@
  * ANKRED 共通 SemVer リリース自動化ツール (`ank-release`)
  *
  * 使い方:
- *   ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
+ *   ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--tag] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
  *
  * 機能:
- *   1. 未コミット変更の巻き込みを防ぐクリーンツリー検査
+ *   1. 未コミット変更の巻き込みを防ぐクリーンツリー検査（事前検証後・事後整形後の Fail-Closed 検証含む）
  *   2. プロジェクト構成（Bun / Tauri / Pure Rust）に応じた事前検証ゲート自動実行
  *   3. package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml / Cargo.toml / Cargo.lock の一括同期
- *   4. 既存タグ重複チェック・Tauri Updater pubkey 未設定警告・注釈付きタグ作成＆push
+ *   4. 既存タグ重複チェック・Tauri Updater pubkey 未設定警告・注釈付きタグ作成＆原子的 push
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { generateChangelogFile } from "./changelog.ts";
 import { hasHelpFlag, parseCliArgs } from "./cliArgs.ts";
-import { loadToolkitDevConfig, type ReleaseConfig } from "./config.ts";
+import { loadToolkitDevConfig } from "./config.ts";
+import { captureFileSnapshots, restoreFileSnapshots } from "./fileSnapshot.ts";
 import {
-  captureFileSnapshots,
-  type FileSnapshot,
-  restoreFileSnapshots,
-} from "./fileSnapshot.ts";
+  createAnnotatedTag,
+  ensureAttachedBranch,
+  ensureCleanWorkingTree,
+  ensureNoLocalTag,
+  ensureNoRemoteTag,
+  formatBumpCompletionMessages,
+  isGitTracked,
+  listDirtyWorkingTreePaths,
+  normalizePosixPath,
+  pushHead,
+  pushHeadAndTagAtomically,
+  readCurrentBranchOrNull,
+  runCmd,
+  unstageFilesQuietly,
+} from "./releaseGit.ts";
 import {
   assertValidPreTag,
-  type BumpCommand,
   computeNextVersion,
-  type ParsedVersion,
   parseSemver,
   resolveSafeRepoPath,
 } from "./semver.ts";
 import {
   assertConsistentVersions,
-  type DetectedVersionTargets,
   detectVersionTargets,
   readCargoPackageField,
   readCurrentVersion,
@@ -40,6 +49,10 @@ import {
   replaceJsonTopLevelVersion,
   resolveCargoLockPath,
 } from "./versionFiles.ts";
+import type { ReleaseConfig } from "./config.ts";
+import type { FileSnapshot } from "./fileSnapshot.ts";
+import type { BumpCommand, ParsedVersion } from "./semver.ts";
+import type { DetectedVersionTargets } from "./versionFiles.ts";
 
 export {
   assertConsistentVersions,
@@ -60,13 +73,21 @@ export {
 
 /** リリース実行オプション */
 export interface ReleaseOptions {
+  /** 実行するリリースサブコマンド */
   command: BumpCommand;
+  /** 対象リポジトリのルートディレクトリ */
   cwd: string;
+  /** プレリリース識別子（`pre` / `alpha` / `beta` / `rc` 等） */
   preTag?: string;
   /** major / minor / patch の繰り上げ先をプレリリース（`-<tag>.1`）として開始する */
   startPrerelease?: boolean;
+  /** バンプコマンド成功時に注釈付きタグを作成し、push 時はコミットと原子的に送信する */
+  tag?: boolean;
+  /** ファイル変更・コミット・タグ作成・push を行わず確認のみ行う */
   dryRun: boolean;
+  /** 事前・事後検証ゲートをスキップする */
   skipCheck: boolean;
+  /** origin への push をスキップする */
   noPush: boolean;
 }
 
@@ -77,85 +98,6 @@ const VALID_COMMANDS: readonly BumpCommand[] = [
   "pre",
   "release",
 ];
-
-function runCmd(
-  cmd: string[],
-  options: { cwd: string; capture?: boolean },
-): string {
-  const proc = Bun.spawnSync(cmd, {
-    cwd: options.cwd,
-    stdout: options.capture ? "pipe" : "inherit",
-    stderr: options.capture ? "pipe" : "inherit",
-  });
-  if (proc.exitCode !== 0) {
-    const stderr = options.capture
-      ? new TextDecoder().decode(proc.stderr).trim()
-      : "";
-    throw new Error(
-      `コマンド実行に失敗しました (${cmd.join(" ")})${stderr ? `: ${stderr}` : ""}`,
-    );
-  }
-  return options.capture ? new TextDecoder().decode(proc.stdout).trim() : "";
-}
-
-function ensureAttachedBranch(cwd: string): string {
-  const proc = Bun.spawnSync(["git", "symbolic-ref", "--short", "-q", "HEAD"], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const branch = new TextDecoder().decode(proc.stdout).trim();
-  if (proc.exitCode !== 0 || !branch) {
-    throw new Error(
-      "detached HEAD 状態ではリリースを実行できません。ブランチをチェックアウトしてから実行してください。",
-    );
-  }
-  return branch;
-}
-
-function ensureNoRemoteTag(cwd: string, tag: string): void {
-  const hasOrigin = Bun.spawnSync(["git", "remote", "get-url", "origin"], {
-    cwd,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-  if (hasOrigin.exitCode !== 0) return;
-
-  const proc = Bun.spawnSync(
-    ["git", "ls-remote", "--tags", "origin", `refs/tags/${tag}`],
-    {
-      cwd,
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
-  if (proc.exitCode !== 0) {
-    const stderr = new TextDecoder().decode(proc.stderr).trim();
-    console.warn(
-      `[release][警告] リモート origin のタグ重複確認をスキップしました: ${stderr || `exitCode=${proc.exitCode}`}`,
-    );
-    return;
-  }
-  const stdout = new TextDecoder().decode(proc.stdout).trim();
-  if (stdout.length > 0) {
-    throw new Error(
-      `リモート origin にタグ ${tag} は既に存在します。先にバージョンを上げてからリリースしてください。`,
-    );
-  }
-}
-
-function ensureCleanWorkingTree(cwd: string): void {
-  const status = runCmd(["git", "status", "--porcelain"], {
-    cwd,
-    capture: true,
-  });
-  if (status.length > 0) {
-    throw new Error(
-      "未コミットの変更が残っています。先に変更をコミットまたは退避してから実行してください。\n" +
-        status,
-    );
-  }
-}
 
 /** 事前検証ステップ定義 */
 export interface PreflightStep {
@@ -247,24 +189,6 @@ export interface PostBumpStep {
   description: string;
 }
 
-function unstageFilesQuietly(cwd: string, relPaths: readonly string[]): void {
-  if (relPaths.length === 0) return;
-  const hasHead =
-    Bun.spawnSync(["git", "rev-parse", "--verify", "HEAD"], {
-      cwd,
-      stdout: "ignore",
-      stderr: "ignore",
-    }).exitCode === 0;
-  const cmd = hasHead
-    ? ["git", "reset", "-q", "HEAD", "--", ...relPaths]
-    : ["git", "rm", "--cached", "-q", "--ignore-unmatch", "--", ...relPaths];
-  Bun.spawnSync(cmd, {
-    cwd,
-    stdout: "ignore",
-    stderr: "ignore",
-  });
-}
-
 /**
  * バージョン更新・CHANGELOG 生成後に実行するフォーマット・検証コマンド一覧を構築する
  */
@@ -318,18 +242,6 @@ function runPostBumpFormatAndCheck(
   }
 }
 
-function isGitTracked(cwd: string, relPath: string): boolean {
-  const proc = Bun.spawnSync(
-    ["git", "ls-files", "--error-unmatch", "--", relPath],
-    {
-      cwd,
-      stdout: "ignore",
-      stderr: "ignore",
-    },
-  );
-  return proc.exitCode === 0;
-}
-
 /**
  * 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止・Symlink 禁止）であることを検証して解決する
  */
@@ -360,6 +272,12 @@ function warnIfUpdaterPubkeyMissing(tauriConfPath: string | null): void {
  * SemVer バージョン更新またはリリース用タグ作成を実行する
  */
 export function runRelease(options: ReleaseOptions): void {
+  if (options.tag && options.command === "release") {
+    throw new Error(
+      "--tag は major / minor / patch / pre と組み合わせて指定してください（release は既定でタグを作成します）",
+    );
+  }
+
   const cwd = path.resolve(options.cwd);
   const config = loadToolkitDevConfig(cwd).release;
   const targets = detectVersionTargets(cwd, config);
@@ -388,15 +306,17 @@ export function runRelease(options: ReleaseOptions): void {
     );
   }
 
+  let branch: string;
   if (!options.dryRun) {
     ensureCleanWorkingTree(cwd);
-    ensureAttachedBranch(cwd);
+    branch = ensureAttachedBranch(cwd);
+  } else if (options.command === "release") {
+    branch = ensureAttachedBranch(cwd);
+  } else {
+    branch = readCurrentBranchOrNull(cwd) ?? "(detached)";
   }
 
   if (options.command === "release") {
-    if (options.dryRun) {
-      ensureAttachedBranch(cwd);
-    }
     assertConsistentVersions(targets);
   }
 
@@ -406,6 +326,12 @@ export function runRelease(options: ReleaseOptions): void {
     );
   } else if (!options.skipCheck) {
     runPreflightChecks(cwd, targets, config);
+    const dirtyAfterPreflight = listDirtyWorkingTreePaths(cwd);
+    if (dirtyAfterPreflight.length > 0) {
+      throw new Error(
+        `事前検証後に未コミットの変更が残っているため中断しました。変更を確認・反映してから再実行してください:\n${dirtyAfterPreflight.join("\n")}`,
+      );
+    }
   } else {
     console.log(
       "[release] --skip-check により事前チェックをスキップしました。",
@@ -414,16 +340,7 @@ export function runRelease(options: ReleaseOptions): void {
 
   if (options.command === "release") {
     const tag = `v${currentVersion}`;
-    const existingTag = runCmd(["git", "tag", "-l", tag], {
-      cwd,
-      capture: true,
-    });
-    if (existingTag === tag) {
-      throw new Error(
-        `タグ ${tag} は既に存在します。先にバージョンを上げてからリリースしてください。`,
-      );
-    }
-
+    ensureNoLocalTag(cwd, tag);
     ensureNoRemoteTag(cwd, tag);
     warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
 
@@ -432,14 +349,13 @@ export function runRelease(options: ReleaseOptions): void {
       return;
     }
 
-    runCmd(["git", "tag", "-a", tag, "-m", `Release ${tag}`], { cwd });
+    createAnnotatedTag(cwd, tag);
     console.log(`[release] 注釈付きタグ ${tag} を作成しました。`);
 
     if (!options.noPush) {
-      runCmd(["git", "push", "origin", "HEAD"], { cwd });
-      runCmd(["git", "push", "origin", tag], { cwd });
+      pushHeadAndTagAtomically(cwd, tag);
       console.log(
-        `[release] ${tag} を origin へ push しました。GitHub Actions が開始されます。`,
+        `[release] ${tag} を origin へ原子的に push しました。GitHub Actions が開始されます。`,
       );
     } else {
       console.log("[release] --no-push 指定のため push をスキップしました。");
@@ -447,26 +363,35 @@ export function runRelease(options: ReleaseOptions): void {
     return;
   }
 
+  const nextTag = `v${nextVersion}`;
+  if (options.tag) {
+    ensureNoLocalTag(cwd, nextTag);
+    if (!options.noPush) {
+      ensureNoRemoteTag(cwd, nextTag);
+    }
+    warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
+  }
+
   const targetRelPaths: string[] = [];
   if (targets.packageJsonPath) {
     targetRelPaths.push(
-      path.relative(cwd, targets.packageJsonPath).replace(/\\/g, "/"),
+      normalizePosixPath(path.relative(cwd, targets.packageJsonPath)),
     );
   }
   if (targets.tauriConfPath) {
     targetRelPaths.push(
-      path.relative(cwd, targets.tauriConfPath).replace(/\\/g, "/"),
+      normalizePosixPath(path.relative(cwd, targets.tauriConfPath)),
     );
   }
   if (targets.cargoTomlPath) {
     targetRelPaths.push(
-      path.relative(cwd, targets.cargoTomlPath).replace(/\\/g, "/"),
+      normalizePosixPath(path.relative(cwd, targets.cargoTomlPath)),
     );
   }
 
   const cargoLockPath = resolveCargoLockPath(cwd, targets.cargoDir);
   const cargoLockRel = cargoLockPath
-    ? path.relative(cwd, cargoLockPath).replace(/\\/g, "/")
+    ? normalizePosixPath(path.relative(cwd, cargoLockPath))
     : null;
 
   const rawChangelogRel =
@@ -497,11 +422,15 @@ export function runRelease(options: ReleaseOptions): void {
   if (changelogRel) {
     filesToStage.push(changelogRel);
   }
+  const allowedStageSet = new Set(filesToStage.map(normalizePosixPath));
 
   if (options.dryRun) {
     console.log(
       `[release][dry-run] 更新予定ファイル: ${filesToStage.join(", ")} (${currentVersion} -> ${nextVersion})`,
     );
+    if (options.tag) {
+      console.log(`[release][dry-run] タグ作成予定: ${nextTag}`);
+    }
     return;
   }
 
@@ -556,20 +485,27 @@ export function runRelease(options: ReleaseOptions): void {
       generateChangelogFile({
         cwd,
         outputFile: changelogRel,
-        pendingReleaseTag: `v${nextVersion}`,
+        pendingReleaseTag: nextTag,
       });
     }
 
     runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
 
+    const dirtyAfterPostBump = listDirtyWorkingTreePaths(cwd);
+    const unexpectedDirty = dirtyAfterPostBump.filter(
+      (filePath) => !allowedStageSet.has(filePath),
+    );
+    if (unexpectedDirty.length > 0) {
+      throw new Error(
+        `更新後の整形・検証でリリース対象外のファイルが変更されたため中断しました（対象ファイルはロールバックします、対象外ファイルは手動で確認してください）:\n${unexpectedDirty.join("\n")}`,
+      );
+    }
+
     runCmd(["git", "add", "--", ...filesToStage], { cwd });
     staged = true;
-    runCmd(
-      ["git", "commit", "-m", `Dev: バージョンを v${nextVersion} へ更新`],
-      {
-        cwd,
-      },
-    );
+    runCmd(["git", "commit", "-m", `Dev: バージョンを ${nextTag} へ更新`], {
+      cwd,
+    });
   } catch (err) {
     if (staged) {
       unstageFilesQuietly(cwd, filesToStage);
@@ -586,22 +522,29 @@ export function runRelease(options: ReleaseOptions): void {
     }
     throw err;
   }
-  console.log(
-    `[release] バージョン更新コミット v${nextVersion} を作成しました。`,
-  );
+  console.log(`[release] バージョン更新コミット ${nextTag} を作成しました。`);
 
-  if (!options.noPush) {
-    runCmd(["git", "push", "origin", "HEAD"], { cwd });
-    console.log("[release] 変更を origin へ push しました。");
-  } else {
-    console.log(
-      "[release] --no-push 指定のため push をスキップしました。PR を prime へマージすると、プレリリース版は GitHub Actions により自動でタグ作成・GitHub Release 公開されます。",
-    );
+  if (options.tag) {
+    createAnnotatedTag(cwd, nextTag);
+    console.log(`[release] 注釈付きタグ ${nextTag} を作成しました。`);
   }
 
-  console.log(
-    "[release] 完了！手動でタグ作成・公開する場合は `bun run release release`（または `ank-release release`）を実行してください。",
-  );
+  if (!options.noPush) {
+    if (options.tag) {
+      pushHeadAndTagAtomically(cwd, nextTag);
+    } else {
+      pushHead(cwd);
+    }
+  }
+
+  for (const message of formatBumpCompletionMessages({
+    nextVersion,
+    branch,
+    tagged: Boolean(options.tag),
+    noPush: options.noPush,
+  })) {
+    console.log(`[release] ${message}`);
+  }
 }
 
 /**
@@ -616,6 +559,7 @@ export function runReleaseCli(argv: string[]): void {
         "オプション:",
         "  --pre            major / minor / patch の繰り上げ先をプレリリースとして開始（例: 0.1.1-pre.3 → major --pre → 1.0.0-pre.1）",
         "  --pre-tag <TAG>  プレリリース識別子（既定: pre。alpha / beta / rc / canary 等も指定可）",
+        "  --tag            バンプ後に注釈付きタグを作成し、push 時はコミットと原子的に送信（release とは併用不可）",
         "  --cwd <DIR>      対象リポジトリディレクトリ（既定: カレントディレクトリ）",
         "  --dry-run        ファイル更新・コミット・タグ作成・push を行わず確認のみ実行",
         "  --skip-check     事前検証ゲートをスキップ",
@@ -628,6 +572,7 @@ export function runReleaseCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: [
       "--pre",
+      "--tag",
       "--dry-run",
       "--skip-check",
       "--no-push",
@@ -639,7 +584,7 @@ export function runReleaseCli(argv: string[]): void {
 
   if (parsed.positionals.length !== 1) {
     throw new Error(
-      "使い方: ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]",
+      "使い方: ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--tag] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]",
     );
   }
 
@@ -660,6 +605,7 @@ export function runReleaseCli(argv: string[]): void {
     cwd,
     preTag,
     startPrerelease: parsed.flags.has("--pre"),
+    tag: parsed.flags.has("--tag"),
     dryRun: parsed.flags.has("--dry-run"),
     skipCheck: parsed.flags.has("--skip-check"),
     noPush: parsed.flags.has("--no-push"),
