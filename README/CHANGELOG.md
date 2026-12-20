@@ -1,5 +1,21 @@
 # 更新履歴
 
+## [1.3.0] - 2026-12-20
+
+### ✨ 追加
+
+- 構成仕様書自動生成と共通テスト・セキュリティ・暗号・CSS無害化機能を追加 ([`2485177`](https://github.com/Ank-red/toolkit-dev/commit/2485177))
+
+### 🐛 修正
+
+- 非線形なタグ履歴で変更履歴に同一コミットが重複する不具合を修正 ([`de5e9e4`](https://github.com/Ank-red/toolkit-dev/commit/de5e9e4))
+
+## [1.2.0] - 2026-12-17
+
+### ✨ 追加
+
+- ci-release に Draft/Finalize/Privateガード/deploy_target 解決を追加 (v1.2.0) ([`0287f36`](https://github.com/Ank-red/toolkit-dev/commit/0287f36))
+
 ## [1.1.0] - 2026-12-17
 
 ### ✨ 追加
