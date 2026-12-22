@@ -1,5 +1,16 @@
 # 更新履歴
 
+## [1.4.0] - 2026-12-23
+
+### 🛠️ 変更・改善
+
+- 配布ライセンスを Mozilla Public License 2.0 へ変更 ([`ee22829`](https://github.com/Ank-red/toolkit-dev/commit/ee22829))
+
+### 🐛 修正
+
+- リリース時の対象外変更漏れを防ぎ即時タグ付与と案内文を改善 ([`cf572b5`](https://github.com/Ank-red/toolkit-dev/commit/cf572b5))
+- 構成設計書の整形差分と除外対象漏れを解消 ([`300126e`](https://github.com/Ank-red/toolkit-dev/commit/300126e))
+
 ## [1.3.0] - 2026-12-20
 
 ### ✨ 追加
