@@ -86,7 +86,7 @@
   "bugs": {
     "url": "https://github.com/Ank-red/toolkit-dev/issues"
   },
-  "license": "GPL-3.0-only",
+  "license": "MPL-2.0",
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
