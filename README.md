@@ -198,6 +198,4 @@ bunx @ankred/toolkit-dev@latest ci-release --crates --dry-run
 
 ## ライセンス
 
-本プロジェクトは [GNU General Public License v3.0 (`GPL-3.0-only`)](./LICENSE) の下で公開されています。
-
-Copyleft 🄯 ANKRED All Rights Reversed.
+本プロジェクトは [Mozilla Public License 2.0 (`MPL-2.0`)](./LICENSE) の下で公開されています。
