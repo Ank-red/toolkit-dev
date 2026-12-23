@@ -12,13 +12,16 @@
 
 ※単体リポジトリのみを開いており `../ankred-handler-one/` が存在しない場合は、本ファイルと [`README/CODING_STANDARDS.md`](./README/CODING_STANDARDS.md) に従って作業すること。
 
-## 2. プロジェクト概要・固有ドキュメント
+## 2. プロジェクト概要・開発運用
 
-**ANKRED Toolkit Dev (`@ankred/toolkit-dev`)** は、ANKRED の全プロジェクトで共通利用する開発自動化ツールキット（SemVer リリース自動化・CHANGELOG / リリースノート生成・AI コンテキスト出力・Vite メタ／README 安全注入）。
+**ANKRED Toolkit Dev (`@ankred/toolkit-dev`)** は、ANKRED の全プロジェクトで共通利用する開発自動化ツールキット（Public / ライセンス `MPL-2.0`）。SemVer リリース自動化・CHANGELOG / リリースノート生成・AI コンテキスト出力・Vite メタ／README 安全注入を提供する。
 
 - 導入ガイド・使い方: [`README.md`](./README.md)
 - 開発者向けガイド: [`README/DEVELOPMENT.md`](./README/DEVELOPMENT.md)
 - 固有コーディング規約: [`README/CODING_STANDARDS.md`](./README/CODING_STANDARDS.md)
+- **ブランチ運用（`prime` 直コミット／直 push 禁止）**: 日常の開発・修正は `develop` ブランチへ集約し、全検証ゲート通過後に `origin/develop` へ push する。完成後に `develop` → `prime` の Pull Request を発行する。
+- **リリース運用**: バージョンバンプ・`ank-release` 実行・タグ作成は開発者が実施し、エージェントは自動実行しない。
+- **コミット接頭辞**: `Add:` / `Change:` / `Fix:` / `Remove:` / `Dev:` の 5 種のみを使用する（前 4 種の 1 行目には関数名・ファイル名・技術用語を書かず、使う人から見た変化を平易な日本語で記述する。裏方変更は `Dev:` とする）。
 
 ## 3. リポジトリ固有の境界制約
 
@@ -27,7 +30,6 @@
 - **汎用性の維持**: 特定プロダクト固有のパス・文言・コマンドをハードコードしない。プロジェクト固有の挙動はすべて `package.json#toolkitDev` / `toolkit-dev.config.json` または CLI オプション経由で差し込む設計とする。
 - **後方互換性**: 下流リポジトリの CI や `package.json` から `ank-release` / `ank-release-notes` / `ank-changelog` / `ank-context` / `ank-ci-release` / `ank-dev` として呼び出されるため、フラグ名や終了コード仕様を破壊変更する場合は事前に影響範囲を確認する。
 - **プレリリース隔離の厳守**: `ci-release` / `assert-stable` による多層防御を維持し、プレリリース版（`-pre.*` 等）が正式版レジストリ（npm / crates.io）や GitHub Release の Latest へ混入する経路を一切許容しない。
-- **ブランチ運用（`prime` 直コミット／直 push 禁止）**: 日常の開発・修正は `develop` ブランチへ集約し、全検証ゲート通過後に `origin/develop` へ push する。完成後に `develop` → `prime` の Pull Request を発行する。バージョンバンプ・`ank-release` 実行・タグ作成は開発者（司令）が実施し、エージェントは自動実行しない。
 
 ## 4. 検証ゲート（完了報告前に必須実行）
 
@@ -36,18 +38,3 @@
 - Node 互換 ESM 出力同期（`src/vite.ts` / `src/commitHistory.ts` / `src/readme.ts` / `src/buildExports.ts` 変更時）: `bun run build:exports`（`bun run check` にも内包）
 - 型・フォーマットチェック: `bun run check`
 - ユニットテスト: `bun test`
-
-## 5. コミット規約
-
-コミットメッセージの先頭には次の 5 種の接頭辞のみを使用する（`README/CHANGELOG.md`・リリースノートの自動分類に使われる）。
-
-| 接頭辞    | 用途                                                                                       | 履歴・リリースノート |
-| :-------- | :----------------------------------------------------------------------------------------- | :------------------- |
-| `Add:`    | 機能・コマンド・オプションの追加                                                           | 掲載する             |
-| `Change:` | 既存の仕様・出力・挙動の変更                                                               | 掲載する             |
-| `Fix:`    | 不具合の修正                                                                               | 掲載する             |
-| `Remove:` | 機能・設定・互換レイヤーの削除                                                             | 掲載する             |
-| `Dev:`    | 利用者から見た挙動が変わらない変更（テスト・リファクタ・ドキュメント・CI・バージョン更新） | 掲載しない           |
-
-- `Add:` / `Change:` / `Fix:` / `Remove:` の 1 行目には関数名・ファイル名・技術用語を書かず、使う人から見た変化を平易な日本語で書く。技術的な詳細は PR 本文に記載する。
-- `Dev:` も後から `git log` で意図が分かる平易な日本語で書く。
