@@ -1,3 +1,11 @@
+// src/vite.ts
+import {
+  readdirSync,
+  readFileSync as readFileSync2,
+  statSync as statSync2,
+} from "node:fs";
+import path3 from "node:path";
+
 // src/commitHistory.ts
 import { spawnSync } from "node:child_process";
 import path from "node:path";
@@ -288,9 +296,10 @@ function collectGitChangelog(options = {}) {
     return res.stdout.trim();
   };
   const releases = [];
+  let remainingClassified = limit > 0 ? limit : Number.POSITIVE_INFINITY;
   for (const range of collectCommitsByTag(runGit, {
     includePrereleaseTags,
-    limit,
+    limit: 0,
   })) {
     let version;
     let date;
@@ -308,6 +317,7 @@ function collectGitChangelog(options = {}) {
     }
     const commits = [];
     for (const commit of range.commits) {
+      if (remainingClassified <= 0) break;
       const classified = classifyCommitSubject(commit.subject);
       if (!classified) continue;
       commits.push({
@@ -317,8 +327,10 @@ function collectGitChangelog(options = {}) {
         message: classified.rawSubject,
         summary: classified.summary,
       });
+      remainingClassified -= 1;
     }
     releases.push({ version, date, commits });
+    if (remainingClassified <= 0) break;
   }
   return releases.filter((rel) => rel.commits.length > 0);
 }
@@ -748,7 +760,12 @@ function renderInline(text, options, depth = 0) {
         if (dest) {
           const label = text.slice(i + 1, closeBracket);
           const renderedLabel = renderInline(label, options, depth + 1);
-          const safeHref = sanitizeReadmeUrl(dest.url, { allowRelative: true });
+          const safeHref = sanitizeReadmeUrl(dest.url, {
+            allowRelative: true,
+            ...(options.linkBaseUrl !== undefined
+              ? { imageBaseUrl: options.linkBaseUrl }
+              : {}),
+          });
           if (safeHref === null) {
             out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
           } else {
@@ -1309,10 +1326,20 @@ function loadAndRenderAppReadme(options = {}) {
   const markdown = readFileSync(realTarget, "utf8");
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
+    linkBaseUrl: options.linkBaseUrl,
   });
 }
 
 // src/vite.ts
+var README_ASSET_MIME_TYPES = {
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".gif": "image/gif",
+};
 function asNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
@@ -1425,10 +1452,24 @@ function createAppDefines(options) {
   }
   if (options.includeReadme) {
     try {
+      let resolvedLinkBaseUrl = options.readmeLinkBaseUrl;
+      if (
+        resolvedLinkBaseUrl === undefined &&
+        options.rewriteReadmeRelativeLinks &&
+        meta.APP_REPOSITORY_URL
+      ) {
+        const branch =
+          asNonEmptyString(options.readmeLinkBranch)?.replace(
+            /^\/+|\/+$/g,
+            "",
+          ) ?? "prime";
+        resolvedLinkBaseUrl = `${meta.APP_REPOSITORY_URL.replace(/\/+$/, "")}/blob/${branch}`;
+      }
       const rendered = loadAndRenderAppReadme({
         cwd: options.cwd ?? process.cwd(),
         readmeFile: options.readmeFile,
         imageBaseUrl: options.readmeImageBaseUrl,
+        linkBaseUrl: resolvedLinkBaseUrl,
       });
       defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
       defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
@@ -1439,4 +1480,93 @@ function createAppDefines(options) {
   }
   return defines;
 }
-export { createAppDefines, extractAppMeta };
+function normalizeUrlPrefix(raw) {
+  const trimmed = raw?.trim() || "/README/img/";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
+}
+function readmeAssetsPlugin(options = {}) {
+  const normalized =
+    typeof options === "string" ? { rootDir: options } : options;
+  const projectRoot = path3.resolve(normalized.rootDir ?? process.cwd());
+  const imgDir = path3.resolve(projectRoot, "README", "img");
+  const imgDirWithSep = `${imgDir}${path3.sep}`;
+  const urlPrefix = normalizeUrlPrefix(normalized.urlPrefix);
+  const bundlePrefix = urlPrefix.replace(/^\/+/, "");
+  const registerMiddleware = (middlewares) => {
+    middlewares.use((req, res, next) => {
+      const reqUrl = (req.url ?? "").split("?")[0] ?? "";
+      const idx = reqUrl.indexOf(urlPrefix);
+      if (idx < 0) {
+        next();
+        return;
+      }
+      let relName = "";
+      try {
+        relName = decodeURIComponent(reqUrl.slice(idx + urlPrefix.length));
+      } catch {
+        next();
+        return;
+      }
+      if (
+        !relName ||
+        relName.includes("..") ||
+        relName.includes("/") ||
+        relName.includes("\\") ||
+        relName.includes("\x00")
+      ) {
+        next();
+        return;
+      }
+      const fullPath = path3.resolve(imgDir, relName);
+      if (!fullPath.startsWith(imgDirWithSep)) {
+        next();
+        return;
+      }
+      try {
+        const stat = statSync2(fullPath);
+        if (!stat.isFile()) {
+          next();
+          return;
+        }
+        const mime =
+          README_ASSET_MIME_TYPES[path3.extname(relName).toLowerCase()] ??
+          "application/octet-stream";
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mime);
+        res.end(readFileSync2(fullPath));
+      } catch {
+        next();
+      }
+    });
+  };
+  return {
+    name: "ankred-readme-assets",
+    configureServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+    generateBundle() {
+      let entries = [];
+      try {
+        entries = readdirSync(imgDir);
+      } catch {
+        return;
+      }
+      for (const name of entries) {
+        const fullPath = path3.join(imgDir, name);
+        try {
+          if (!statSync2(fullPath).isFile()) continue;
+          this.emitFile({
+            type: "asset",
+            fileName: `${bundlePrefix}${name}`,
+            source: readFileSync2(fullPath),
+          });
+        } catch {}
+      }
+    },
+  };
+}
+export { createAppDefines, extractAppMeta, readmeAssetsPlugin };

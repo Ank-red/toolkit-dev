@@ -218,7 +218,7 @@ export function generateChangelogFile(
   const outputFile =
     options.outputFile ?? config?.outputFile ?? "README/CHANGELOG.md";
   const outputPath = resolveSafeRepoPath(cwd, outputFile, "--out");
-  const limit = options.limit ?? config?.limit ?? 300;
+  const limit = options.limit ?? config?.limit ?? 0;
   const includePrereleaseTags =
     options.includePrereleaseTags ?? config?.includePrereleaseTags ?? true;
   const includeUnreleased =
@@ -264,7 +264,7 @@ export function runChangelogCli(argv: string[]): void {
         "オプション:",
         "  --out <FILE>       出力先 Markdown パス（既定: README/CHANGELOG.md）",
         "  --repo-url <URL>   コミットリンク用リポジトリ URL（省略時は package.json / Cargo.toml から自動検出）",
-        "  --limit <N>        走査する最大コミット数（既定: 300、0 で無制限）",
+        "  --limit <N>        掲載する最大ユーザー向けコミット数（既定: 0 で無制限）",
         "  --no-pre           プレリリースタグをバージョン見出しから除外",
         "  --no-unreleased    未リリースのコミットを除外",
         "  --json             ファイル出力せず構造化 JSON を標準出力へ出力",

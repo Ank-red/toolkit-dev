@@ -430,9 +430,10 @@ export function collectGitChangelog(
   };
 
   const releases: ChangelogRelease[] = [];
+  let remainingClassified = limit > 0 ? limit : Number.POSITIVE_INFINITY;
   for (const range of collectCommitsByTag(runGit, {
     includePrereleaseTags,
-    limit,
+    limit: 0,
   })) {
     let version: string;
     let date: string;
@@ -451,6 +452,7 @@ export function collectGitChangelog(
 
     const commits: ChangelogCommitEntry[] = [];
     for (const commit of range.commits) {
+      if (remainingClassified <= 0) break;
       const classified = classifyCommitSubject(commit.subject);
       if (!classified) continue;
       commits.push({
@@ -460,8 +462,10 @@ export function collectGitChangelog(
         message: classified.rawSubject,
         summary: classified.summary,
       });
+      remainingClassified -= 1;
     }
     releases.push({ version, date, commits });
+    if (remainingClassified <= 0) break;
   }
 
   return releases.filter((rel) => rel.commits.length > 0);

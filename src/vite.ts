@@ -5,6 +5,8 @@
  * Node.js / Bun いずれの `vite.config.ts` でもそのまま利用できる純粋な定義オブジェクトを生成する。
  */
 
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
 import {
   collectGitChangelog,
   toFlatChangelogEntries,
@@ -45,9 +47,65 @@ export interface CreateAppDefinesOptions {
   readmeFile?: string;
   /** README 内相対画像のベース URL（`https://` / `http://` または `/` 始まり） */
   readmeImageBaseUrl?: string;
+  /** README 内相対ドキュメントリンクのベース URL（`https://` / `http://` または `/` 始まり） */
+  readmeLinkBaseUrl?: string;
+  /** `readmeLinkBaseUrl` 未指定時にリポジトリ URL の `/blob/<branch>` へ相対リンクを書き換えるか（既定: `false`） */
+  rewriteReadmeRelativeLinks?: boolean;
+  /** `rewriteReadmeRelativeLinks` 有効時に用いるブランチ名（既定: `"prime"`） */
+  readmeLinkBranch?: string;
   /** 任意のメタ情報上書き */
   overrides?: Partial<AppMeta>;
 }
+
+/** `readmeAssetsPlugin` の設定オプション */
+export interface ReadmeAssetsPluginOptions {
+  /** プロジェクトルートディレクトリ（既定: `process.cwd()`） */
+  rootDir?: string;
+  /** 画像配信 URL 接頭辞（既定: `"/README/img/"`） */
+  urlPrefix?: string;
+}
+
+/** Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避） */
+export interface ViteCompatiblePlugin {
+  name: string;
+  configureServer?: (server: {
+    middlewares: ReadmeAssetMiddlewareStack;
+  }) => void;
+  configurePreviewServer?: (server: {
+    middlewares: ReadmeAssetMiddlewareStack;
+  }) => void;
+  generateBundle?: (this: {
+    emitFile: (file: {
+      type: "asset";
+      fileName: string;
+      source: Uint8Array;
+    }) => void;
+  }) => void;
+}
+
+interface ReadmeAssetMiddlewareStack {
+  use: (
+    handler: (
+      req: { url?: string },
+      res: {
+        statusCode: number;
+        setHeader: (k: string, v: string) => void;
+        end: (body: Uint8Array) => void;
+      },
+      next: () => void,
+    ) => void,
+  ) => void;
+}
+
+const README_ASSET_MIME_TYPES: Record<string, string> = {
+  ".svg": "image/svg+xml; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".gif": "image/gif",
+};
 
 function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
@@ -191,10 +249,24 @@ export function createAppDefines(
 
   if (options.includeReadme) {
     try {
+      let resolvedLinkBaseUrl = options.readmeLinkBaseUrl;
+      if (
+        resolvedLinkBaseUrl === undefined &&
+        options.rewriteReadmeRelativeLinks &&
+        meta.APP_REPOSITORY_URL
+      ) {
+        const branch =
+          asNonEmptyString(options.readmeLinkBranch)?.replace(
+            /^\/+|\/+$/g,
+            "",
+          ) ?? "prime";
+        resolvedLinkBaseUrl = `${meta.APP_REPOSITORY_URL.replace(/\/+$/, "")}/blob/${branch}`;
+      }
       const rendered = loadAndRenderAppReadme({
         cwd: options.cwd ?? process.cwd(),
         readmeFile: options.readmeFile,
         imageBaseUrl: options.readmeImageBaseUrl,
+        linkBaseUrl: resolvedLinkBaseUrl,
       });
       defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
       defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
@@ -205,4 +277,112 @@ export function createAppDefines(
   }
 
   return defines;
+}
+
+function normalizeUrlPrefix(raw: string | undefined): string {
+  const trimmed = raw?.trim() || "/README/img/";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
+}
+
+/**
+ * `README/img/` 配下の画像アセットを開発・プレビューサーバー配信およびビルド出力へ同梱する Vite プラグイン
+ *
+ * `decodeURIComponent` 失敗やパストラバーサル（`..`・ディレクトリ外参照）を安全に拒否する。
+ */
+export function readmeAssetsPlugin(
+  options: string | ReadmeAssetsPluginOptions = {},
+): ViteCompatiblePlugin {
+  const normalized =
+    typeof options === "string" ? { rootDir: options } : options;
+  const projectRoot = path.resolve(normalized.rootDir ?? process.cwd());
+  const imgDir = path.resolve(projectRoot, "README", "img");
+  const imgDirWithSep = `${imgDir}${path.sep}`;
+  const urlPrefix = normalizeUrlPrefix(normalized.urlPrefix);
+  const bundlePrefix = urlPrefix.replace(/^\/+/, "");
+
+  const registerMiddleware = (
+    middlewares: ReadmeAssetMiddlewareStack,
+  ): void => {
+    middlewares.use((req, res, next) => {
+      const reqUrl = (req.url ?? "").split("?")[0] ?? "";
+      const idx = reqUrl.indexOf(urlPrefix);
+      if (idx < 0) {
+        next();
+        return;
+      }
+
+      let relName = "";
+      try {
+        relName = decodeURIComponent(reqUrl.slice(idx + urlPrefix.length));
+      } catch {
+        next();
+        return;
+      }
+
+      if (
+        !relName ||
+        relName.includes("..") ||
+        relName.includes("/") ||
+        relName.includes("\\") ||
+        relName.includes("\0")
+      ) {
+        next();
+        return;
+      }
+
+      const fullPath = path.resolve(imgDir, relName);
+      if (!fullPath.startsWith(imgDirWithSep)) {
+        next();
+        return;
+      }
+
+      try {
+        const stat = statSync(fullPath);
+        if (!stat.isFile()) {
+          next();
+          return;
+        }
+        const mime =
+          README_ASSET_MIME_TYPES[path.extname(relName).toLowerCase()] ??
+          "application/octet-stream";
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mime);
+        res.end(readFileSync(fullPath));
+      } catch {
+        next();
+      }
+    });
+  };
+
+  return {
+    name: "ankred-readme-assets",
+    configureServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      registerMiddleware(server.middlewares);
+    },
+    generateBundle() {
+      let entries: string[] = [];
+      try {
+        entries = readdirSync(imgDir);
+      } catch {
+        return;
+      }
+      for (const name of entries) {
+        const fullPath = path.join(imgDir, name);
+        try {
+          if (!statSync(fullPath).isFile()) continue;
+          this.emitFile({
+            type: "asset",
+            fileName: `${bundlePrefix}${name}`,
+            source: readFileSync(fullPath),
+          });
+        } catch {
+          // 読み込み不可ファイルはスキップ
+        }
+      }
+    },
+  };
 }

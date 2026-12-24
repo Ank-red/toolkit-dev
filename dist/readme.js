@@ -401,7 +401,12 @@ function renderInline(text, options, depth = 0) {
         if (dest) {
           const label = text.slice(i + 1, closeBracket);
           const renderedLabel = renderInline(label, options, depth + 1);
-          const safeHref = sanitizeReadmeUrl(dest.url, { allowRelative: true });
+          const safeHref = sanitizeReadmeUrl(dest.url, {
+            allowRelative: true,
+            ...(options.linkBaseUrl !== undefined
+              ? { imageBaseUrl: options.linkBaseUrl }
+              : {}),
+          });
           if (safeHref === null) {
             out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
           } else {
@@ -962,6 +967,7 @@ function loadAndRenderAppReadme(options = {}) {
   const markdown = readFileSync(realTarget, "utf8");
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
+    linkBaseUrl: options.linkBaseUrl,
   });
 }
 export { loadAndRenderAppReadme, renderSafeReadmeMarkdown, sanitizeReadmeUrl };

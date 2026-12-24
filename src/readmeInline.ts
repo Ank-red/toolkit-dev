@@ -28,6 +28,8 @@ export interface RenderedReadmeResult {
 export interface RenderReadmeOptions {
   /** 相対画像パスを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
   imageBaseUrl?: string;
+  /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
+  linkBaseUrl?: string;
 }
 
 /** `loadAndRenderAppReadme` のオプション */
@@ -521,7 +523,12 @@ export function renderInline(
         if (dest) {
           const label = text.slice(i + 1, closeBracket);
           const renderedLabel = renderInline(label, options, depth + 1);
-          const safeHref = sanitizeReadmeUrl(dest.url, { allowRelative: true });
+          const safeHref = sanitizeReadmeUrl(dest.url, {
+            allowRelative: true,
+            ...(options.linkBaseUrl !== undefined
+              ? { imageBaseUrl: options.linkBaseUrl }
+              : {}),
+          });
           if (safeHref === null) {
             out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
           } else {

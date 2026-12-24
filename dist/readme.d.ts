@@ -16,6 +16,8 @@ export interface RenderedReadmeResult {
 export interface RenderReadmeOptions {
   /** 相対画像パスを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
   imageBaseUrl?: string;
+  /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
+  linkBaseUrl?: string;
 }
 
 /** `loadAndRenderAppReadme` のオプション */
