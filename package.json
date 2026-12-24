@@ -44,6 +44,7 @@
     "./architecture": "./src/architecture.ts",
     "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
+    "./svelteExports": "./src/svelteExports.ts",
     "./security": {
       "types": "./dist/security.d.ts",
       "default": "./dist/security.js"
