@@ -5,7 +5,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.4.0",
+  "version": "1.4.1-pre.1",
   "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
@@ -44,6 +44,7 @@
     "./architecture": "./src/architecture.ts",
     "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
+    "./svelteExports": "./src/svelteExports.ts",
     "./security": {
       "types": "./dist/security.d.ts",
       "default": "./dist/security.js"

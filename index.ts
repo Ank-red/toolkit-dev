@@ -182,8 +182,20 @@ export {
   type ReleaseCommit,
 } from "./src/releaseNotes.ts";
 export {
+  buildSvelteLibraryExports,
+  DEFAULT_SVELTE_EXPORT_EXCLUDED_FILES,
+  DEFAULT_SVELTE_VIRTUAL_AMBIENT_DTS,
+  type BuildSvelteExportsOptions,
+  type SvelteCompilerLike,
+  type SvelteComponentExportSpec,
+  type SvelteLibraryExportsConfig,
+} from "./src/svelteExports.ts";
+export {
   createAppDefines,
   extractAppMeta,
+  readmeAssetsPlugin,
   type AppMeta,
   type CreateAppDefinesOptions,
+  type ReadmeAssetsPluginOptions,
+  type ViteCompatiblePlugin,
 } from "./src/vite.ts";

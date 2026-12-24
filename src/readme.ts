@@ -540,5 +540,6 @@ export function loadAndRenderAppReadme(
   const markdown = readFileSync(realTarget, "utf8");
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
+    linkBaseUrl: options.linkBaseUrl,
   });
 }

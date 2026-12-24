@@ -44,6 +44,8 @@ export interface RenderedReadmeResult {
 export interface RenderReadmeOptions {
   /** 相対画像パスを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
   imageBaseUrl?: string;
+  /** 相対ドキュメントリンクを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  linkBaseUrl?: string;
 }
 
 /** \`loadAndRenderAppReadme\` のオプション */
@@ -114,8 +116,64 @@ export interface CreateAppDefinesOptions {
   readmeFile?: string;
   /** README 内相対画像のベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
   readmeImageBaseUrl?: string;
+  /** README 内相対ドキュメントリンクのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  readmeLinkBaseUrl?: string;
+  /** \`readmeLinkBaseUrl\` 未指定時にリポジトリ URL の \`/blob/<branch>\` へ相対リンクを書き換えるか（既定: \`false\`） */
+  rewriteReadmeRelativeLinks?: boolean;
+  /** \`rewriteReadmeRelativeLinks\` 有効時に用いるブランチ名（既定: \`"prime"\`） */
+  readmeLinkBranch?: string;
   /** 任意のメタ情報上書き */
   overrides?: Partial<AppMeta>;
+}
+
+/** \`readmeAssetsPlugin\` の設定オプション */
+export interface ReadmeAssetsPluginOptions {
+  /** プロジェクトルートディレクトリ（既定: \`process.cwd()\`） */
+  rootDir?: string;
+  /** 画像配信 URL 接頭辞（既定: \`"/README/img/"\`） */
+  urlPrefix?: string;
+}
+
+/** Vite プラグインとの構造的互換型（\`vite\` へのランタイム依存を回避） */
+export interface ViteCompatiblePlugin {
+  name: string;
+  configureServer?: (server: {
+    middlewares: {
+      use: (
+        handler: (
+          req: { url?: string },
+          res: {
+            statusCode: number;
+            setHeader: (k: string, v: string) => void;
+            end: (body: Uint8Array) => void;
+          },
+          next: () => void,
+        ) => void,
+      ) => void;
+    };
+  }) => void;
+  configurePreviewServer?: (server: {
+    middlewares: {
+      use: (
+        handler: (
+          req: { url?: string },
+          res: {
+            statusCode: number;
+            setHeader: (k: string, v: string) => void;
+            end: (body: Uint8Array) => void;
+          },
+          next: () => void,
+        ) => void,
+      ) => void;
+    };
+  }) => void;
+  generateBundle?: (this: {
+    emitFile: (file: {
+      type: "asset";
+      fileName: string;
+      source: Uint8Array;
+    }) => void;
+  }) => void;
 }
 
 /** \`package.json\` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
@@ -128,6 +186,11 @@ export declare function extractAppMeta(
 export declare function createAppDefines(
   options: CreateAppDefinesOptions,
 ): Record<string, string>;
+
+/** \`README/img/\` 配下の画像アセットを開発・プレビューサーバー配信およびビルド出力へ同梱する Vite プラグイン */
+export declare function readmeAssetsPlugin(
+  options?: string | ReadmeAssetsPluginOptions,
+): ViteCompatiblePlugin;
 `;
 
 const ENV_DTS = `/** コミット変更履歴の分類カテゴリ */
