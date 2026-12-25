@@ -221,4 +221,119 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
       ).toEqual([]);
     });
   });
+
+  test("断片化ファイル名・内部バレル・State/Store混在・getOpsContext・op番号テスト・実装凍結テスト・旧規約パスを検出する", async () => {
+    await withTempDir("ank-verify-nextgen-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "AGENTS.md": "# AGENTS\n- `../ankred-handler-one/COMMON_AGENTS.md`\n",
+          "src/core/reconcilerHelpers.ts": "export const a = 1;\n",
+          "src/core/reconcilerStepsEarly.ts": "export const b = 2;\n",
+          "src/core/internalBarrel.ts":
+            'export { a } from "./reconcilerHelpers.ts";\n',
+          "src/components/CommonModal.svelte": "<div>modal</div>\n",
+          "src/states/mapStore.svelte.ts":
+            "export const mapStore = { ready: true };\n",
+          "src/states/ledgerState.svelte.ts":
+            "function getOpsContext() { return {}; }\nexport const s = getOpsContext();\n",
+          "tests/op24Hardening.test.ts":
+            'import { test } from "bun:test";\ntest("x", () => {});\n',
+          "tests/sourceGrep.test.ts":
+            'import { readFileSync } from "node:fs";\nconst code = readFileSync(new URL("../src/views/Home.svelte", import.meta.url), "utf8");\nvoid code;\n',
+        }),
+      );
+      const result = verifyRepository({ dir });
+
+      expect(
+        result.violations.some(
+          (v) => v.rule === "repo-docs" && v.file === "AGENTS.md",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "file-hygiene" &&
+            v.file === "src/core/reconcilerHelpers.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "file-hygiene" &&
+            v.file === "src/core/reconcilerStepsEarly.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "file-hygiene" &&
+            v.file === "src/components/CommonModal.svelte",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "no-internal-barrel" &&
+            v.file === "src/core/internalBarrel.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "state-hygiene" &&
+            v.file === "src/states/mapStore.svelte.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "state-hygiene" &&
+            v.file === "src/states/ledgerState.svelte.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "test-hygiene" &&
+            v.file === "tests/op24Hardening.test.ts",
+        ),
+      ).toBe(true);
+      expect(
+        result.violations.some(
+          (v) =>
+            v.rule === "test-hygiene" && v.file === "tests/sourceGrep.test.ts",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  test("既定では 800 行超の凝集ファイルを違反とせず、maxFileLines 明示設定時のみ検査する", async () => {
+    await withTempDir("ank-verify-lines-", (dir) => {
+      const bigBody = [
+        "/** 凝集ドメインクラス */",
+        "export class DomainEngine {",
+        ...Array.from({ length: 820 }, (_, i) => `  // line ${i}`),
+        "}",
+      ].join("\n");
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "src/core/domainEngine.ts": bigBody,
+        }),
+      );
+
+      const defaultRes = verifyRepository({ dir });
+      expect(defaultRes.violations).toEqual([]);
+
+      const explicitRes = verifyRepository({ dir, maxFileLines: 800 });
+      expect(
+        explicitRes.violations.some(
+          (v) =>
+            v.rule === "architecture-metrics" &&
+            v.file === "src/core/domainEngine.ts",
+        ),
+      ).toBe(true);
+    });
+  });
 });

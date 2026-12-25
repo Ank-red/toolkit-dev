@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { verifyDistExportsSync } from "./packageVerify.ts";
 
 /** `buildNodeCompatibleExports` の実行オプション */
 export interface BuildExportsOptions {
@@ -434,6 +435,314 @@ export declare function sanitizeCustomCss(
 ): string;
 `;
 
+const CONTRACT_DTS = `declare const BRAND_SYMBOL: unique symbol;
+
+/** 同型のプリミティブ値（各種 ID 等）の取り違えを防ぐ公称 Branded 型 */
+export type Brand<T, TLabel extends string> = T & {
+  readonly [BRAND_SYMBOL]: TLabel;
+};
+
+/** エラー発生層の 1 文字識別子（F: UI/View, S: State, C: Core, I: IO/IPC/Storage, W: Worker/Backend） */
+export type AnkErrorLayer = "F" | "S" | "C" | "I" | "W";
+
+/** エラー原因の標準分類コード */
+export type AnkErrorReason =
+  | "EMPTY"
+  | "RANGE"
+  | "FORMAT"
+  | "CONFLICT"
+  | "AUTH"
+  | "IO"
+  | "UNEXPECTED";
+
+/** ドメイン識別子中のハイフンをアンダースコアへ正規化してアッパーケース化する型 */
+export type NormalizeErrorDomain<TDomain extends string> =
+  TDomain extends \`\${infer THead}-\${infer TTail}\`
+    ? \`\${Uppercase<THead>}_\${NormalizeErrorDomain<TTail>}\`
+    : Uppercase<TDomain>;
+
+/** 標準構造化エラーコード（例: \`"C_IMPORT_FORMAT"\` / \`"I_STORAGE_IO"\` / \`"S_PIN_AUTH"\`） */
+export type AnkErrorCode<TDomain extends string = string> =
+  \`\${AnkErrorLayer}_\${NormalizeErrorDomain<TDomain>}_\${AnkErrorReason}\`;
+
+/** 1 件以上の要素を保証する非空読み取り専用配列型 */
+export type NonEmptyArray<T> = readonly [T, ...T[]];
+
+/** 単一の構造化エラー・バリデーション指摘項目 */
+export interface AnkIssue<TField extends string = string> {
+  readonly code: AnkErrorCode;
+  readonly message: string;
+  readonly field?: TField;
+}
+
+/** \`buildErrorCode\` の入力オプション */
+export interface BuildErrorCodeOptions<TDomain extends string = string> {
+  readonly layer?: AnkErrorLayer;
+  readonly domain: TDomain;
+  readonly reason: AnkErrorReason;
+}
+
+/** 成功を表す Result バリアント */
+export interface AnkOk<T> {
+  readonly ok: true;
+  readonly value: T;
+}
+
+/** 失敗（1 件以上の構造化エラー保持）を表す Result バリアント */
+export interface AnkErr<TField extends string = string> {
+  readonly ok: false;
+  readonly issues: NonEmptyArray<AnkIssue<TField>>;
+}
+
+/** 成功値または非空の構造化エラー配列を保持する Discriminated Union */
+export type AnkResult<T, TField extends string = string> =
+  | AnkOk<T>
+  | AnkErr<TField>;
+
+/** 検証済みの値へ公称 Branded 型ラベルを付与する */
+export declare function brand<T, TLabel extends string>(
+  value: T,
+): Brand<T, TLabel>;
+
+/** 発生層・ドメイン・原因分類から正規化された \`AnkErrorCode\` を組み立てる */
+export declare function buildErrorCode<TDomain extends string>(
+  options: BuildErrorCodeOptions<TDomain>,
+): AnkErrorCode<TDomain>;
+
+/** 単一の \`AnkIssue\` オブジェクトを生成する */
+export declare function createIssue<TField extends string = string>(
+  issue: AnkIssue<TField>,
+): AnkIssue<TField>;
+
+/** 成功結果（\`AnkOk<T>\`）を生成する */
+export declare function ok<T>(value: T): AnkOk<T>;
+
+/** 1 件または複数件の \`AnkIssue\` から失敗結果（\`AnkErr\`）を生成する */
+export declare function err<TField extends string = string>(
+  issueOrIssues: AnkIssue<TField> | readonly AnkIssue<TField>[],
+): AnkErr<TField>;
+
+/** 成功時のみ値を変換し、失敗時は保持しているエラー一覧をそのまま伝播する */
+export declare function mapResult<T, U, TField extends string = string>(
+  result: AnkResult<T, TField>,
+  mapper: (value: T) => U,
+): AnkResult<U, TField>;
+
+/** 成功時は内部値を返し、失敗時は指定したフォールバック値を返す */
+export declare function unwrapOr<T, TField extends string = string>(
+  result: AnkResult<T, TField>,
+  fallback: T,
+): T;
+
+/** 複数項目のバリデーション指摘を途中で打ち切らず全件蓄積して \`AnkResult\` へ変換するコレクター */
+export declare class IssueCollector<TField extends string = string> {
+  get hasIssues(): boolean;
+  get items(): readonly AnkIssue<TField>[];
+  add(issue: AnkIssue<TField>): this;
+  addAll(issues: readonly AnkIssue<TField>[]): this;
+  absorb<T>(result: AnkResult<T, TField>): T | undefined;
+  toResult<T>(buildValue: () => T): AnkResult<T, TField>;
+}
+`;
+
+const SCHEMA_DTS = `import type {
+  AnkErrorLayer,
+  AnkErrorReason,
+  AnkResult,
+} from "./contract.js";
+
+/** スキーマ検証実行時のコンテキスト設定 */
+export interface SchemaParseOptions {
+  readonly layer?: AnkErrorLayer;
+  readonly domain?: string;
+  readonly path?: string;
+}
+
+/** スキーマ実行時の解決済みコンテキスト */
+export interface SchemaContext {
+  readonly layer: AnkErrorLayer;
+  readonly domain: string;
+  readonly path: string | undefined;
+}
+
+/** 宣言的スキーマの共通インターフェース */
+export interface Schema<T> {
+  parse(input: unknown, options?: SchemaParseOptions): AnkResult<T>;
+  parseOrThrow(input: unknown, options?: SchemaParseOptions): T;
+  is(input: unknown): input is T;
+}
+
+/** \`Schema<T>\` から静的 TypeScript 型 \`T\` を抽出するユーティリティ型 */
+export type InferSchema<TSchema extends Schema<unknown>> =
+  TSchema extends Schema<infer T> ? T : never;
+
+/** \`s.string\` の制約・正規化オプション */
+export interface StringSchemaOptions {
+  readonly trim?: boolean;
+  readonly nonEmpty?: boolean;
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly pattern?: RegExp;
+  readonly label?: string;
+}
+
+/** \`s.number\` の制約・正規化オプション */
+export interface NumberSchemaOptions {
+  readonly integer?: boolean;
+  readonly min?: number;
+  readonly max?: number;
+  readonly clamp?: boolean;
+  readonly label?: string;
+}
+
+/** \`s.array\` の制約・正規化オプション */
+export interface ArraySchemaOptions {
+  readonly minLength?: number;
+  readonly maxLength?: number;
+  readonly truncate?: boolean;
+  readonly label?: string;
+}
+
+/** \`s.object\` の検証オプション */
+export interface ObjectSchemaOptions {
+  readonly strict?: boolean;
+  readonly label?: string;
+}
+
+/** \`s.refine\` の追加制約定義 */
+export interface RefineRule<T> {
+  readonly check: (value: T) => boolean;
+  readonly message: string;
+  readonly reason?: AnkErrorReason;
+  readonly field?: string;
+}
+
+type OptionalKeys<TShape extends Record<string, Schema<unknown>>> = {
+  [K in keyof TShape]: undefined extends InferSchema<TShape[K]> ? K : never;
+}[keyof TShape];
+
+type RequiredKeys<TShape extends Record<string, Schema<unknown>>> = Exclude<
+  keyof TShape,
+  OptionalKeys<TShape>
+>;
+
+/** オブジェクトスキーマ形状から導出される出力レコード型（省略可能キーを自動判別） */
+export type InferObjectShape<TShape extends Record<string, Schema<unknown>>> = {
+  [K in RequiredKeys<TShape>]: InferSchema<TShape[K]>;
+} & {
+  [K in OptionalKeys<TShape>]?: InferSchema<TShape[K]>;
+};
+
+/** 検証関数から共通メソッドを備えた \`Schema<T>\` を構築する */
+export declare function createSchema<T>(
+  runner: (input: unknown, ctx: SchemaContext) => AnkResult<T>,
+): Schema<T>;
+
+/** 任意の値をそのまま通すスキーマ */
+export declare function unknownSchema(): Schema<unknown>;
+
+/** 文字列の型・長さ・文字種・前後空白トリムを宣言するスキーマ */
+export declare function stringSchema(
+  options?: StringSchemaOptions,
+): Schema<string>;
+
+/** 有限数値の型・整数制約・最小／最大範囲（またはクランプ正規化）を宣言するスキーマ */
+export declare function numberSchema(
+  options?: NumberSchemaOptions,
+): Schema<number>;
+
+/** 真偽値を検証するスキーマ */
+export declare function booleanSchema(options?: {
+  readonly label?: string;
+}): Schema<boolean>;
+
+/** 単一のリテラル値との厳密一致を検証するスキーマ */
+export declare function literalSchema<
+  const T extends string | number | boolean | null,
+>(expected: T): Schema<T>;
+
+/** 許可された文字列リテラル集合のいずれかであることを検証するスキーマ */
+export declare function enumSchema<
+  const TValues extends readonly [string, ...string[]],
+>(
+  values: TValues,
+  options?: { readonly label?: string },
+): Schema<TValues[number]>;
+
+/** 配列および全要素の検証・件数上限（または切り詰め）を宣言するスキーマ */
+export declare function arraySchema<T>(
+  itemSchema: Schema<T>,
+  options?: ArraySchemaOptions,
+): Schema<T[]>;
+
+/** プロトタイプ汚染キーを遮断しつつ任意キーの辞書レコードを検証するスキーマ */
+export declare function recordSchema<V>(
+  valueSchema: Schema<V>,
+  options?: { readonly maxEntries?: number; readonly label?: string },
+): Schema<Record<string, V>>;
+
+/** 構造化オブジェクトの形状を宣言し、プロトタイプ汚染防御と全フィールド一括エラー収集を行うスキーマ */
+export declare function objectSchema<
+  TShape extends Record<string, Schema<unknown>>,
+>(
+  shape: TShape,
+  options?: ObjectSchemaOptions,
+): Schema<InferObjectShape<TShape>>;
+
+/** \`undefined\` を許容するオプショナルラッパースキーマ */
+export declare function optionalSchema<T>(
+  inner: Schema<T>,
+): Schema<T | undefined>;
+
+/** \`null\` を許容する Nullable ラッパースキーマ */
+export declare function nullableSchema<T>(inner: Schema<T>): Schema<T | null>;
+
+/** \`undefined\` の場合に既定値を補完して検証済み値を返すスキーマ */
+export declare function withDefaultSchema<T>(
+  inner: Schema<T>,
+  defaultValue: T,
+): Schema<T>;
+
+/** 複数の候補スキーマのいずれかに合致することを検証する Union スキーマ */
+export declare function unionSchema<
+  const TSchemas extends readonly [Schema<unknown>, ...Schema<unknown>[]],
+>(
+  schemas: TSchemas,
+  options?: { readonly label?: string },
+): Schema<InferSchema<TSchemas[number]>>;
+
+/** 検証通過後の値に対してクロスフィールド不変条件などの追加検証を付与するスキーマ */
+export declare function refineSchema<T>(
+  inner: Schema<T>,
+  rule: RefineRule<T>,
+): Schema<T>;
+
+/** 検証通過後の値を別の型へ変換するスキーマ */
+export declare function transformSchema<TIn, TOut>(
+  inner: Schema<TIn>,
+  mapper: (value: TIn) => TOut,
+): Schema<TOut>;
+
+/** 宣言的スキーマ定義のための名前空間ビルダー */
+export declare const s: {
+  readonly unknown: typeof unknownSchema;
+  readonly string: typeof stringSchema;
+  readonly number: typeof numberSchema;
+  readonly boolean: typeof booleanSchema;
+  readonly literal: typeof literalSchema;
+  readonly enum: typeof enumSchema;
+  readonly array: typeof arraySchema;
+  readonly record: typeof recordSchema;
+  readonly object: typeof objectSchema;
+  readonly optional: typeof optionalSchema;
+  readonly nullable: typeof nullableSchema;
+  readonly withDefault: typeof withDefaultSchema;
+  readonly union: typeof unionSchema;
+  readonly refine: typeof refineSchema;
+  readonly transform: typeof transformSchema;
+};
+`;
+
 /** 出力対象のファイル名一覧 */
 export const EXPORT_ARTIFACT_FILES = [
   "vite.js",
@@ -446,6 +755,10 @@ export const EXPORT_ARTIFACT_FILES = [
   "crypto.d.ts",
   "sanitizeCss.js",
   "sanitizeCss.d.ts",
+  "contract.js",
+  "contract.d.ts",
+  "schema.js",
+  "schema.d.ts",
   "env.d.ts",
 ] as const;
 
@@ -494,6 +807,8 @@ export async function buildNodeCompatibleExports(
         path.resolve(root, "src", "security.ts"),
         path.resolve(root, "src", "crypto.ts"),
         path.resolve(root, "src", "sanitizeCss.ts"),
+        path.resolve(root, "src", "contract.ts"),
+        path.resolve(root, "src", "schema.ts"),
       ],
       outdir: targetDir,
       target: "node",
@@ -513,6 +828,8 @@ export async function buildNodeCompatibleExports(
       "security.js",
       "crypto.js",
       "sanitizeCss.js",
+      "contract.js",
+      "schema.js",
     ] as const) {
       const jsPath = path.resolve(targetDir, jsName);
       const normalized = normalizeBuiltSource(readFileSync(jsPath, "utf8"));
@@ -533,6 +850,12 @@ export async function buildNodeCompatibleExports(
       SANITIZE_CSS_DTS,
       "utf8",
     );
+    writeFileSync(
+      path.resolve(targetDir, "contract.d.ts"),
+      CONTRACT_DTS,
+      "utf8",
+    );
+    writeFileSync(path.resolve(targetDir, "schema.d.ts"), SCHEMA_DTS, "utf8");
     writeFileSync(path.resolve(targetDir, "env.d.ts"), ENV_DTS, "utf8");
 
     if (shouldFormat) {
@@ -574,11 +897,28 @@ export async function buildNodeCompatibleExports(
 
 if (import.meta.main) {
   try {
-    const outputs = await buildNodeCompatibleExports();
-    const names = Object.keys(outputs).join(", ");
-    console.log(
-      `✅ Node/Bun 互換 ESM エクスポートを生成しました (dist/): ${names}`,
-    );
+    const checkOnly = Bun.argv.slice(2).includes("--check");
+    if (checkOnly) {
+      const rootDir = path.resolve(import.meta.dir, "..");
+      const expectedFiles = await buildNodeCompatibleExports(rootDir, {
+        write: false,
+        format: true,
+      });
+      const verified = verifyDistExportsSync({
+        rootDir,
+        expectedFiles,
+        forbidBunGlobal: true,
+      });
+      console.log(
+        `✅ Node/Bun 互換 ESM エクスポート同期確認 OK (dist/): ${verified.files.length} ファイル`,
+      );
+    } else {
+      const outputs = await buildNodeCompatibleExports();
+      const names = Object.keys(outputs).join(", ");
+      console.log(
+        `✅ Node/Bun 互換 ESM エクスポートを生成しました (dist/): ${names}`,
+      );
+    }
   } catch (err) {
     console.error(
       `[build:exports][エラー] ${err instanceof Error ? err.message : String(err)}`,

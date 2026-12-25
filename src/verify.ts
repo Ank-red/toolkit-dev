@@ -15,6 +15,7 @@ import path from "node:path";
 import { generateArchitectureMarkdown } from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import { resolvePublicEntrySourceFiles } from "./lintConfig.ts";
 import { verifyPackageJsonFiles } from "./packageVerify.ts";
 
 /** 単一の規約違反レコード */
@@ -35,8 +36,10 @@ export interface VerifyRepoOptions {
   skipArchitecture?: boolean;
   /** 追加でスキップするルール ID 一覧 */
   skipRules?: readonly string[];
-  /** 1 ファイル行数上限（未指定時は設定値または 800） */
+  /** 1 ファイル行数上限（未指定時は設定値または 0＝無制限、正の整数の場合のみ検査） */
   maxFileLines?: number;
+  /** Svelte `<style>` 行数上限（未指定時は設定値または 0＝無制限、正の整数の場合のみ検査） */
+  maxSvelteStyleLines?: number;
 }
 
 /** `verifyRepository` の実行結果 */
@@ -76,6 +79,21 @@ const AMBIGUOUS_FILENAMES: ReadonlySet<string> = new Set([
   "utils.rs",
   "helpers.rs",
 ]);
+
+const FRAGMENTED_TS_FILENAME_RE =
+  /^[A-Za-z0-9_-]+(?:Helpers|Utils|Ops|StepsEarly|StepsLate|Part\d+)\.(?:svelte\.)?[cm]?[jt]sx?$/;
+
+const FRAGMENTED_RS_FILENAME_RE =
+  /^[a-z0-9_]+_(?:helpers|utils|ops|part\d+)\.rs$/;
+
+const AMBIGUOUS_COMPONENT_RE =
+  /^(?:Common|Misc|Util|Helper)[A-Z][A-Za-z0-9_]*\.svelte$/;
+
+const RELATIVE_REEXPORT_GLOBAL_RE =
+  /(?:^|\n)\s*export\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[\s\S]*?\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
+
+const STALE_AGENTS_DOC_PATH_RE =
+  /(?:\.\.\/)?ankred-handler-one\/(?:COMMON_AGENTS\.md|standards\/)|(?:^|[\s`(/])COMMON_AGENTS\.md\b/m;
 
 const LAYER_ORDER: Readonly<Record<string, number>> = {
   views: 0,
@@ -181,6 +199,22 @@ function checkRepoDocs(rootDir: string, violations: VerifyViolation[]): void {
         file: entry.name,
         message:
           "リポジトリ直下の野良 context*.md は禁止されています（ankred-handler-one へ一元化してください）",
+      });
+    }
+  }
+
+  const agentsPath = path.join(rootDir, "AGENTS.md");
+  if (
+    existsSync(agentsPath) &&
+    path.basename(rootDir) !== "ankred-handler-one"
+  ) {
+    const agentsContent = readFileSync(agentsPath, "utf8");
+    if (STALE_AGENTS_DOC_PATH_RE.test(agentsContent)) {
+      violations.push({
+        rule: "repo-docs",
+        file: "AGENTS.md",
+        message:
+          "廃止済みの旧規約パス（COMMON_AGENTS.md または ankred-handler-one/standards/）が参照されています（../ankred-handler-one/README/ 配下へ更新してください）",
       });
     }
   }
@@ -316,12 +350,32 @@ function checkFileHygiene(
 
   for (const rel of [...srcFiles, ...tauriSrcFiles]) {
     if (isIgnoredPath(rel, ignorePaths)) continue;
-    const base = path.posix.basename(rel).toLowerCase();
+    const rawBase = path.posix.basename(rel);
+    const base = rawBase.toLowerCase();
     if (AMBIGUOUS_FILENAMES.has(base)) {
       violations.push({
         rule: "file-hygiene",
         file: rel,
-        message: `曖昧なファイル名 "${base}" は禁止されています（役割を表す具体的な名前へ変更してください）`,
+        message: `曖昧なファイル名 "${rawBase}" は禁止されています（役割を表す具体的な名前へ変更してください）`,
+      });
+    } else if (
+      FRAGMENTED_TS_FILENAME_RE.test(rawBase) ||
+      FRAGMENTED_RS_FILENAME_RE.test(rawBase)
+    ) {
+      violations.push({
+        rule: "file-hygiene",
+        file: rel,
+        message: `断片化・便宜分割ファイル名 "${rawBase}" (*Helpers / *Utils / *Ops / *StepsEarly / *StepsLate / *PartN) は禁止されています（責務単位のドメインモジュールまたはクラスへ凝集させてください）`,
+      });
+    }
+    if (
+      rel.startsWith("src/components/") &&
+      AMBIGUOUS_COMPONENT_RE.test(rawBase)
+    ) {
+      violations.push({
+        rule: "file-hygiene",
+        file: rel,
+        message: `曖昧なコンポーネント接頭辞 "${rawBase}" (Common* / Misc* / Util* / Helper*) は禁止されています`,
       });
     }
     if (
@@ -338,9 +392,211 @@ function checkFileHygiene(
   }
 }
 
+function checkNoInternalBarrels(params: {
+  rootDir: string;
+  pkg: Record<string, unknown> | null;
+  ignorePaths: readonly string[];
+  allowInternalBarrels: readonly string[];
+  violations: VerifyViolation[];
+}): void {
+  const { rootDir, pkg, ignorePaths, allowInternalBarrels, violations } =
+    params;
+  const allowed = new Set<string>([
+    ...resolvePublicEntrySourceFiles(rootDir, pkg),
+    ...allowInternalBarrels.map((p) => toPosix(p).replace(/^\.\//, "")),
+  ]);
+
+  const srcFiles: string[] = [];
+  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
+
+  for (const rel of srcFiles) {
+    if (isIgnoredPath(rel, ignorePaths) || allowed.has(rel)) continue;
+    if (rel.endsWith(".d.ts") || !/\.(?:[cm]?[jt]sx?)$/.test(rel)) continue;
+
+    const stripped = stripScriptComments(
+      readFileSync(path.join(rootDir, rel), "utf8"),
+    );
+    const fromDir = path.posix.dirname(rel);
+    for (const match of stripped.matchAll(RELATIVE_REEXPORT_GLOBAL_RE)) {
+      const isTypeOnly = Boolean(match[1]);
+      const spec = match[2] ?? "";
+      const resolvedRel = path.posix.normalize(path.posix.join(fromDir, spec));
+      // src/ 外（scripts/types.ts 等）との境界における src/core/types.ts の型専用ブリッジは許容する
+      if (isTypeOnly && !resolvedRel.startsWith("src/")) {
+        continue;
+      }
+      violations.push({
+        rule: "no-internal-barrel",
+        file: rel,
+        message:
+          "内部モジュールでの相対バレル再エクスポート (export ... from './...') は禁止されています（定義元モジュールから直接 import してください）",
+      });
+      break;
+    }
+  }
+}
+
+function checkStateHygiene(
+  rootDir: string,
+  ignorePaths: readonly string[],
+  violations: VerifyViolation[],
+): void {
+  const stateFiles: string[] = [];
+  walkFiles(rootDir, path.join(rootDir, "src", "states"), stateFiles);
+
+  for (const rel of stateFiles) {
+    if (isIgnoredPath(rel, ignorePaths) || rel.endsWith(".d.ts")) continue;
+    const base = path.posix.basename(rel);
+    if (
+      rel.endsWith(".svelte.ts") &&
+      !/^[A-Za-z][A-Za-z0-9]*State\.svelte\.ts$/.test(base)
+    ) {
+      violations.push({
+        rule: "state-hygiene",
+        file: rel,
+        message: `src/states/ 配下の Runes モジュール名 "${base}" は *State.svelte.ts に統一してください（*Store.svelte.ts 等との混在禁止）`,
+      });
+    }
+    if (/\.(?:ts|js|svelte)$/.test(rel)) {
+      const stripped = stripScriptComments(
+        readFileSync(path.join(rootDir, rel), "utf8"),
+      );
+      if (/\bgetOpsContext\s*\(/.test(stripped)) {
+        violations.push({
+          rule: "state-hygiene",
+          file: rel,
+          message:
+            "getOpsContext() によるプロキシ転送パターンは禁止されています（ドメイン State クラスのメソッドまたは src/core/ へ凝集させてください）",
+        });
+      }
+    }
+  }
+}
+
+function findBalancedCloseParen(code: string, openParenIdx: number): number {
+  let depth = 1;
+  let j = openParenIdx + 1;
+  let innerQuote: '"' | "'" | "`" | null = null;
+
+  while (j < code.length && depth > 0) {
+    const c = code[j] ?? "";
+    if (innerQuote) {
+      j += c === "\\" ? 2 : 1;
+      if (c === innerQuote) innerQuote = null;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      innerQuote = c;
+    } else if (c === "(") {
+      depth += 1;
+    } else if (c === ")") {
+      depth -= 1;
+    }
+    j += 1;
+  }
+  return j;
+}
+
+function extractRealCallArgSlices(code: string, fnName: string): string[] {
+  const results: string[] = [];
+  let i = 0;
+  let quote: '"' | "'" | "`" | null = null;
+
+  while (i < code.length) {
+    const ch = code[i] ?? "";
+    if (quote) {
+      i += ch === "\\" ? 2 : 1;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      i += 1;
+      continue;
+    }
+
+    const isMatch =
+      code.startsWith(fnName, i) &&
+      !/[A-Za-z0-9_$]/.test(code[i - 1] ?? "") &&
+      !/[A-Za-z0-9_$]/.test(code[i + fnName.length] ?? "");
+    if (!isMatch) {
+      i += 1;
+      continue;
+    }
+
+    let openIdx = i + fnName.length;
+    while (openIdx < code.length && /\s/.test(code[openIdx] ?? "")) {
+      openIdx += 1;
+    }
+    if (code[openIdx] !== "(") {
+      i = openIdx;
+      continue;
+    }
+
+    const endIdx = findBalancedCloseParen(code, openIdx);
+    results.push(code.slice(openIdx + 1, endIdx - 1));
+    i = endIdx;
+  }
+
+  return results;
+}
+
+function hasImplementationSourceRead(strippedTestCode: string): boolean {
+  const readCalls = extractRealCallArgSlices(strippedTestCode, "readFileSync");
+  if (readCalls.length === 0) return false;
+
+  for (const argText of readCalls) {
+    if (/["'`](?:\.\.\/)?src\/[^"'`]*\.(?:ts|svelte)["'`]/.test(argText)) {
+      return true;
+    }
+    if (
+      /["'`]src["'`]\s*,[\s\S]*?["'`][^"'`]+\.(?:ts|svelte)["'`]/.test(argText)
+    ) {
+      return true;
+    }
+  }
+
+  return /\b(?:read|load)[A-Za-z0-9_]*\s*\(\s*["'`](?:\.\.\/)?src\/[^"'`]+\.(?:ts|svelte)["'`]/.test(
+    strippedTestCode,
+  );
+}
+
+function checkTestHygiene(
+  rootDir: string,
+  ignorePaths: readonly string[],
+  violations: VerifyViolation[],
+): void {
+  const testFiles: string[] = [];
+  walkFiles(rootDir, path.join(rootDir, "tests"), testFiles);
+
+  for (const rel of testFiles) {
+    if (isIgnoredPath(rel, ignorePaths)) continue;
+    const base = path.posix.basename(rel);
+    if (/^op\d+/i.test(base)) {
+      violations.push({
+        rule: "test-hygiene",
+        file: rel,
+        message: `作業番号付きのテストファイル名 "${base}" は禁止されています（検証対象のドメイン・振る舞い名で表してください）`,
+      });
+    }
+    if (!/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(base)) continue;
+    const stripped = stripScriptComments(
+      readFileSync(path.join(rootDir, rel), "utf8"),
+    );
+    if (hasImplementationSourceRead(stripped)) {
+      violations.push({
+        rule: "test-hygiene",
+        file: rel,
+        message:
+          "テストから src/ 配下の実装ファイル (.ts / .svelte) を文字列として readFileSync 検査する実装凍結テストは禁止されています（公開関数の入出力テストまたは ank-verify へ移行してください）",
+      });
+    }
+  }
+}
+
 function checkArchitectureMetrics(
   rootDir: string,
-  maxFileLines: number,
+  enforcedMaxFileLines: number,
   skipArchitectureDocCheck: boolean,
   violations: VerifyViolation[],
 ): void {
@@ -349,15 +605,17 @@ function checkArchitectureMetrics(
   const result = generateArchitectureMarkdown({
     dir: rootDir,
     check: true,
-    maxFileLines,
+    ...(enforcedMaxFileLines > 0 ? { maxFileLines: enforcedMaxFileLines } : {}),
   });
 
-  for (const item of result.metrics.oversizedFiles) {
-    violations.push({
-      rule: "architecture-metrics",
-      file: item.relPath,
-      message: `ファイル行数が上限 (${maxFileLines} 行) を超えています: ${item.lines} 行`,
-    });
+  if (enforcedMaxFileLines > 0) {
+    for (const item of result.metrics.oversizedFiles) {
+      violations.push({
+        rule: "architecture-metrics",
+        file: item.relPath,
+        message: `ファイル行数が設定上限 (${enforcedMaxFileLines} 行) を超えています: ${item.lines} 行`,
+      });
+    }
   }
 
   if (hasArchDoc && !skipArchitectureDocCheck) {
@@ -373,7 +631,7 @@ function checkArchitectureMetrics(
         rule: "architecture-metrics",
         file: "README/ARCHITECTURE.md",
         message:
-          "README/ARCHITECTURE.md が最新ソースと一致しません（ank-architecture で再生成してください）",
+          "README/ARCHITECTURE.md が最新ソースと一致しません（ank-fmt または ank-architecture で再生成してください）",
       });
     }
   }
@@ -538,6 +796,7 @@ function stripSvelteTemplateNonMarkup(source: string): string {
 function checkSvelteA11yHygiene(
   rootDir: string,
   ignorePaths: readonly string[],
+  maxSvelteStyleLines: number,
   violations: VerifyViolation[],
 ): void {
   const srcFiles: string[] = [];
@@ -583,6 +842,22 @@ function checkSvelteA11yHygiene(
         break;
       }
     }
+
+    // 3. 明示設定時のみ <style> 行数上限を検査
+    if (maxSvelteStyleLines > 0) {
+      for (const styleMatch of source.matchAll(
+        /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+      )) {
+        const styleLines = (styleMatch[1] ?? "").split(/\r?\n/).length;
+        if (styleLines > maxSvelteStyleLines) {
+          violations.push({
+            rule: "svelte-a11y-hygiene",
+            file: rel,
+            message: `<style> ブロックが上限 (${maxSvelteStyleLines} 行) を超えています (${styleLines} 行): 共通トークンまたは app.css / 子コンポーネントへ整理してください`,
+          });
+        }
+      }
+    }
   }
 
   // アプリ（src/views/ を持つ）では :focus-visible と prefers-reduced-motion を必須確認
@@ -626,7 +901,11 @@ export function verifyRepository(
     ...(options.skipRules ?? []),
   ]);
   const ignorePaths = config?.ignorePaths ?? [];
-  const maxFileLines = options.maxFileLines ?? config?.maxFileLines ?? 800;
+  const allowInternalBarrels = config?.allowInternalBarrels ?? [];
+  const enforcedMaxFileLines =
+    options.maxFileLines ?? config?.maxFileLines ?? 0;
+  const maxSvelteStyleLines =
+    options.maxSvelteStyleLines ?? config?.maxSvelteStyleLines ?? 0;
   const pkg = readJsonRecord(path.join(rootDir, "package.json"));
 
   const executedRules: string[] = [];
@@ -646,10 +925,25 @@ export function verifyRepository(
   runRule("file-hygiene", () =>
     checkFileHygiene(rootDir, ignorePaths, violations),
   );
+  runRule("no-internal-barrel", () =>
+    checkNoInternalBarrels({
+      rootDir,
+      pkg,
+      ignorePaths,
+      allowInternalBarrels,
+      violations,
+    }),
+  );
+  runRule("state-hygiene", () =>
+    checkStateHygiene(rootDir, ignorePaths, violations),
+  );
+  runRule("test-hygiene", () =>
+    checkTestHygiene(rootDir, ignorePaths, violations),
+  );
   runRule("architecture-metrics", () =>
     checkArchitectureMetrics(
       rootDir,
-      maxFileLines,
+      enforcedMaxFileLines,
       Boolean(options.skipArchitecture),
       violations,
     ),
@@ -662,7 +956,12 @@ export function verifyRepository(
     checkNoExternalFontCdn(rootDir, pkg, ignorePaths, violations),
   );
   runRule("svelte-a11y-hygiene", () =>
-    checkSvelteA11yHygiene(rootDir, ignorePaths, violations),
+    checkSvelteA11yHygiene(
+      rootDir,
+      ignorePaths,
+      maxSvelteStyleLines,
+      violations,
+    ),
   );
 
   return {

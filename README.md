@@ -9,6 +9,13 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 
 | コマンド / サブパス                                      | 役割                                                                                                                                                                               |
 | :------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ank-check` (`@ankred/toolkit-dev/check`)                | 読み取り専用の統合検証ゲート（`svelte-check`・`bun check`・Bun 1.5 ネイティブ `bun lint`・`knip`・`bun fmt --check`・`ank-verify`・`cargo fmt --check` / `cargo clippy` 自動判定） |
+| `ank-fmt` (`@ankred/toolkit-dev/check`)                  | 書き込みモードの統合フォーマッタ（`build:exports`・`bun fmt`・`cargo fmt`・`README/ARCHITECTURE.md` 自動同期）                                                                     |
+| `ank-files` (`@ankred/toolkit-dev/files`)                | 機密パス・生成物を自動除外したリポジトリのレイヤー・行数・公開シンボル・先頭 doc 要約一覧 CLI                                                                                      |
+| `ank-verify` (`@ankred/toolkit-dev/verify`)              | 共通規約・4 層単方向依存・断片化ファイル禁止・内部バレル禁止・State 衛生・テスト衛生・ライセンス・A11y 機械検証 CLI                                                                |
+| `ank-architecture` (`@ankred/toolkit-dev/architecture`)  | TS / Rust ソース走査による `README/ARCHITECTURE.md`（クラス・型・公開関数・Mermaid 依存図）自動生成・差分検査                                                                      |
+| `@ankred/toolkit-dev/contract` _(Node/Bun/Browser ESM)_  | 構造化エラーコード（`<層>_<DOMAIN>_<原因>`）・全件蓄積型 `AnkResult<T>`・`IssueCollector`・公称 `Brand<T, Label>` 型基盤                                                           |
+| `@ankred/toolkit-dev/schema` _(Node/Bun/Browser ESM)_    | 外部依存ゼロの宣言的データスキーマ・クランプ／トリム正規化・プロトタイプ汚染遮断・全フィールド一括エラー収集基盤                                                                   |
 | `ank-release` (`@ankred/toolkit-dev/release`)            | SemVer バージョン一括更新（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock` 自動検出）・事前検証ゲート・失敗時ロールバック・CHANGELOG 連動更新・タグ作成 |
 | `ank-release-notes` (`@ankred/toolkit-dev/releaseNotes`) | Git コミット履歴からのリリースノート自動分類・安定版タグ範囲自動解決・プレリリースチャネル判定                                                                                     |
 | `ank-changelog` (`@ankred/toolkit-dev/changelog`)        | 外部バイナリ不要の `README/CHANGELOG.md` 自動生成およびタグ単位構造化履歴パーサー                                                                                                  |
@@ -18,7 +25,7 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
 | `@ankred/toolkit-dev/env` _(アンビエント型定義)_         | `createAppDefines` が注入する `__APP_*__` グローバル定数群の共通型定義（`/// <reference types="@ankred/toolkit-dev/env" />` で利用）                                               |
 | `@ankred/toolkit-dev/readme` _(Node/Bun 互換 ESM)_       | ルート `README.md` の安全 HTML 変換・XSS / 危険 URL 遮断・見出し目次（TOC）自動抽出・相対画像ベース URL 解決ヘルパー                                                               |
 | `@ankred/toolkit-dev/packageVerify`                      | `dist/` 成果物とビルド結果の完全一致・`.ts` 参照 / `import type` / `<script lang="ts">` 残留ゼロ・`package.json` 公開ターゲット整合検証ヘルパー                                    |
-| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <release\|release-notes\|changelog\|context\|ci-release\|assert-stable>`）                                                                 |
+| `ank-dev`                                                | 上記 CLI を束ねる統合ルーター（`ank-dev <check\|fmt\|files\|verify\|architecture\|release\|release-notes\|changelog\|context\|ci-release\|assert-stable>`）                        |
 
 ## 導入ガイド（`package.json`）
 

@@ -13,6 +13,9 @@
   "bin": {
     "toolkit-dev": "cli.ts",
     "ank-dev": "cli.ts",
+    "ank-check": "src/check.ts",
+    "ank-fmt": "src/fmt.ts",
+    "ank-files": "src/files.ts",
     "ank-release": "src/release.ts",
     "ank-context": "src/context.ts",
     "ank-release-notes": "src/releaseNotes.ts",
@@ -44,9 +47,20 @@
     "./context": "./src/context.ts",
     "./architecture": "./src/architecture.ts",
     "./verify": "./src/verify.ts",
+    "./check": "./src/check.ts",
+    "./files": "./src/files.ts",
+    "./lintConfig": "./src/lintConfig.ts",
     "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
     "./svelteExports": "./src/svelteExports.ts",
+    "./contract": {
+      "types": "./dist/contract.d.ts",
+      "default": "./dist/contract.js"
+    },
+    "./schema": {
+      "types": "./dist/schema.d.ts",
+      "default": "./dist/schema.js"
+    },
     "./security": {
       "types": "./dist/security.d.ts",
       "default": "./dist/security.js"
@@ -93,7 +107,8 @@
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
-    "check": "bun run build:exports && bun check --no-script && bunx knip && bun fmt && bun run ./cli.ts verify",
+    "fmt": "bun run ./cli.ts fmt",
+    "check": "bun run ./cli.ts check",
     "test": "bun test",
     "changelog": "bun run ./src/changelog.ts",
     "release": "bun run ./src/release.ts"
