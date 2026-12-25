@@ -18,7 +18,8 @@
     "ank-release-notes": "src/releaseNotes.ts",
     "ank-changelog": "src/changelog.ts",
     "ank-ci-release": "src/ciRelease.ts",
-    "ank-architecture": "src/architecture.ts"
+    "ank-architecture": "src/architecture.ts",
+    "ank-verify": "src/verify.ts"
   },
   "files": [
     "cli.ts",
@@ -42,6 +43,7 @@
     "./changelog": "./src/changelog.ts",
     "./context": "./src/context.ts",
     "./architecture": "./src/architecture.ts",
+    "./verify": "./src/verify.ts",
     "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
     "./svelteExports": "./src/svelteExports.ts",
@@ -91,7 +93,7 @@
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
-    "check": "bun run build:exports && bun check --no-script && bunx knip && bun fmt",
+    "check": "bun run build:exports && bun check --no-script && bunx knip && bun fmt && bun run ./cli.ts verify",
     "test": "bun test",
     "changelog": "bun run ./src/changelog.ts",
     "release": "bun run ./src/release.ts"

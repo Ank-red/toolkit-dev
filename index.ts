@@ -62,6 +62,7 @@ export {
   type ReleaseConfig,
   type ReleaseNotesConfig,
   type ToolkitDevConfig,
+  type VerifyConfig,
 } from "./src/config.ts";
 export {
   buildMarkdownFence,
@@ -144,8 +145,11 @@ export {
 export {
   decodeCssEscapes,
   inspectCustomCss,
+  isValidCssTokenName,
   MAX_CUSTOM_CSS_LENGTH,
+  sanitizeCssTokenValue,
   sanitizeCustomCss,
+  serializeJsonForHtmlScript,
   stripCssComments,
   type SanitizeCssOptions,
   type SanitizeCssReport,
@@ -164,11 +168,15 @@ export {
   createMemoryStorage,
   createProxyTrapMock,
   createTempDirTracker,
+  installMockLocalStorage,
   mockFetchSequence,
+  registerSvelteRunesTestLoader,
   withTempDir,
   type FetchMockHandler,
   type MockFetchController,
+  type MockStorageController,
   type RecordedFetchCall,
+  type SvelteModuleCompilerFn,
   type TempDirTracker,
 } from "./src/testing.ts";
 export {
@@ -191,9 +199,19 @@ export {
   type SvelteLibraryExportsConfig,
 } from "./src/svelteExports.ts";
 export {
+  runVerifyCli,
+  verifyRepository,
+  type VerifyRepoOptions,
+  type VerifyRepoResult,
+  type VerifyViolation,
+} from "./src/verify.ts";
+export {
+  appHtmlPlaceholdersPlugin,
   createAppDefines,
+  escapeHtmlText,
   extractAppMeta,
   readmeAssetsPlugin,
+  type AppHtmlPlaceholdersOptions,
   type AppMeta,
   type CreateAppDefinesOptions,
   type ReadmeAssetsPluginOptions,

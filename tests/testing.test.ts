@@ -6,7 +6,9 @@ import {
   createMemoryStorage,
   createProxyTrapMock,
   createTempDirTracker,
+  installMockLocalStorage,
   mockFetchSequence,
+  registerSvelteRunesTestLoader,
   withTempDir,
 } from "../src/testing.ts";
 
@@ -104,5 +106,52 @@ describe("testing: 共通テスト支援ヘルパー", () => {
     } finally {
       mock.restore();
     }
+  });
+
+  test("installMockLocalStorage が初期値投入と元の記述子復元を行う", () => {
+    const hadOriginal = Object.prototype.hasOwnProperty.call(
+      globalThis,
+      "localStorage",
+    );
+    const originalRef = hadOriginal
+      ? Object.getOwnPropertyDescriptor(globalThis, "localStorage")
+      : undefined;
+
+    const controller = installMockLocalStorage({ theme: "dark" });
+    try {
+      expect(globalThis.localStorage).toBe(controller.storage);
+      expect(globalThis.localStorage.getItem("theme")).toBe("dark");
+      globalThis.localStorage.setItem("lang", "ja");
+      expect(controller.storage.getItem("lang")).toBe("ja");
+    } finally {
+      controller.restore();
+    }
+
+    if (hadOriginal) {
+      expect(
+        Object.getOwnPropertyDescriptor(globalThis, "localStorage"),
+      ).toEqual(originalRef);
+    } else {
+      expect(
+        Object.prototype.hasOwnProperty.call(globalThis, "localStorage"),
+      ).toBe(false);
+    }
+  });
+
+  test("registerSvelteRunesTestLoader が二重登録されず登録可能である", () => {
+    const calls: string[] = [];
+    const compiler = (
+      source: string,
+      options: { filename?: string; generate?: "client" | "server" },
+    ) => {
+      calls.push(`${options.filename ?? ""}:${options.generate ?? ""}`);
+      return { js: { code: source } };
+    };
+    registerSvelteRunesTestLoader(compiler);
+    registerSvelteRunesTestLoader(compiler);
+    expect(
+      (globalThis as Record<string, unknown>)
+        .__ankredSvelteRunesTestLoaderRegistered,
+    ).toBe(true);
   });
 });

@@ -5,7 +5,7 @@
  * Web `Storage` 準拠のメモリストレージ、外部通信を遮断する順序付き `fetch` モックを提供する。
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -214,4 +214,94 @@ export function mockFetchSequence(
       globalThis.fetch = originalFetch;
     },
   };
+}
+
+/** `installMockLocalStorage` の戻り値ハンドル */
+export interface MockStorageController {
+  /** 差し替えられたインメモリ `Storage` インスタンス */
+  readonly storage: Storage;
+  /** `globalThis.localStorage` を元の記述子へ正確に復元する */
+  restore(): void;
+}
+
+/**
+ * `globalThis.localStorage` をインメモリストレージへ差し替え、復元ハンドルを返す
+ *
+ * `beforeEach` / `afterEach` や `try` / `finally` で `restore()` を呼ぶことで、
+ * 元のプロパティ記述子（未定義だった場合は削除）まで正確に元へ戻せる。
+ */
+export function installMockLocalStorage(
+  initialEntries?: Readonly<Record<string, string>>,
+): MockStorageController {
+  const storage = createMemoryStorage();
+  if (initialEntries) {
+    for (const [key, value] of Object.entries(initialEntries)) {
+      storage.setItem(key, value);
+    }
+  }
+
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "localStorage",
+  );
+
+  Object.defineProperty(globalThis, "localStorage", {
+    value: storage,
+    configurable: true,
+    writable: true,
+  });
+
+  return {
+    storage,
+    restore(): void {
+      if (originalDescriptor) {
+        Object.defineProperty(globalThis, "localStorage", originalDescriptor);
+      } else {
+        Reflect.deleteProperty(globalThis, "localStorage");
+      }
+    },
+  };
+}
+
+/** `svelte/compiler` の `compileModule` と構造的互換なコンパイラ関数型 */
+export type SvelteModuleCompilerFn = (
+  source: string,
+  options: { filename?: string; generate?: "client" | "server" },
+) => { js: { code: string } };
+
+const SVELTE_RUNES_LOADER_GUARD_KEY = "__ankredSvelteRunesTestLoaderRegistered";
+
+/**
+ * Bun テスト実行時に `.svelte.ts` Runes モジュールを変換して読み込むローダーを登録する
+ *
+ * `toolkit-dev` 自身は `svelte` に依存しないため、利用側の `compileModule` を引数で受け取る。
+ * グローバルフラグで二重登録を防ぐため、`bunfig.toml` の `preload` や各テストの `beforeAll` から安全に呼べる。
+ */
+export function registerSvelteRunesTestLoader(
+  compileModule: SvelteModuleCompilerFn,
+): void {
+  const globalRecord = globalThis as Record<string, unknown>;
+  if (globalRecord[SVELTE_RUNES_LOADER_GUARD_KEY]) {
+    return;
+  }
+  globalRecord[SVELTE_RUNES_LOADER_GUARD_KEY] = true;
+
+  const transpiler = new Bun.Transpiler({ loader: "ts" });
+  Bun.plugin({
+    name: "ankred-svelte-runes-test-loader",
+    setup(build) {
+      build.onLoad({ filter: /\.svelte\.ts$/ }, (args) => {
+        const tsSource = readFileSync(args.path, "utf8");
+        const jsSource = transpiler.transformSync(tsSource);
+        const compiled = compileModule(jsSource, {
+          filename: args.path,
+          generate: "client",
+        });
+        return {
+          contents: compiled.js.code,
+          loader: "js",
+        };
+      });
+    },
+  });
 }

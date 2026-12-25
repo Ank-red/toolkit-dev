@@ -175,6 +175,17 @@ export interface ViteCompatiblePlugin {
       source: Uint8Array;
     }) => void;
   }) => void;
+  transformIndexHtml?: (html: string) => string;
+}
+
+/** \`appHtmlPlaceholdersPlugin\` の入力オプション */
+export interface AppHtmlPlaceholdersOptions {
+  /** メタ情報の抽出元 \`package.json\`（\`meta\` 未指定時に使用） */
+  packageJson?: Record<string, unknown>;
+  /** 抽出済みまたは手動構成のアプリメタ情報 */
+  meta?: AppMeta;
+  /** 追加・上書きするプレースホルダ置換マップ（値は自動 HTML エスケープ） */
+  replacements?: Readonly<Record<string, string>>;
 }
 
 /** \`package.json\` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
@@ -191,6 +202,14 @@ export declare function createAppDefines(
 /** \`README/img/\` 配下の画像アセットを開発・プレビューサーバー配信およびビルド出力へ同梱する Vite プラグイン */
 export declare function readmeAssetsPlugin(
   options?: string | ReadmeAssetsPluginOptions,
+): ViteCompatiblePlugin;
+
+/** HTML テキスト・属性値向けに特殊文字をエスケープする */
+export declare function escapeHtmlText(value: string): string;
+
+/** \`index.html\` 内の \`{APP_*}\` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン */
+export declare function appHtmlPlaceholdersPlugin(
+  options: AppHtmlPlaceholdersOptions,
 ): ViteCompatiblePlugin;
 `;
 
@@ -375,6 +394,7 @@ export declare const MAX_CUSTOM_CSS_LENGTH: number;
 export interface SanitizeCssOptions {
   maxLength?: number;
   allowHttpsUrls?: boolean;
+  allowSafeDataImages?: boolean;
 }
 
 /** \`inspectCustomCss\` の診断結果 */
@@ -384,11 +404,22 @@ export interface SanitizeCssReport {
   blockedReasons: string[];
 }
 
-/** CSS コメントを安全に除去する */
+/** CSS コメント（未閉じコメント含む）を反復除去する */
 export declare function stripCssComments(css: string): string;
 
-/** CSS エスケープシーケンスを復号する */
+/** CSS エスケープシーケンス（行継続・16進・単文字）を復号する */
 export declare function decodeCssEscapes(css: string): string;
+
+/** CSS カスタムプロパティ名が安全な形式か検証する */
+export declare function isValidCssTokenName(name: string): boolean;
+
+/** CSS カスタムプロパティ値からインジェクション構文を遮断して検証する */
+export declare function sanitizeCssTokenValue(
+  rawValue: string | undefined,
+): string | null;
+
+/** HTML \`<script>\` 要素内へ埋め込む JSON 文字列を安全にエスケープする */
+export declare function serializeJsonForHtmlScript(value: unknown): string;
 
 /** カスタム CSS をサニタイズし、結果と遮断理由の詳細レポートを返す */
 export declare function inspectCustomCss(

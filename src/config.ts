@@ -53,12 +53,23 @@ export interface ChangelogConfig {
   includeUnreleased?: boolean;
 }
 
+/** リポジトリ規約・構造検証 (`ank-verify`) 向け設定 */
+export interface VerifyConfig {
+  /** スキップする検証ルール ID の一覧 */
+  skipRules?: string[];
+  /** 1 ファイルあたりの最大許容行数（既定: 800） */
+  maxFileLines?: number;
+  /** 検証対象から除外する相対パス接頭辞の一覧 */
+  ignorePaths?: string[];
+}
+
 /** `@ankred/toolkit-dev` のプロジェクト設定 */
 export interface ToolkitDevConfig {
   release?: ReleaseConfig;
   context?: ContextConfig;
   releaseNotes?: ReleaseNotesConfig;
   changelog?: ChangelogConfig;
+  verify?: VerifyConfig;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -102,6 +113,7 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
             undefined,
             td.changelog,
           ),
+          verify: mergeConfigSection<VerifyConfig>(undefined, td.verify),
         };
       }
     } catch {
@@ -131,6 +143,10 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
         changelog: mergeConfigSection<ChangelogConfig>(
           merged.changelog,
           fileConfig.changelog,
+        ),
+        verify: mergeConfigSection<VerifyConfig>(
+          merged.verify,
+          fileConfig.verify,
         ),
       };
     }

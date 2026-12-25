@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { createAppDefines, extractAppMeta } from "../src/vite.ts";
+import {
+  appHtmlPlaceholdersPlugin,
+  createAppDefines,
+  escapeHtmlText,
+  extractAppMeta,
+} from "../src/vite.ts";
 
 describe("vite: extractAppMeta / createAppDefines", () => {
   test("package.json から正規化済みメタ情報と Vite define マップを生成する", () => {
@@ -72,5 +77,34 @@ describe("vite: extractAppMeta / createAppDefines", () => {
         license: "MPL-2.0 OR GPL-3.0-only",
       }).APP_LICENSE,
     ).toBe("MPL-2.0 OR GPL-3.0-only");
+  });
+
+  test("appHtmlPlaceholdersPlugin が {APP_*} と追加キーを HTML エスケープして置換する", () => {
+    expect(escapeHtmlText(`<a href="x">'&'</a>`)).toBe(
+      "&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;",
+    );
+
+    const plugin = appHtmlPlaceholdersPlugin({
+      packageJson: {
+        name: "demo",
+        appTitle: 'Demo <App> & "Co"',
+        version: "2.1.0",
+        description: "Test 'desc'",
+        homepage: "https://example.test/app",
+        author: { name: "ANKRED", url: "https://ank.red" },
+        repository: "https://github.com/Ank-red/demo",
+        license: "GPL-3.0-only",
+      },
+      replacements: {
+        EXTRA_BADGE: "<beta>",
+      },
+    });
+
+    const html = plugin.transformIndexHtml?.(
+      '<title>{APP_TITLE} v{APP_VERSION}</title><meta content="{APP_DESCRIPTION}" /><span data-author="{APP_AUTHOR}" data-extra="{EXTRA_BADGE}">{UNKNOWN_KEY}</span>',
+    );
+    expect(html).toBe(
+      '<title>Demo &lt;App&gt; &amp; &quot;Co&quot; v2.1.0</title><meta content="Test &#39;desc&#39;" /><span data-author="ANKRED" data-extra="&lt;beta&gt;">{UNKNOWN_KEY}</span>',
+    );
   });
 });
