@@ -75,7 +75,7 @@ export interface LintConfig {
   maxDepth?: number;
   /** 関数の最大位置引数数（既定: 4） */
   maxParams?: number;
-  /** 循環的複雑度の上限（既定: 40） */
+  /** 循環的複雑度の上限（既定: 20） */
   maxComplexity?: number;
   /** 追加の除外 glob パターン一覧 */
   ignorePatterns?: string[];
@@ -124,7 +124,7 @@ function mergeConfigSection<T>(
   const hasOverride = isPlainObject(override);
   if (!hasBase && !hasOverride) return undefined;
   return {
-    ...(hasBase ? (base as Record<string, unknown>) : {}),
+    ...(hasBase ? base : {}),
     ...(hasOverride ? override : {}),
   } as T;
 }

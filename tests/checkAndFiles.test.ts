@@ -87,6 +87,19 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "oxc",
         "import",
       ]);
+      const rules = lintCfg.rules as Record<string, unknown>;
+      expect(rules.complexity).toEqual(["error", { max: 20 }]);
+      expect(rules["no-nested-ternary"]).toBe("error");
+      expect(rules["no-else-return"]).toBe("error");
+      expect(rules["typescript/no-unnecessary-type-assertion"]).toBe("error");
+      expect(rules["typescript/no-extraneous-class"]).toBe("error");
+      expect(rules["typescript/class-methods-use-this"]).toEqual([
+        "error",
+        {
+          ignoreOverrideMethods: true,
+          ignoreClassesThatImplementAnInterface: "public-fields",
+        },
+      ]);
       const overrides = lintCfg.overrides as Array<{
         files: string[];
         rules: Record<string, unknown>;
@@ -95,6 +108,9 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         o.files.includes("tests/**/*.ts"),
       );
       expect(testOverride?.rules["typescript/no-base-to-string"]).toBe("off");
+      expect(testOverride?.rules["typescript/class-methods-use-this"]).toBe(
+        "off",
+      );
       expect(testOverride?.rules["unicorn/no-useless-spread"]).toBe("off");
     });
   });
