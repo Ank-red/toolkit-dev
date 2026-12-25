@@ -128,6 +128,76 @@ function runGit(args: string[], cwd: string): string | null {
   return new TextDecoder().decode(proc.stdout).trim();
 }
 
+function resolveCommitTargetRef(targetRef: string, cwd: string): string {
+  if (targetRef === "HEAD") return "HEAD";
+  const verified = runGit(
+    ["rev-parse", "--verify", "--end-of-options", `${targetRef}^{commit}`],
+    cwd,
+  );
+  return verified ? `${targetRef}^{commit}` : "HEAD";
+}
+
+function resolvePreviousReleaseTag(params: {
+  cwd: string;
+  targetRef: string;
+  resolvedRef: string;
+  explicitPrevTag: string | undefined;
+  stableRange: boolean | undefined;
+}): { prevTag: string; isFirstStableRelease: boolean } {
+  const { cwd, targetRef, resolvedRef, explicitPrevTag, stableRange } = params;
+  let prevTag =
+    explicitPrevTag === undefined || explicitPrevTag === ""
+      ? ""
+      : assertSafeGitRef(explicitPrevTag, "--prev-tag");
+  let isFirstStableRelease = false;
+
+  if (
+    !prevTag &&
+    stableRange !== false &&
+    targetRef !== "HEAD" &&
+    !isPrereleaseTag(targetRef)
+  ) {
+    const mergedRaw =
+      runGit(
+        [
+          "tag",
+          "--sort=-v:refname",
+          `--merged=${resolvedRef}`,
+          "--end-of-options",
+        ],
+        cwd,
+      ) ?? "";
+    const stablePrev = resolvePreviousStableTag(
+      targetRef,
+      mergedRaw.split(/\r?\n/),
+    );
+    if (stablePrev) {
+      prevTag = assertSafeGitRef(stablePrev, "直前安定版タグ");
+    } else if (/^v\d+\.\d+\.\d+$/.test(targetRef)) {
+      isFirstStableRelease = true;
+    }
+  }
+
+  if (!prevTag && !isFirstStableRelease) {
+    const described =
+      runGit(
+        [
+          "describe",
+          "--tags",
+          "--abbrev=0",
+          "--end-of-options",
+          `${resolvedRef}^`,
+        ],
+        cwd,
+      ) ?? "";
+    if (described) {
+      prevTag = assertSafeGitRef(described, "直前タグ");
+    }
+  }
+
+  return { prevTag, isFirstStableRelease };
+}
+
 /**
  * Git リポジトリの直前タグとの差分からリリースノート Markdown を生成する
  */
@@ -157,73 +227,14 @@ export function generateReleaseNotesFromGit(options: {
     rawTag === undefined || rawTag === ""
       ? "HEAD"
       : assertSafeGitRef(rawTag, "--tag");
-
-  const resolvedRef =
-    targetRef === "HEAD"
-      ? "HEAD"
-      : runGit(
-            [
-              "rev-parse",
-              "--verify",
-              "--end-of-options",
-              `${targetRef}^{commit}`,
-            ],
-            cwd,
-          )
-        ? `${targetRef}^{commit}`
-        : "HEAD";
-
-  const rawPrevTag = options.prevTag;
-  let prevTag =
-    rawPrevTag === undefined || rawPrevTag === ""
-      ? ""
-      : assertSafeGitRef(rawPrevTag, "--prev-tag");
-  let isFirstStableRelease = false;
-
-  if (
-    !prevTag &&
-    options.stableRange !== false &&
-    targetRef !== "HEAD" &&
-    !isPrereleaseTag(targetRef)
-  ) {
-    const mergedRaw =
-      runGit(
-        [
-          "tag",
-          "--sort=-v:refname",
-          `--merged=${resolvedRef}`,
-          "--end-of-options",
-        ],
-        cwd,
-      ) ?? "";
-    const stablePrev = resolvePreviousStableTag(
-      targetRef,
-      mergedRaw.split(/\r?\n/),
-    );
-    if (stablePrev) {
-      prevTag = assertSafeGitRef(stablePrev, "直前安定版タグ");
-    } else if (/^v\d+\.\d+\.\d+$/.test(targetRef)) {
-      // 初回安定版タグ（過去の安定版が 0 件）の場合は直前 pre タグへフォールバックせず全履歴を対象にする
-      isFirstStableRelease = true;
-    }
-  }
-
-  if (!prevTag && !isFirstStableRelease) {
-    const described =
-      runGit(
-        [
-          "describe",
-          "--tags",
-          "--abbrev=0",
-          "--end-of-options",
-          `${resolvedRef}^`,
-        ],
-        cwd,
-      ) ?? "";
-    if (described) {
-      prevTag = assertSafeGitRef(described, "直前タグ");
-    }
-  }
+  const resolvedRef = resolveCommitTargetRef(targetRef, cwd);
+  const { prevTag, isFirstStableRelease } = resolvePreviousReleaseTag({
+    cwd,
+    targetRef,
+    resolvedRef,
+    explicitPrevTag: options.prevTag,
+    stableRange: options.stableRange,
+  });
 
   const limit = options.limit ?? (isFirstStableRelease ? 0 : 20);
   const logArgs = prevTag

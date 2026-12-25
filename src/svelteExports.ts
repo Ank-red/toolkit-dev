@@ -342,13 +342,13 @@ function transpileTypeScriptToJs(source: string, fileName: string): string {
   }
 }
 
+function extractErrorBaseMessage(err: unknown): string {
+  if (err instanceof Error) return err.message;
+  return typeof err === "string" ? err : JSON.stringify(err);
+}
+
 function formatSvelteCompileError(err: unknown): string {
-  const baseMsg =
-    err instanceof Error
-      ? err.message
-      : typeof err === "string"
-        ? err
-        : JSON.stringify(err);
+  const baseMsg = extractErrorBaseMessage(err);
   if (err && typeof err === "object" && "frame" in err) {
     const frame = (err as { frame?: unknown }).frame;
     if (typeof frame === "string" && frame.length > 0) {

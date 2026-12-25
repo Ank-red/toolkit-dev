@@ -237,36 +237,35 @@ function extractLeadingSummary(
   return "";
 }
 
-function extractPrecedingDoc(
+function extractPrecedingRustDoc(
   lines: readonly string[],
-  targetIdx: number,
-  lang: "ts" | "rs",
+  startIdx: number,
 ): string {
-  let j = targetIdx - 1;
-  while (j >= 0 && !(lines[j] ?? "").trim()) j--;
-  if (j < 0) return "";
-
-  if (lang === "rs") {
-    const docLines: string[] = [];
-    while (j >= 0) {
-      const trimmed = (lines[j] ?? "").trim();
-      if (trimmed.startsWith("///")) {
-        docLines.unshift(cleanDocLine(trimmed));
-        j--;
-        continue;
-      }
-      if (trimmed.startsWith("#[")) {
-        j--;
-        continue;
-      }
-      break;
-    }
-    return docLines.find((l) => l.length > 0) ?? "";
-  }
-
-  // TypeScript JSDoc ブロック
-  if (!(lines[j] ?? "").trim().endsWith("*/")) return "";
   const docLines: string[] = [];
+  let j = startIdx;
+  while (j >= 0) {
+    const trimmed = (lines[j] ?? "").trim();
+    if (trimmed.startsWith("///")) {
+      docLines.unshift(cleanDocLine(trimmed));
+      j--;
+      continue;
+    }
+    if (trimmed.startsWith("#[")) {
+      j--;
+      continue;
+    }
+    break;
+  }
+  return docLines.find((l) => l.length > 0) ?? "";
+}
+
+function extractPrecedingTsDoc(
+  lines: readonly string[],
+  startIdx: number,
+): string {
+  if (!(lines[startIdx] ?? "").trim().endsWith("*/")) return "";
+  const docLines: string[] = [];
+  let j = startIdx;
   while (j >= 0) {
     const line = lines[j] ?? "";
     docLines.unshift(line);
@@ -279,6 +278,19 @@ function extractPrecedingDoc(
     if (cleaned && !cleaned.startsWith("@")) return cleaned;
   }
   return "";
+}
+
+function extractPrecedingDoc(
+  lines: readonly string[],
+  targetIdx: number,
+  lang: "ts" | "rs",
+): string {
+  let j = targetIdx - 1;
+  while (j >= 0 && !(lines[j] ?? "").trim()) j--;
+  if (j < 0) return "";
+  return lang === "rs"
+    ? extractPrecedingRustDoc(lines, j)
+    : extractPrecedingTsDoc(lines, j);
 }
 
 function resolveLocalTsImport(
@@ -407,6 +419,57 @@ function parseTsModule(
   };
 }
 
+function resolveRustCrateImport(
+  relPath: string,
+  trimmed: string,
+  knownFiles: ReadonlySet<string>,
+): string | null {
+  const useMatch =
+    /^pub\s+use\s+crate::([a-z0-9_]+)|^use\s+crate::([a-z0-9_]+)/.exec(trimmed);
+  const modName = useMatch?.[1] ?? useMatch?.[2];
+  if (!modName) return null;
+
+  const baseDir = relPath.startsWith("src-tauri/src/")
+    ? "src-tauri/src"
+    : path.posix.dirname(relPath);
+  for (const candidate of [
+    `${baseDir}/${modName}.rs`,
+    `${baseDir}/${modName}/mod.rs`,
+  ]) {
+    if (knownFiles.has(candidate) && candidate !== relPath) {
+      return candidate;
+    }
+  }
+  return null;
+}
+
+function hasPrecedingTauriCommandAttr(
+  lines: readonly string[],
+  fnLineIdx: number,
+): boolean {
+  for (let k = fnLineIdx - 1; k >= Math.max(0, fnLineIdx - 5); k--) {
+    const attrLine = (lines[k] ?? "").trim();
+    if (attrLine.includes("#[tauri::command]")) return true;
+    if (attrLine && !attrLine.startsWith("#[")) break;
+  }
+  return false;
+}
+
+function extractRustFnSignature(
+  lines: readonly string[],
+  fnLineIdx: number,
+  trimmed: string,
+): string {
+  let sig = trimmed;
+  if (!sig.includes(")") && fnLineIdx + 1 < lines.length) {
+    sig = lines
+      .slice(fnLineIdx, Math.min(lines.length, fnLineIdx + 5))
+      .map((l) => l.trim())
+      .join(" ");
+  }
+  return sig.replace(/\s*\{[\s\S]*$/, "").trim();
+}
+
 function parseRustModule(
   relPath: string,
   content: string,
@@ -420,25 +483,9 @@ function parseRustModule(
   for (let i = 0; i < lines.length; i++) {
     const trimmed = (lines[i] ?? "").trim();
 
-    const useMatch =
-      /^pub\s+use\s+crate::([a-z0-9_]+)|^use\s+crate::([a-z0-9_]+)/.exec(
-        trimmed,
-      );
-    const modName = useMatch?.[1] ?? useMatch?.[2];
-    if (modName) {
-      const baseDir = relPath.startsWith("src-tauri/src/")
-        ? "src-tauri/src"
-        : path.posix.dirname(relPath);
-      const candidates = [
-        `${baseDir}/${modName}.rs`,
-        `${baseDir}/${modName}/mod.rs`,
-      ];
-      for (const candidate of candidates) {
-        if (knownFiles.has(candidate) && candidate !== relPath) {
-          imports.add(candidate);
-          break;
-        }
-      }
+    const imported = resolveRustCrateImport(relPath, trimmed, knownFiles);
+    if (imported) {
+      imports.add(imported);
     }
 
     const structMatch = /^pub\s+struct\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
@@ -469,31 +516,11 @@ function parseRustModule(
       trimmed,
     );
     if (fnMatch?.[2]) {
-      let isTauriCmd = false;
-      for (let k = i - 1; k >= Math.max(0, i - 5); k--) {
-        if ((lines[k] ?? "").includes("#[tauri::command]")) {
-          isTauriCmd = true;
-          break;
-        }
-        if (
-          !(lines[k] ?? "").trim().startsWith("#[") &&
-          (lines[k] ?? "").trim()
-        ) {
-          break;
-        }
-      }
-      let sig = trimmed;
-      if (!sig.includes(")") && i + 1 < lines.length) {
-        sig = lines
-          .slice(i, Math.min(lines.length, i + 5))
-          .map((l) => l.trim())
-          .join(" ");
-      }
-      sig = sig.replace(/\s*\{[\s\S]*$/, "").trim();
+      const isTauriCmd = hasPrecedingTauriCommandAttr(lines, i);
       functions.push({
         kind: isTauriCmd ? "tauri-command" : "pub fn",
         name: fnMatch[2],
-        signature: sig,
+        signature: extractRustFnSignature(lines, i, trimmed),
         file: relPath,
         doc: extractPrecedingDoc(lines, i, "rs"),
       });

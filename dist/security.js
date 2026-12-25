@@ -97,23 +97,24 @@ function parseIpv4Octets(host) {
   }
   return [a, b, c, d];
 }
+function isDisallowed192OrTestIpv4(a, b, c) {
+  if (a === 192) {
+    if (b === 168) return true;
+    if (b === 0 && (c === 0 || c === 2)) return true;
+    return b === 88 && c === 99;
+  }
+  if (a === 198) {
+    return b === 18 || b === 19 || (b === 51 && c === 100);
+  }
+  return a === 203 && b === 0 && c === 113;
+}
 function isDisallowedIpv4Octets(octets) {
   const [a, b, c] = octets;
-  if (a === 0) return true;
-  if (a === 10) return true;
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 0 && c === 0) return true;
-  if (a === 192 && b === 0 && c === 2) return true;
-  if (a === 192 && b === 88 && c === 99) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a === 198 && b === 51 && c === 100) return true;
-  if (a === 203 && b === 0 && c === 113) return true;
-  if (a >= 224) return true;
-  return false;
+  return isDisallowed192OrTestIpv4(a, b, c);
 }
 function parseIpv6Groups(rawAddress) {
   let addr = rawAddress;
@@ -157,17 +158,8 @@ function parseIpv6Groups(rawAddress) {
   const zeros = Array.from({ length: 8 - head.length - tail.length }, () => 0);
   return [...head, ...zeros, ...tail];
 }
-function isDisallowedIpv6(address) {
-  if (address.includes("%")) {
-    return true;
-  }
-  const groups = parseIpv6Groups(address);
-  if (!groups) {
-    return true;
-  }
-  if (groups.slice(0, 6).every((g) => g === 0)) {
-    return true;
-  }
+function isIpv4TransitionOrDiscardIpv6(groups) {
+  if (groups.slice(0, 6).every((g) => g === 0)) return true;
   if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 65535) {
     return true;
   }
@@ -178,41 +170,38 @@ function isDisallowedIpv6(address) {
   ) {
     return true;
   }
-  if (
-    groups[0] === 100 &&
-    groups[1] === 65435 &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0
-  ) {
-    return true;
+  if (groups[0] === 100 && groups[1] === 65435) {
+    if (groups[2] === 1) return true;
+    if (groups.slice(2, 6).every((g) => g === 0)) return true;
   }
-  if (groups[0] === 100 && groups[1] === 65435 && groups[2] === 1) {
-    return true;
-  }
-  if (
-    groups[0] === 256 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0
-  ) {
-    return true;
-  }
+  return groups[0] === 256 && groups.slice(1, 4).every((g) => g === 0);
+}
+function isDisallowed2001OrLocalIpv6(groups) {
   const first = groups[0] ?? 0;
   const second = groups[1] ?? 0;
-  if (first === 8193 && second === 0) return true;
-  if (first === 8193 && second === 2 && groups[2] === 0) return true;
-  if (first === 8193 && ((second & 65520) === 16 || (second & 65520) === 32)) {
-    return true;
+  if (first === 8193) {
+    if (second === 0 || second === 3512) return true;
+    if (second === 2 && groups[2] === 0) return true;
+    const masked = second & 65520;
+    if (masked === 16 || masked === 32) return true;
   }
-  if (first === 8193 && second === 3512) return true;
   if (first === 8194) return true;
   if ((first & 65024) === 64512) return true;
   if ((first & 65472) === 65152) return true;
   if ((first & 65472) === 65216) return true;
-  if ((first & 65280) === 65280) return true;
-  return false;
+  return (first & 65280) === 65280;
+}
+function isDisallowedIpv6(address) {
+  if (address.includes("%")) {
+    return true;
+  }
+  const groups = parseIpv6Groups(address);
+  if (!groups) {
+    return true;
+  }
+  return (
+    isIpv4TransitionOrDiscardIpv6(groups) || isDisallowed2001OrLocalIpv6(groups)
+  );
 }
 function isDisallowedRemoteHost(hostname) {
   const trimmed = hostname.trim().toLowerCase().replace(/\.+$/, "");

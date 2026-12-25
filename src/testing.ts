@@ -87,7 +87,7 @@ export function createProxyTrapMock<T extends object>(target: T): T {
       },
     });
     cache.set(value, proxy);
-    return proxy as V;
+    return proxy;
   };
 
   return wrap(target);
@@ -164,6 +164,11 @@ export interface MockFetchController {
   restore(): void;
 }
 
+function extractFetchInputUrl(input: string | URL | Request): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.toString() : input.url;
+}
+
 /**
  * 外部通信を遮断し、指定した順序でレスポンスを返す `fetch` モックをセットする
  */
@@ -178,12 +183,7 @@ export function mockFetchSequence(
     input: string | URL | Request,
     init?: RequestInit,
   ): Promise<Response> => {
-    const url =
-      typeof input === "string"
-        ? input
-        : input instanceof URL
-          ? input.toString()
-          : input.url;
+    const url = extractFetchInputUrl(input);
     calls.push({ url, init });
 
     const handler = handlers[index];

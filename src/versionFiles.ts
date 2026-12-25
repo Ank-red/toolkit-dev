@@ -31,6 +31,25 @@ function isUnescapedTripleDoubleQuote(line: string, idx: number): boolean {
   return backslashes % 2 === 0;
 }
 
+function skipSingleLineQuotedToml(
+  line: string,
+  quoteIdx: number,
+  quote: '"' | "'",
+): number {
+  let i = quoteIdx + 1;
+  while (i < line.length) {
+    if (quote === '"' && line[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (line[i] === quote) {
+      return i + 1;
+    }
+    i++;
+  }
+  return i;
+}
+
 function advanceTomlMultilineState(
   line: string,
   current: TomlMultilineDelim,
@@ -65,40 +84,14 @@ function advanceTomlMultilineState(
     }
 
     const ch = line[i];
-    if (ch === "#") {
-      break;
-    }
-    if (line.startsWith('"""', i)) {
-      state = '"""';
+    if (ch === "#") break;
+    if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+      state = line.startsWith('"""', i) ? '"""' : "'''";
       i += 3;
       continue;
     }
-    if (line.startsWith("'''", i)) {
-      state = "'''";
-      i += 3;
-      continue;
-    }
-    if (ch === '"') {
-      i++;
-      while (i < line.length) {
-        if (line[i] === "\\") {
-          i += 2;
-          continue;
-        }
-        if (line[i] === '"') {
-          i++;
-          break;
-        }
-        i++;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      i++;
-      while (i < line.length && line[i] !== "'") {
-        i++;
-      }
-      if (i < line.length) i++;
+    if (ch === '"' || ch === "'") {
+      i = skipSingleLineQuotedToml(line, i, ch);
       continue;
     }
     i++;

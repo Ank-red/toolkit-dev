@@ -135,6 +135,18 @@ function parseIpv4Octets(
   return [a, b, c, d];
 }
 
+function isDisallowed192OrTestIpv4(a: number, b: number, c: number): boolean {
+  if (a === 192) {
+    if (b === 168) return true; // 192.168.0.0/16 (RFC 1918)
+    if (b === 0 && (c === 0 || c === 2)) return true; // 192.0.0.0/24, 192.0.2.0/24
+    return b === 88 && c === 99; // 192.88.99.0/24 (6to4 Relay)
+  }
+  if (a === 198) {
+    return b === 18 || b === 19 || (b === 51 && c === 100); // Benchmarking, TEST-NET-2
+  }
+  return a === 203 && b === 0 && c === 113; // 203.0.113.0/24 (TEST-NET-3)
+}
+
 /**
  * IPv4 アドレスの 4 オクテットがプライベート・ループバック・予約帯域など
  * SSRF リスクのある禁止帯域かどうかを判定する
@@ -143,21 +155,11 @@ export function isDisallowedIpv4Octets(
   octets: [number, number, number, number],
 ): boolean {
   const [a, b, c] = octets;
-  if (a === 0) return true; // 0.0.0.0/8 ("This network")
-  if (a === 10) return true; // 10.0.0.0/8 (RFC 1918)
+  if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 (CGNAT)
-  if (a === 127) return true; // 127.0.0.0/8 (ループバック)
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 (リンクローカル / メタデータ)
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12 (RFC 1918)
-  if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24 (IETF Protocol)
-  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (TEST-NET-1)
-  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 (6to4 Relay)
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16 (RFC 1918)
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 (Benchmarking)
-  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (TEST-NET-2)
-  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (TEST-NET-3)
-  if (a >= 224) return true; // 224.0.0.0/4 マルチキャスト・予約・ブロードキャスト
-  return false;
+  return isDisallowed192OrTestIpv4(a, b, c);
 }
 
 function parseIpv6Groups(rawAddress: string): number[] | null {
@@ -208,6 +210,48 @@ function parseIpv6Groups(rawAddress: string): number[] | null {
   return [...head, ...zeros, ...tail];
 }
 
+function isIpv4TransitionOrDiscardIpv6(groups: readonly number[]): boolean {
+  // 未指定 (::/128)・ループバック (::1/128)・IPv4-compatible (::/96)
+  if (groups.slice(0, 6).every((g) => g === 0)) return true;
+  // IPv4-mapped (::ffff:0:0/96)
+  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
+    return true;
+  }
+  // IPv4-translated / SIIT (::ffff:0:0:0/96)
+  if (
+    groups.slice(0, 4).every((g) => g === 0) &&
+    groups[4] === 0xffff &&
+    groups[5] === 0
+  ) {
+    return true;
+  }
+  // NAT64 Well-Known (64:ff9b::/96) & Local-Use (64:ff9b:1::/48)
+  if (groups[0] === 0x0064 && groups[1] === 0xff9b) {
+    if (groups[2] === 0x0001) return true;
+    if (groups.slice(2, 6).every((g) => g === 0)) return true;
+  }
+  // Discard-Only (100::/64)
+  return groups[0] === 0x0100 && groups.slice(1, 4).every((g) => g === 0);
+}
+
+function isDisallowed2001OrLocalIpv6(groups: readonly number[]): boolean {
+  const first = groups[0] ?? 0;
+  const second = groups[1] ?? 0;
+
+  if (first === 0x2001) {
+    if (second === 0x0000 || second === 0x0db8) return true; // Teredo, Documentation
+    if (second === 0x0002 && groups[2] === 0) return true; // Benchmarking
+    const masked = second & 0xfff0;
+    if (masked === 0x0010 || masked === 0x0020) return true; // ORCHID / IETF
+  }
+  if (first === 0x2002) return true; // 6to4 (2002::/16)
+
+  if ((first & 0xfe00) === 0xfc00) return true; // ユニークローカル (fc00::/7)
+  if ((first & 0xffc0) === 0xfe80) return true; // リンクローカル (fe80::/10)
+  if ((first & 0xffc0) === 0xfec0) return true; // 旧サイトローカル (fec0::/10)
+  return (first & 0xff00) === 0xff00; // マルチキャスト (ff00::/8)
+}
+
 /**
  * IPv6 アドレスがループバック・ULA・リンクローカル・IPv4 射影/変換/トンネリング帯域など
  * SSRF リスクのある禁止帯域かどうかを判定する
@@ -222,77 +266,9 @@ export function isDisallowedIpv6(address: string): boolean {
     return true;
   }
 
-  // 未指定 (::/128)・ループバック (::1/128)・IPv4-compatible (::/96)
-  if (groups.slice(0, 6).every((g) => g === 0)) {
-    return true;
-  }
-
-  // IPv4-mapped (::ffff:0:0/96)
-  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
-    return true;
-  }
-
-  // IPv4-translated / SIIT (::ffff:0:0:0/96)
-  if (
-    groups.slice(0, 4).every((g) => g === 0) &&
-    groups[4] === 0xffff &&
-    groups[5] === 0
-  ) {
-    return true;
-  }
-
-  // NAT64 Well-Known Prefix (64:ff9b::/96)
-  if (
-    groups[0] === 0x0064 &&
-    groups[1] === 0xff9b &&
-    groups[2] === 0 &&
-    groups[3] === 0 &&
-    groups[4] === 0 &&
-    groups[5] === 0
-  ) {
-    return true;
-  }
-
-  // NAT64 Local-Use Prefix (64:ff9b:1::/48)
-  if (groups[0] === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) {
-    return true;
-  }
-
-  // Discard-Only (100::/64)
-  if (
-    groups[0] === 0x0100 &&
-    groups[1] === 0 &&
-    groups[2] === 0 &&
-    groups[3] === 0
-  ) {
-    return true;
-  }
-
-  const first = groups[0] ?? 0;
-  const second = groups[1] ?? 0;
-
-  // Teredo (2001::/32)
-  if (first === 0x2001 && second === 0x0000) return true;
-  // Benchmarking (2001:2::/48)
-  if (first === 0x2001 && second === 0x0002 && groups[2] === 0) return true;
-  // ORCHID / IETF Protocol Assignments (2001:10::/28, 2001:20::/28)
-  if (
-    first === 0x2001 &&
-    ((second & 0xfff0) === 0x0010 || (second & 0xfff0) === 0x0020)
-  ) {
-    return true;
-  }
-  // Documentation (2001:db8::/32)
-  if (first === 0x2001 && second === 0x0db8) return true;
-  // 6to4 (2002::/16)
-  if (first === 0x2002) return true;
-
-  if ((first & 0xfe00) === 0xfc00) return true; // ユニークローカル (fc00::/7)
-  if ((first & 0xffc0) === 0xfe80) return true; // リンクローカル (fe80::/10)
-  if ((first & 0xffc0) === 0xfec0) return true; // 旧サイトローカル (fec0::/10)
-  if ((first & 0xff00) === 0xff00) return true; // マルチキャスト (ff00::/8)
-
-  return false;
+  return (
+    isIpv4TransitionOrDiscardIpv6(groups) || isDisallowed2001OrLocalIpv6(groups)
+  );
 }
 
 /**

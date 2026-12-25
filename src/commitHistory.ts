@@ -164,6 +164,28 @@ function parseRangeLog(raw: string | null): RangeCommit[] {
   return commits;
 }
 
+function collectSortedSemverTags(
+  refsRaw: string,
+  includePrereleaseTags: boolean,
+): Array<{ commit: string; version: string }> {
+  const bestByCommit = new Map<string, string>();
+  for (const line of refsRaw.split(/\r?\n/)) {
+    const [name, objectId, peeledId] = line.split("\x1f");
+    if (!name) continue;
+    const version = normalizeSemverTagName(name, includePrereleaseTags);
+    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
+    if (!version || !commitId) continue;
+    const current = bestByCommit.get(commitId);
+    if (!current || compareTagSafely(version, current) > 0) {
+      bestByCommit.set(commitId, version);
+    }
+  }
+
+  return [...bestByCommit.entries()]
+    .map(([commit, version]) => ({ commit, version }))
+    .sort((a, b) => compareTagSafely(a.version, b.version));
+}
+
 /**
  * HEAD から到達できる SemVer タグごとに「直前のタグ..タグ」の範囲でコミットを収集する
  *
@@ -186,22 +208,7 @@ export function collectCommitsByTag(
       "refs/tags",
     ]) ?? "";
 
-  const bestByCommit = new Map<string, string>();
-  for (const line of refsRaw.split(/\r?\n/)) {
-    const [name, objectId, peeledId] = line.split("\x1f");
-    if (!name) continue;
-    const version = normalizeSemverTagName(name, options.includePrereleaseTags);
-    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
-    if (!version || !commitId) continue;
-    const current = bestByCommit.get(commitId);
-    if (!current || compareTagSafely(version, current) > 0) {
-      bestByCommit.set(commitId, version);
-    }
-  }
-
-  const tags = [...bestByCommit.entries()]
-    .map(([commit, version]) => ({ commit, version }))
-    .sort((a, b) => compareTagSafely(a.version, b.version));
+  const tags = collectSortedSemverTags(refsRaw, options.includePrereleaseTags);
 
   const logRange = (range: string): RangeCommit[] =>
     parseRangeLog(
@@ -351,6 +358,102 @@ function normalizeTagVersion(tag: string): string {
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
 
+function verifyStrictGitHead(cwd: string): "ready" | "unborn" {
+  const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
+  if (
+    workTreeRes.error ||
+    workTreeRes.status !== 0 ||
+    workTreeRes.stdout.trim() !== "true"
+  ) {
+    throw new Error(
+      `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
+    );
+  }
+
+  const headRes = runGitRaw(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
+    cwd,
+  );
+  if (headRes.error) {
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+  if (headRes.status !== 0) {
+    // 未コミットの空リポジトリ（unborn HEAD）のみ空配列を返し、それ以外の実エラーは送出する
+    const symbolicRes = runGitRaw(
+      ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
+      cwd,
+    );
+    if (
+      !symbolicRes.error &&
+      symbolicRes.status === 0 &&
+      symbolicRes.stdout.trim().startsWith("refs/heads/") &&
+      headRes.stderr.trim() === ""
+    ) {
+      return "unborn";
+    }
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+  return "ready";
+}
+
+function resolveRangeReleaseHeading(params: {
+  range: TagRange;
+  pendingTag: string | null;
+  pendingDate: string;
+  includeUnreleased: boolean;
+}): { version: string; date: string } | null {
+  const { range, pendingTag, pendingDate, includeUnreleased } = params;
+  if (range.version) {
+    return { version: range.version, date: range.date };
+  }
+  if (pendingTag) {
+    return { version: pendingTag, date: pendingDate };
+  }
+  if (includeUnreleased) {
+    return { version: "開発中 (未リリース)", date: range.date };
+  }
+  return null;
+}
+
+function createChangelogGitRunner(cwd: string, strict: boolean): GitRunner {
+  return (args) => {
+    const res = runGitRaw(args, cwd);
+    if (res.error || res.status !== 0) {
+      if (strict) {
+        throw new Error(
+          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
+        );
+      }
+      return null;
+    }
+    return res.stdout.trim();
+  };
+}
+
+function collectClassifiedRangeCommits(
+  rawCommits: readonly RangeCommit[],
+  maxRemaining: number,
+): ChangelogCommitEntry[] {
+  const commits: ChangelogCommitEntry[] = [];
+  for (const commit of rawCommits) {
+    if (commits.length >= maxRemaining) break;
+    const classified = classifyCommitSubject(commit.subject);
+    if (!classified) continue;
+    commits.push({
+      hash: commit.hash,
+      date: commit.date,
+      category: classified.category,
+      message: classified.rawSubject,
+      summary: classified.summary,
+    });
+  }
+  return commits;
+}
+
 /**
  * Git ログからタグ単位でグルーピングされた変更履歴配列を構築する（Node.js / Bun 両対応）
  */
@@ -375,100 +478,38 @@ export function collectGitChangelog(
   const pendingDate =
     options.pendingReleaseDate?.trim() || formatTodayLocalDate();
 
-  if (strict) {
-    const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
-    if (
-      workTreeRes.error ||
-      workTreeRes.status !== 0 ||
-      workTreeRes.stdout.trim() !== "true"
-    ) {
-      throw new Error(
-        `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
-      );
-    }
-
-    const headRes = runGitRaw(
-      ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
-      cwd,
-    );
-    if (headRes.error) {
-      throw new Error(
-        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
-      );
-    }
-    if (headRes.status !== 0) {
-      // 未コミットの空リポジトリ（unborn HEAD）のみ空配列を返し、それ以外の実エラーは送出する
-      const symbolicRes = runGitRaw(
-        ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
-        cwd,
-      );
-      if (
-        !symbolicRes.error &&
-        symbolicRes.status === 0 &&
-        symbolicRes.stdout.trim().startsWith("refs/heads/") &&
-        headRes.stderr.trim() === ""
-      ) {
-        return [];
-      }
-      throw new Error(
-        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
-      );
-    }
+  if (strict && verifyStrictGitHead(cwd) === "unborn") {
+    return [];
   }
 
-  const runGit: GitRunner = (args) => {
-    const res = runGitRaw(args, cwd);
-    if (res.error || res.status !== 0) {
-      if (strict) {
-        throw new Error(
-          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
-        );
-      }
-      return null;
-    }
-    return res.stdout.trim();
-  };
-
+  const runGit = createChangelogGitRunner(cwd, strict);
   const releases: ChangelogRelease[] = [];
   let remainingClassified = limit > 0 ? limit : Number.POSITIVE_INFINITY;
+
   for (const range of collectCommitsByTag(runGit, {
     includePrereleaseTags,
     limit: 0,
   })) {
-    let version: string;
-    let date: string;
-    if (range.version) {
-      version = range.version;
-      date = range.date;
-    } else if (pendingTag) {
-      version = pendingTag;
-      date = pendingDate;
-    } else if (includeUnreleased) {
-      version = "開発中 (未リリース)";
-      date = range.date;
-    } else {
-      continue;
-    }
+    const heading = resolveRangeReleaseHeading({
+      range,
+      pendingTag,
+      pendingDate,
+      includeUnreleased,
+    });
+    if (!heading) continue;
 
-    const commits: ChangelogCommitEntry[] = [];
-    for (const commit of range.commits) {
-      if (remainingClassified <= 0) break;
-      const classified = classifyCommitSubject(commit.subject);
-      if (!classified) continue;
-      commits.push({
-        hash: commit.hash,
-        date: commit.date,
-        category: classified.category,
-        message: classified.rawSubject,
-        summary: classified.summary,
-      });
-      remainingClassified -= 1;
+    const commits = collectClassifiedRangeCommits(
+      range.commits,
+      remainingClassified,
+    );
+    remainingClassified -= commits.length;
+    if (commits.length > 0) {
+      releases.push({ ...heading, commits });
     }
-    releases.push({ version, date, commits });
     if (remainingClassified <= 0) break;
   }
 
-  return releases.filter((rel) => rel.commits.length > 0);
+  return releases;
 }
 
 /**

@@ -220,6 +220,81 @@ function checkRepoDocs(rootDir: string, violations: VerifyViolation[]): void {
   }
 }
 
+function checkLicenseTextAndPrivacy(
+  primaryLicense: string,
+  pkg: Record<string, unknown> | null,
+  licenseText: string,
+  violations: VerifyViolation[],
+): void {
+  if (primaryLicense === "UNLICENSED") {
+    if (pkg && pkg.private !== true) {
+      violations.push({
+        rule: "license-consistency",
+        file: "package.json",
+        message:
+          'license が "UNLICENSED" の場合、"private": true を設定する必要があります',
+      });
+    }
+    if (licenseText && !/all rights reserved/i.test(licenseText)) {
+      violations.push({
+        rule: "license-consistency",
+        file: "LICENSE",
+        message:
+          'UNLICENSED リポジトリの LICENSE には "All Rights Reserved" の表記が必要です',
+      });
+    }
+    return;
+  }
+  if (!licenseText) return;
+  if (
+    primaryLicense === "MPL-2.0" &&
+    !/mozilla public license/i.test(licenseText)
+  ) {
+    violations.push({
+      rule: "license-consistency",
+      file: "LICENSE",
+      message:
+        'license が "MPL-2.0" ですが LICENSE に Mozilla Public License 本文が見当たりません',
+    });
+  } else if (
+    primaryLicense === "GPL-3.0-only" &&
+    !/gnu general public license/i.test(licenseText)
+  ) {
+    violations.push({
+      rule: "license-consistency",
+      file: "LICENSE",
+      message:
+        'license が "GPL-3.0-only" ですが LICENSE に GNU GENERAL PUBLIC LICENSE 本文が見当たりません',
+    });
+  }
+}
+
+function checkTauriCargoConsistency(
+  tauriCargoPath: string,
+  pkg: Record<string, unknown>,
+  pkgLicense: string | null,
+  violations: VerifyViolation[],
+): void {
+  const pkgVersion =
+    typeof pkg.version === "string" ? pkg.version.trim() : null;
+  const tauriVersion = readCargoPackageField(tauriCargoPath, "version");
+  if (pkgVersion && tauriVersion && pkgVersion !== tauriVersion) {
+    violations.push({
+      rule: "license-consistency",
+      file: "src-tauri/Cargo.toml",
+      message: `バージョン不一致: package.json (${pkgVersion}) と src-tauri/Cargo.toml (${tauriVersion}) が一致していません`,
+    });
+  }
+  const tauriLicense = readCargoPackageField(tauriCargoPath, "license");
+  if (pkgLicense && tauriLicense && pkgLicense !== tauriLicense) {
+    violations.push({
+      rule: "license-consistency",
+      file: "src-tauri/Cargo.toml",
+      message: `ライセンス不一致: package.json (${pkgLicense}) と src-tauri/Cargo.toml (${tauriLicense}) が一致していません`,
+    });
+  }
+}
+
 function checkLicenseConsistency(
   rootDir: string,
   pkg: Record<string, unknown> | null,
@@ -253,66 +328,12 @@ function checkLicenseConsistency(
       file: pkgLicense !== null ? "package.json" : "Cargo.toml",
       message: `ライセンス "${primaryLicense}" は共通規約の 3 原則（GPL-3.0-only / MPL-2.0 / UNLICENSED）外です`,
     });
-  } else if (licenseText) {
-    if (primaryLicense === "UNLICENSED") {
-      if (pkg && pkg.private !== true) {
-        violations.push({
-          rule: "license-consistency",
-          file: "package.json",
-          message:
-            'license が "UNLICENSED" の場合、"private": true を設定する必要があります',
-        });
-      }
-      if (!/all rights reserved/i.test(licenseText)) {
-        violations.push({
-          rule: "license-consistency",
-          file: "LICENSE",
-          message:
-            'UNLICENSED リポジトリの LICENSE には "All Rights Reserved" の表記が必要です',
-        });
-      }
-    } else if (
-      primaryLicense === "MPL-2.0" &&
-      !/mozilla public license/i.test(licenseText)
-    ) {
-      violations.push({
-        rule: "license-consistency",
-        file: "LICENSE",
-        message:
-          'license が "MPL-2.0" ですが LICENSE に Mozilla Public License 本文が見当たりません',
-      });
-    } else if (
-      primaryLicense === "GPL-3.0-only" &&
-      !/gnu general public license/i.test(licenseText)
-    ) {
-      violations.push({
-        rule: "license-consistency",
-        file: "LICENSE",
-        message:
-          'license が "GPL-3.0-only" ですが LICENSE に GNU GENERAL PUBLIC LICENSE 本文が見当たりません',
-      });
-    }
+  } else {
+    checkLicenseTextAndPrivacy(primaryLicense, pkg, licenseText, violations);
   }
 
   if (pkg && existsSync(tauriCargoPath)) {
-    const pkgVersion =
-      typeof pkg.version === "string" ? pkg.version.trim() : null;
-    const tauriVersion = readCargoPackageField(tauriCargoPath, "version");
-    if (pkgVersion && tauriVersion && pkgVersion !== tauriVersion) {
-      violations.push({
-        rule: "license-consistency",
-        file: "src-tauri/Cargo.toml",
-        message: `バージョン不一致: package.json (${pkgVersion}) と src-tauri/Cargo.toml (${tauriVersion}) が一致していません`,
-      });
-    }
-    const tauriLicense = readCargoPackageField(tauriCargoPath, "license");
-    if (pkgLicense && tauriLicense && pkgLicense !== tauriLicense) {
-      violations.push({
-        rule: "license-consistency",
-        file: "src-tauri/Cargo.toml",
-        message: `ライセンス不一致: package.json (${pkgLicense}) と src-tauri/Cargo.toml (${tauriLicense}) が一致していません`,
-      });
-    }
+    checkTauriCargoConsistency(tauriCargoPath, pkg, pkgLicense, violations);
   }
 }
 

@@ -175,6 +175,30 @@ function isBlockStart(lines: readonly string[], index: number): boolean {
   return false;
 }
 
+function formatReadmeListItemHtml(
+  body: string,
+  options: RenderReadmeOptions,
+): string {
+  const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(body);
+  if (taskMatch?.[1] !== undefined && taskMatch[2] !== undefined) {
+    const checkedAttr = taskMatch[1].toLowerCase() === "x" ? " checked" : "";
+    return `<li class="task-list-item"><input type="checkbox" disabled${checkedAttr} /> ${renderInline(taskMatch[2], options)}</li>`;
+  }
+  return `<li>${renderInline(body, options)}</li>`;
+}
+
+function appendNestedListToItems(items: string[], nestedHtml: string): void {
+  const lastIdx = items.length - 1;
+  if (lastIdx >= 0 && items[lastIdx]) {
+    items[lastIdx] = items[lastIdx].replace(
+      /<\/li>$/,
+      `\n${nestedHtml}\n</li>`,
+    );
+    return;
+  }
+  items.push(`<li>${nestedHtml}</li>`);
+}
+
 function renderListBlock(
   lines: readonly string[],
   startIdx: number,
@@ -191,8 +215,7 @@ function renderListBlock(
   while (i < lines.length) {
     const line = lines[i] ?? "";
     if (!line.trim()) {
-      const nextLine = lines[i + 1];
-      const nextMatch = nextLine ? matchListItem(nextLine) : null;
+      const nextMatch = lines[i + 1] ? matchListItem(lines[i + 1] ?? "") : null;
       if (
         nextMatch &&
         nextMatch.indent === baseIndent &&
@@ -215,29 +238,12 @@ function renderListBlock(
 
     if (itemMatch.indent > baseIndent) {
       const nested = renderListBlock(lines, i, ctx);
-      const lastIdx = items.length - 1;
-      if (lastIdx >= 0 && items[lastIdx]) {
-        items[lastIdx] = items[lastIdx].replace(
-          /<\/li>$/,
-          `\n${nested.html}\n</li>`,
-        );
-      } else {
-        items.push(`<li>${nested.html}</li>`);
-      }
+      appendNestedListToItems(items, nested.html);
       i = nested.nextIdx;
       continue;
     }
 
-    const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(itemMatch.body);
-    if (taskMatch?.[1] !== undefined && taskMatch[2] !== undefined) {
-      const checked = taskMatch[1].toLowerCase() === "x";
-      const checkedAttr = checked ? " checked" : "";
-      items.push(
-        `<li class="task-list-item"><input type="checkbox" disabled${checkedAttr} /> ${renderInline(taskMatch[2], ctx.options)}</li>`,
-      );
-    } else {
-      items.push(`<li>${renderInline(itemMatch.body, ctx.options)}</li>`);
-    }
+    items.push(formatReadmeListItemHtml(itemMatch.body, ctx.options));
     i++;
   }
 
@@ -332,6 +338,81 @@ function renderTableBlock(
   };
 }
 
+function renderFenceCodeBlock(
+  lines: readonly string[],
+  startIdx: number,
+  fenceLen: number,
+  rawMeta: string,
+): { html: string; nextIdx: number } {
+  const rawLang = rawMeta.trim().split(/\s+/)[0] ?? "";
+  const langClass = SAFE_LANG_RE.test(rawLang)
+    ? ` class="language-${escapeHtml(rawLang)}"`
+    : "";
+  const codeLines: string[] = [];
+  let i = startIdx + 1;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    const fenceClose = /^ {0,3}(`{3,})\s*$/.exec(cur);
+    if (fenceClose?.[1] && fenceClose[1].length >= fenceLen) {
+      i++;
+      break;
+    }
+    codeLines.push(cur);
+    i++;
+  }
+  return {
+    html: `<pre><code${langClass}>${escapeHtml(codeLines.join("\n"))}</code></pre>`,
+    nextIdx: i,
+  };
+}
+
+function renderHeadingBlock(
+  level: number,
+  rawText: string,
+  ctx: RenderBlocksContext,
+): string {
+  const plainText = extractPlainText(rawText);
+  const id = allocateHeadingId(plainText, ctx.usedIds);
+  if (ctx.collectToc && level <= 4) {
+    ctx.toc.push({
+      level: level as 1 | 2 | 3 | 4,
+      id,
+      text: plainText,
+    });
+  }
+  if (!ctx.title && level === 1) {
+    ctx.title = plainText;
+  }
+  return `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
+}
+
+function renderParagraphBlock(
+  lines: readonly string[],
+  startIdx: number,
+  options: RenderReadmeOptions,
+): { html: string; nextIdx: number } {
+  const paraLines: string[] = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    if (!cur.trim()) break;
+    if (paraLines.length > 0 && isBlockStart(lines, i)) break;
+    paraLines.push(cur);
+    i++;
+  }
+  const paraHtml = paraLines
+    .map((pl, idx) => {
+      const isLast = idx === paraLines.length - 1;
+      const hasHardBreak = /(?: {2,}|\\)$/.test(pl);
+      const content = hasHardBreak ? pl.replace(/(?: {2,}|\\)$/, "") : pl;
+      const rendered = renderInline(content.trim(), options);
+      if (isLast) return rendered;
+      return hasHardBreak ? `${rendered}<br />` : `${rendered}\n`;
+    })
+    .join("");
+  return { html: `<p>${paraHtml}</p>`, nextIdx: i };
+}
+
 function renderBlocks(
   lines: readonly string[],
   ctx: RenderBlocksContext,
@@ -353,48 +434,22 @@ function renderBlocks(
     // 1. 可変長バッククォートコードブロック
     const fenceOpen = /^ {0,3}(`{3,})([^`]*)$/.exec(line);
     if (fenceOpen?.[1]) {
-      const fenceLen = fenceOpen[1].length;
-      const rawLang = (fenceOpen[2] ?? "").trim().split(/\s+/)[0] ?? "";
-      const langClass = SAFE_LANG_RE.test(rawLang)
-        ? ` class="language-${escapeHtml(rawLang)}"`
-        : "";
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length) {
-        const cur = lines[i] ?? "";
-        const fenceClose = /^ {0,3}(`{3,})\s*$/.exec(cur);
-        if (fenceClose?.[1] && fenceClose[1].length >= fenceLen) {
-          i++;
-          break;
-        }
-        codeLines.push(cur);
-        i++;
-      }
-      blocks.push(
-        `<pre><code${langClass}>${escapeHtml(codeLines.join("\n"))}</code></pre>`,
+      const renderedFence = renderFenceCodeBlock(
+        lines,
+        i,
+        fenceOpen[1].length,
+        fenceOpen[2] ?? "",
       );
+      blocks.push(renderedFence.html);
+      i = renderedFence.nextIdx;
       continue;
     }
 
     // 2. 見出し (# 〜 ######)
     const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (headingMatch?.[1] && headingMatch[2] !== undefined) {
-      const level = headingMatch[1].length;
-      const rawText = headingMatch[2].trim();
-      const plainText = extractPlainText(rawText);
-      const id = allocateHeadingId(plainText, ctx.usedIds);
-      if (ctx.collectToc && level <= 4) {
-        ctx.toc.push({
-          level: level as 1 | 2 | 3 | 4,
-          id,
-          text: plainText,
-        });
-      }
-      if (!ctx.title && level === 1) {
-        ctx.title = plainText;
-      }
       blocks.push(
-        `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`,
+        renderHeadingBlock(headingMatch[1].length, headingMatch[2].trim(), ctx),
       );
       i++;
       continue;
@@ -437,25 +492,9 @@ function renderBlocks(
     }
 
     // 7. 段落
-    const paraLines: string[] = [];
-    while (i < lines.length) {
-      const cur = lines[i] ?? "";
-      if (!cur.trim()) break;
-      if (paraLines.length > 0 && isBlockStart(lines, i)) break;
-      paraLines.push(cur);
-      i++;
-    }
-    const paraHtml = paraLines
-      .map((pl, idx) => {
-        const isLast = idx === paraLines.length - 1;
-        const hasHardBreak = /(?: {2,}|\\)$/.test(pl);
-        const content = hasHardBreak ? pl.replace(/(?: {2,}|\\)$/, "") : pl;
-        const rendered = renderInline(content.trim(), ctx.options);
-        if (isLast) return rendered;
-        return hasHardBreak ? `${rendered}<br />` : `${rendered}\n`;
-      })
-      .join("");
-    blocks.push(`<p>${paraHtml}</p>`);
+    const renderedPara = renderParagraphBlock(lines, i, ctx.options);
+    blocks.push(renderedPara.html);
+    i = renderedPara.nextIdx;
   }
 
   return blocks.join("\n");

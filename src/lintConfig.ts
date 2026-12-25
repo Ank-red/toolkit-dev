@@ -121,7 +121,7 @@ export function buildBunLintConfig(
   const maxFunctionLines = lint?.maxFunctionLines ?? 140;
   const maxDepth = lint?.maxDepth ?? 4;
   const maxParams = lint?.maxParams ?? 4;
-  const maxComplexity = lint?.maxComplexity ?? 40;
+  const maxComplexity = lint?.maxComplexity ?? 20;
   const publicEntries =
     options.publicEntryFiles && options.publicEntryFiles.length > 0
       ? [...options.publicEntryFiles]
@@ -133,6 +133,10 @@ export function buildBunLintConfig(
     "no-eval": "error",
     "no-var": "error",
     "no-control-regex": "off",
+    "no-nested-ternary": "error",
+    "no-unneeded-ternary": "error",
+    "no-sequences": "error",
+    "no-else-return": "error",
     "prefer-const": "error",
     eqeqeq: ["error", "smart"],
     "max-depth": ["error", { max: maxDepth }],
@@ -141,8 +145,19 @@ export function buildBunLintConfig(
       { max: maxFunctionLines, skipBlankLines: true, skipComments: true },
     ],
     complexity: ["error", { max: maxComplexity }],
+    "import/first": "error",
+    "import/no-duplicates": "error",
     "typescript/max-params": ["error", { max: maxParams }],
     "typescript/no-explicit-any": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "typescript/no-extraneous-class": "error",
+    "typescript/class-methods-use-this": [
+      "error",
+      {
+        ignoreOverrideMethods: true,
+        ignoreClassesThatImplementAnInterface: "public-fields",
+      },
+    ],
     "typescript/ban-ts-comment": ["error", { minimumDescriptionLength: 6 }],
     "typescript/consistent-type-imports": [
       "error",
@@ -185,6 +200,8 @@ export function buildBunLintConfig(
           "max-depth": ["error", { max: Math.max(5, maxDepth + 1) }],
           "typescript/max-params": "off",
           "typescript/no-base-to-string": "off",
+          "typescript/no-extraneous-class": "off",
+          "typescript/class-methods-use-this": "off",
           "unicorn/no-useless-spread": "off",
         },
       },

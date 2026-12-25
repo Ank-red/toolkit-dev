@@ -107,6 +107,54 @@ export function listFilesRecursive(dir: string, root: string = dir): string[] {
   return files.sort();
 }
 
+function assertExpectedDistFileSet(
+  expectedKeys: readonly string[],
+  actualFiles: readonly string[],
+): void {
+  const expectedSet = new Set(expectedKeys);
+  const actualSet = new Set(actualFiles);
+  const missing = expectedKeys.filter((f) => !actualSet.has(f));
+  const extra = actualFiles.filter((f) => !expectedSet.has(f));
+  if (missing.length === 0 && extra.length === 0) return;
+
+  const details: string[] = [];
+  if (missing.length > 0) details.push(`不足: ${missing.join(", ")}`);
+  if (extra.length > 0) details.push(`余剰: ${extra.join(", ")}`);
+  throw new Error(
+    `dist 成果物のファイル構成が期待値と一致しません (${details.join(" / ")})`,
+  );
+}
+
+function assertCleanRuntimeDistFile(
+  rel: string,
+  actualContent: string,
+  forbidBunGlobal: boolean,
+): void {
+  if (TS_SPECIFIER_RE.test(actualContent)) {
+    throw new Error(
+      `ランタイム成果物に .ts モジュール参照が残っています: ${rel}`,
+    );
+  }
+  if (
+    LINE_TYPE_IMPORT_EXPORT_RE.test(actualContent) ||
+    INLINE_TYPE_SPECIFIER_RE.test(actualContent)
+  ) {
+    throw new Error(
+      `ランタイム成果物に TypeScript の型専用 import/export が残っています: ${rel}`,
+    );
+  }
+  if (rel.endsWith(".svelte") && SVELTE_LANG_TS_RE.test(actualContent)) {
+    throw new Error(
+      `Svelte 成果物に <script lang="ts"> が残っています: ${rel}`,
+    );
+  }
+  if (forbidBunGlobal && BUN_GLOBAL_RE.test(actualContent)) {
+    throw new Error(
+      `Node 互換ランタイム成果物に Bun. グローバル参照が残っています: ${rel}`,
+    );
+  }
+}
+
 /**
  * `dist/` 配下の公開成果物が最新ビルド結果と一致し、型構文や `.ts` 参照が残留していないことを検証する
  */
@@ -133,23 +181,7 @@ export function verifyDistExportsSync(
   const actualFiles = listFilesRecursive(distPath);
 
   if (!allowExtraDistFiles) {
-    const expectedSet = new Set(expectedKeys);
-    const actualSet = new Set(actualFiles);
-    const missing = expectedKeys.filter((f) => !actualSet.has(f));
-    const extra = actualFiles.filter((f) => !expectedSet.has(f));
-
-    if (missing.length > 0 || extra.length > 0) {
-      const details: string[] = [];
-      if (missing.length > 0) {
-        details.push(`不足: ${missing.join(", ")}`);
-      }
-      if (extra.length > 0) {
-        details.push(`余剰: ${extra.join(", ")}`);
-      }
-      throw new Error(
-        `dist 成果物のファイル構成が期待値と一致しません (${details.join(" / ")})`,
-      );
-    }
+    assertExpectedDistFileSet(expectedKeys, actualFiles);
   }
 
   const runtimeFiles: string[] = [];
@@ -169,30 +201,7 @@ export function verifyDistExportsSync(
 
     if (RUNTIME_EXT_RE.test(rel)) {
       runtimeFiles.push(rel);
-
-      if (TS_SPECIFIER_RE.test(actualContent)) {
-        throw new Error(
-          `ランタイム成果物に .ts モジュール参照が残っています: ${rel}`,
-        );
-      }
-      if (
-        LINE_TYPE_IMPORT_EXPORT_RE.test(actualContent) ||
-        INLINE_TYPE_SPECIFIER_RE.test(actualContent)
-      ) {
-        throw new Error(
-          `ランタイム成果物に TypeScript の型専用 import/export が残っています: ${rel}`,
-        );
-      }
-      if (rel.endsWith(".svelte") && SVELTE_LANG_TS_RE.test(actualContent)) {
-        throw new Error(
-          `Svelte 成果物に <script lang="ts"> が残っています: ${rel}`,
-        );
-      }
-      if (forbidBunGlobal && BUN_GLOBAL_RE.test(actualContent)) {
-        throw new Error(
-          `Node 互換ランタイム成果物に Bun. グローバル参照が残っています: ${rel}`,
-        );
-      }
+      assertCleanRuntimeDistFile(rel, actualContent, forbidBunGlobal);
     }
   }
 
@@ -247,6 +256,79 @@ function isCoveredByFilesEntries(
   return false;
 }
 
+function collectVerifiedFilesFieldEntries(
+  rootDir: string,
+  pkgFiles: readonly unknown[],
+): string[] {
+  const checkedFilesEntries: string[] = [];
+  for (const rawEntry of pkgFiles) {
+    if (typeof rawEntry !== "string" || rawEntry.trim().length === 0) {
+      throw new Error(
+        "package.json#files に空または非文字列エントリがあります",
+      );
+    }
+    const trimmed = rawEntry.trim();
+    if (trimmed.startsWith("!") || trimmed.includes("*")) {
+      continue;
+    }
+    if (path.isAbsolute(trimmed)) {
+      throw new Error(
+        `package.json#files に絶対パスは指定できません: ${trimmed}`,
+      );
+    }
+    const absEntry = assertInsideRoot(
+      rootDir,
+      trimmed,
+      `package.json#files(${trimmed})`,
+    );
+    if (!existsSync(absEntry)) {
+      throw new Error(
+        `package.json#files のエントリが存在しません: ${trimmed}`,
+      );
+    }
+    checkedFilesEntries.push(
+      normalizePosixPath(toPosixRelative(rootDir, absEntry)),
+    );
+  }
+  return checkedFilesEntries;
+}
+
+function collectPackageBinTargets(
+  rawBin: unknown,
+  requireNormalizedBinPaths: boolean,
+): CollectedTarget[] {
+  const binEntries: [string, string][] = [];
+  if (typeof rawBin === "string" && rawBin.trim().length > 0) {
+    binEntries.push(["package.json#bin", rawBin.trim()]);
+  } else if (rawBin && typeof rawBin === "object" && !Array.isArray(rawBin)) {
+    for (const [cmd, rel] of Object.entries(
+      rawBin as Record<string, unknown>,
+    )) {
+      if (typeof rel !== "string" || rel.trim().length === 0) {
+        throw new Error(
+          `package.json#bin.${cmd} が有効なパス文字列ではありません`,
+        );
+      }
+      binEntries.push([`package.json#bin.${cmd}`, rel.trim()]);
+    }
+  }
+
+  return binEntries.map(([label, binPath]) => {
+    if (
+      requireNormalizedBinPaths &&
+      (binPath.startsWith("./") ||
+        binPath.startsWith("/") ||
+        binPath.startsWith("\\") ||
+        binPath.includes(".."))
+    ) {
+      throw new Error(
+        `${label} は先頭 "./" なしの正規化済み相対パスで記述してください: ${binPath}`,
+      );
+    }
+    return { label, rawPath: binPath };
+  });
+}
+
 /**
  * `package.json` の `main` / `module` / `types` / `bin` / `exports` / `files` のリンク切れと公開収録漏れを検証する
  */
@@ -267,85 +349,19 @@ export function verifyPackageJsonFiles(
     unknown
   >;
 
-  const checkedFilesEntries: string[] = [];
   const hasFilesField = Array.isArray(pkg.files);
-  if (hasFilesField) {
-    for (const rawEntry of pkg.files as unknown[]) {
-      if (typeof rawEntry !== "string" || rawEntry.trim().length === 0) {
-        throw new Error(
-          "package.json#files に空または非文字列エントリがあります",
-        );
-      }
-      const trimmed = rawEntry.trim();
-      if (trimmed.startsWith("!")) {
-        // 除外パターンは実在確認の対象外
-        continue;
-      }
-      if (trimmed.includes("*")) {
-        continue;
-      }
-      if (path.isAbsolute(trimmed)) {
-        throw new Error(
-          `package.json#files に絶対パスは指定できません: ${trimmed}`,
-        );
-      }
-      const absEntry = assertInsideRoot(
-        rootDir,
-        trimmed,
-        `package.json#files(${trimmed})`,
-      );
-      if (!existsSync(absEntry)) {
-        throw new Error(
-          `package.json#files のエントリが存在しません: ${trimmed}`,
-        );
-      }
-      checkedFilesEntries.push(
-        normalizePosixPath(toPosixRelative(rootDir, absEntry)),
-      );
-    }
-  }
+  const checkedFilesEntries = hasFilesField
+    ? collectVerifiedFilesFieldEntries(rootDir, pkg.files as unknown[])
+    : [];
 
   const targets: CollectedTarget[] = [];
-
   for (const field of ["main", "module", "types", "typings"] as const) {
     const val = pkg[field];
     if (typeof val === "string" && val.trim().length > 0) {
       targets.push({ label: `package.json#${field}`, rawPath: val.trim() });
     }
   }
-
-  const rawBin = pkg.bin;
-  const binEntries: [string, string][] = [];
-  if (typeof rawBin === "string" && rawBin.trim().length > 0) {
-    binEntries.push(["package.json#bin", rawBin.trim()]);
-  } else if (rawBin && typeof rawBin === "object" && !Array.isArray(rawBin)) {
-    for (const [cmd, rel] of Object.entries(
-      rawBin as Record<string, unknown>,
-    )) {
-      if (typeof rel !== "string" || rel.trim().length === 0) {
-        throw new Error(
-          `package.json#bin.${cmd} が有効なパス文字列ではありません`,
-        );
-      }
-      binEntries.push([`package.json#bin.${cmd}`, rel.trim()]);
-    }
-  }
-
-  for (const [label, binPath] of binEntries) {
-    if (requireNormalizedBinPaths) {
-      if (
-        binPath.startsWith("./") ||
-        binPath.startsWith("/") ||
-        binPath.startsWith("\\") ||
-        binPath.includes("..")
-      ) {
-        throw new Error(
-          `${label} は先頭 "./" なしの正規化済み相対パスで記述してください: ${binPath}`,
-        );
-      }
-    }
-    targets.push({ label, rawPath: binPath });
-  }
+  targets.push(...collectPackageBinTargets(pkg.bin, requireNormalizedBinPaths));
 
   if (pkg.exports !== undefined) {
     collectExportTargets(pkg.exports, "package.json#exports", targets);
@@ -353,9 +369,7 @@ export function verifyPackageJsonFiles(
 
   const checkedTargetSet = new Set<string>();
   for (const target of targets) {
-    if (target.rawPath.includes("*")) {
-      continue;
-    }
+    if (target.rawPath.includes("*")) continue;
     if (path.isAbsolute(target.rawPath)) {
       throw new Error(
         `${target.label} に絶対パスは指定できません: ${target.rawPath}`,

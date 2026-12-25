@@ -340,58 +340,19 @@ function readSafeContextSection(params: {
   };
 }
 
-/**
- * リポジトリ内の対象ファイルを 1 つの Markdown ファイルへ結合して出力する
- */
-export async function generateContextMarkdown(
-  options: GenerateContextOptions,
-): Promise<GenerateContextResult> {
-  const cwd = path.resolve(options.cwd);
-  const config = loadToolkitDevConfig(cwd).context;
-
-  const repoName = path.basename(cwd);
-  const outputFile =
-    options.outputFile ?? config?.outputFile ?? `context_${repoName}.md`;
-  const outputPath = resolveSafeRepoPath(cwd, outputFile, "--out");
-  const normalizedOutputFile = path
-    .relative(cwd, outputPath)
-    .replace(/\\/g, "/");
-
-  const maxFileSizeKb = options.maxFileSizeKb ?? config?.maxFileSizeKb ?? 256;
-  if (!Number.isFinite(maxFileSizeKb) || maxFileSizeKb < 0) {
+function resolveNonNegativeKbLimit(
+  value: number,
+  label: string,
+): { kb: number; bytes: number } {
+  if (!Number.isFinite(value) || value < 0) {
     throw new Error(
-      `maxFileSizeKb には 0 以上の数値を指定してください: ${String(maxFileSizeKb)}`,
+      `${label} には 0 以上の数値を指定してください: ${String(value)}`,
     );
   }
-  const maxBytes = maxFileSizeKb > 0 ? maxFileSizeKb * 1024 : Infinity;
+  return { kb: value, bytes: value > 0 ? value * 1024 : Infinity };
+}
 
-  const maxTotalSizeKb =
-    options.maxTotalSizeKb ?? config?.maxTotalSizeKb ?? 1024;
-  if (!Number.isFinite(maxTotalSizeKb) || maxTotalSizeKb < 0) {
-    throw new Error(
-      `maxTotalSizeKb には 0 以上の数値を指定してください: ${String(maxTotalSizeKb)}`,
-    );
-  }
-  const maxTotalBytes = maxTotalSizeKb > 0 ? maxTotalSizeKb * 1024 : Infinity;
-
-  const extLangMap: Record<string, string> = {
-    ...DEFAULT_EXT_LANG_MAP,
-    ...config?.extLangMap,
-    ...options.extLangMap,
-  };
-
-  const extraIgnore = [
-    ...DEFAULT_EXTRA_IGNORE,
-    ...(config?.extraIgnore ?? []),
-    ...(options.extraIgnore ?? []),
-    normalizedOutputFile,
-  ];
-
-  const ignoreBasenames = new Set<string>([
-    ...(config?.ignoreBasenames ?? []),
-    ...(options.ignoreBasenames ?? []),
-  ]);
-
+function listGitTrackedAndUntrackedLines(cwd: string): string[] {
   const proc = Bun.spawnSync(
     [
       "git",
@@ -413,13 +374,74 @@ export async function generateContextMarkdown(
     const stderr = new TextDecoder().decode(proc.stderr).trim();
     throw new Error(`git ls-files の実行に失敗しました: ${stderr}`);
   }
+  return new TextDecoder().decode(proc.stdout).split(/\r?\n/);
+}
 
-  const gitOutput = new TextDecoder().decode(proc.stdout);
-  const matchedFiles = filterTargetFiles(gitOutput.split(/\r?\n/), {
-    extLangMap,
-    extraIgnore,
-    ignoreBasenames,
-  });
+function buildContextFilterSpec(
+  options: GenerateContextOptions,
+  config: ReturnType<typeof loadToolkitDevConfig>["context"],
+  normalizedOutputFile: string,
+): {
+  extLangMap: Record<string, string>;
+  extraIgnore: string[];
+  ignoreBasenames: Set<string>;
+} {
+  return {
+    extLangMap: {
+      ...DEFAULT_EXT_LANG_MAP,
+      ...config?.extLangMap,
+      ...options.extLangMap,
+    },
+    extraIgnore: [
+      ...DEFAULT_EXTRA_IGNORE,
+      ...(config?.extraIgnore ?? []),
+      ...(options.extraIgnore ?? []),
+      normalizedOutputFile,
+    ],
+    ignoreBasenames: new Set<string>([
+      ...(config?.ignoreBasenames ?? []),
+      ...(options.ignoreBasenames ?? []),
+    ]),
+  };
+}
+
+/**
+ * リポジトリ内の対象ファイルを 1 つの Markdown ファイルへ結合して出力する
+ */
+export async function generateContextMarkdown(
+  options: GenerateContextOptions,
+): Promise<GenerateContextResult> {
+  const cwd = path.resolve(options.cwd);
+  const config = loadToolkitDevConfig(cwd).context;
+
+  const repoName = path.basename(cwd);
+  const outputFile =
+    options.outputFile ?? config?.outputFile ?? `context_${repoName}.md`;
+  const outputPath = resolveSafeRepoPath(cwd, outputFile, "--out");
+  const normalizedOutputFile = path
+    .relative(cwd, outputPath)
+    .replace(/\\/g, "/");
+
+  const { kb: maxFileSizeKb, bytes: maxBytes } = resolveNonNegativeKbLimit(
+    options.maxFileSizeKb ?? config?.maxFileSizeKb ?? 256,
+    "maxFileSizeKb",
+  );
+  const { kb: maxTotalSizeKb, bytes: maxTotalBytes } =
+    resolveNonNegativeKbLimit(
+      options.maxTotalSizeKb ?? config?.maxTotalSizeKb ?? 1024,
+      "maxTotalSizeKb",
+    );
+
+  const filterSpec = buildContextFilterSpec(
+    options,
+    config,
+    normalizedOutputFile,
+  );
+  const matchedFiles = filterTargetFiles(
+    listGitTrackedAndUntrackedLines(cwd),
+    filterSpec,
+  );
+  const { extLangMap } = filterSpec;
 
   const realCwd = realpathSync(cwd);
   const header = `# ${path.basename(realCwd)}\n\n`;
