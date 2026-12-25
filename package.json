@@ -5,7 +5,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "1.4.1-pre.1",
+  "version": "1.4.1",
   "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
   "main": "./index.ts",
