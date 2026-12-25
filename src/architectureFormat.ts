@@ -52,7 +52,7 @@ export function cleanDocLine(raw: string): string {
 /**
  * 任意の文字列を Mermaid ノード ID として安全な識別子へ変換する
  */
-export function sanitizeMermaidId(raw: string): string {
+function sanitizeMermaidId(raw: string): string {
   return `n_${raw.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 

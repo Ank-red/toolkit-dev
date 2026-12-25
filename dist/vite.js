@@ -1569,4 +1569,53 @@ function readmeAssetsPlugin(options = {}) {
     },
   };
 }
-export { createAppDefines, extractAppMeta, readmeAssetsPlugin };
+function escapeHtmlText(value) {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+function appHtmlPlaceholdersPlugin(options) {
+  const meta =
+    options.meta ??
+    (options.packageJson ? extractAppMeta(options.packageJson) : undefined);
+  const table = {};
+  if (meta) {
+    table.APP_TITLE = meta.APP_TITLE;
+    table.APP_VERSION = meta.APP_VERSION;
+    table.APP_HOMEPAGE = meta.APP_HOMEPAGE;
+    table.APP_DESCRIPTION = meta.APP_DESCRIPTION;
+    table.APP_AUTHOR = meta.APP_AUTHOR_NAME;
+    table.APP_AUTHOR_NAME = meta.APP_AUTHOR_NAME;
+    table.APP_AUTHOR_URL = meta.APP_AUTHOR_URL;
+    table.APP_URL = meta.APP_HOMEPAGE;
+    table.APP_REPOSITORY_URL = meta.APP_REPOSITORY_URL;
+    table.APP_REPOSITORY_NAME = meta.APP_REPOSITORY_NAME;
+    table.APP_LICENSE = meta.APP_LICENSE;
+  }
+  if (options.replacements) {
+    for (const [key, value] of Object.entries(options.replacements)) {
+      table[key] = value;
+    }
+  }
+  return {
+    name: "ankred-app-html-placeholders",
+    transformIndexHtml(html) {
+      return html.replace(/\{([A-Z0-9_]+)\}/g, (match, key) => {
+        if (!Object.prototype.hasOwnProperty.call(table, key)) {
+          return match;
+        }
+        return escapeHtmlText(table[key] ?? "");
+      });
+    },
+  };
+}
+export {
+  appHtmlPlaceholdersPlugin,
+  createAppDefines,
+  escapeHtmlText,
+  extractAppMeta,
+  readmeAssetsPlugin,
+};

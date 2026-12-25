@@ -15,6 +15,8 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
       mkdirSync(path.join(dir, "src-tauri", "src"), { recursive: true });
       mkdirSync(path.join(dir, "node_modules", "pkg"), { recursive: true });
       mkdirSync(path.join(dir, "dist"), { recursive: true });
+      mkdirSync(path.join(dir, "dist-worker"), { recursive: true });
+      mkdirSync(path.join(dir, "src-tauri", "resources"), { recursive: true });
       mkdirSync(path.join(dir, "README"), { recursive: true });
 
       // 除外ディレクトリ配下のファイルは含まれないこと
@@ -26,6 +28,16 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
       writeFileSync(
         path.join(dir, "dist", "bundle.js"),
         "export function ignoredDist() {}\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "dist-worker", "worker.mjs"),
+        "export function ignoredWorkerBundle() {}\n",
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src-tauri", "resources", "bridge.mjs"),
+        "export function ignoredTauriResourceBundle() {}\n",
         "utf8",
       );
 
@@ -99,6 +111,8 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
       expect(existsSync(result.outputFile)).toBe(true);
       expect(result.markdown).not.toContain("node_modules/pkg/index.js");
       expect(result.markdown).not.toContain("dist/bundle.js");
+      expect(result.markdown).not.toContain("dist-worker/worker.mjs");
+      expect(result.markdown).not.toContain("src-tauri/resources/bridge.mjs");
       expect(result.markdown).toContain("src/types.ts");
       expect(result.markdown).toContain("src/app.ts");
       expect(result.markdown).toContain("src-tauri/src/main.rs");

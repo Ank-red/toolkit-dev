@@ -85,7 +85,7 @@ export function assertValidReleaseId(raw: string | undefined): string {
 /**
  * `GITHUB_REPOSITORY` 環境変数から `owner/repo` を検証して返す
  */
-export function resolveGithubRepository(
+function resolveGithubRepository(
   env: Record<string, string | undefined>,
 ): string {
   const repo = (env.GITHUB_REPOSITORY ?? "").trim();
@@ -130,7 +130,7 @@ export function formatReleaseTitle(
 /**
  * Draft Release に添付された `latest.json` のダウンロード URL を該当タグ配下へ書き換える
  */
-export function fixUpdaterLatestJson(params: FixUpdaterJsonParams): void {
+function fixUpdaterLatestJson(params: FixUpdaterJsonParams): void {
   if (params.dryRun) {
     console.log(
       `[ci-release][dry-run] latest.json URL 書き換え (release_id=${params.releaseId}, tag=${params.tagName})`,

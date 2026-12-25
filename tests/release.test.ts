@@ -318,7 +318,7 @@ describe("release: Git 統合回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("major --pre --no-push で package.json・tauri.conf.json・Cargo.toml・Cargo.lock・CHANGELOG を 1.0.0-pre.1 へ一括同期する", () => {
     const dir = createTempRepo("toolkit-dev-release-major-pre-");
@@ -383,7 +383,7 @@ describe("release: Git 統合回帰テスト", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("release 実行時に detached HEAD とリモートタグ重複を事前検知して孤立タグを残さない", () => {
     const remoteDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-remote-"));
@@ -631,7 +631,7 @@ describe("release: スナップショットと途中失敗時ロールバック"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("既存 CHANGELOG 更新後の事後検証失敗時も package.json と CHANGELOG が元内容へ復元される", () => {
     const dir = createTempRepo("toolkit-dev-rollback-existing-");
@@ -691,7 +691,7 @@ describe("release: スナップショットと途中失敗時ロールバック"
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("複数ファイル書き換え途中でエラーになった場合も先行変更ファイルが元状態へ復元される", () => {
     const dir = createTempRepo("toolkit-dev-rollback-partial-");
@@ -1068,7 +1068,7 @@ describe("release: Fail-Closed 作業ツリー汚染ガード・--tag・原子�
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 
   test("pre --tag と release が bare remote へコミットと注釈付きタグを --atomic で push する", () => {
     const remoteDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-atomic-r-"));

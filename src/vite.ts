@@ -81,6 +81,17 @@ export interface ViteCompatiblePlugin {
       source: Uint8Array;
     }) => void;
   }) => void;
+  transformIndexHtml?: (html: string) => string;
+}
+
+/** `appHtmlPlaceholdersPlugin` の入力オプション */
+export interface AppHtmlPlaceholdersOptions {
+  /** メタ情報の抽出元 `package.json`（`meta` 未指定時に使用） */
+  packageJson?: Record<string, unknown>;
+  /** 抽出済みまたは手動構成のアプリメタ情報 */
+  meta?: AppMeta;
+  /** 追加・上書きするプレースホルダ置換マップ（キーは `{KEY}` の `KEY` 部分、値は自動 HTML エスケープ） */
+  replacements?: Readonly<Record<string, string>>;
 }
 
 interface ReadmeAssetMiddlewareStack {
@@ -383,6 +394,61 @@ export function readmeAssetsPlugin(
           // 読み込み不可ファイルはスキップ
         }
       }
+    },
+  };
+}
+
+/**
+ * HTML テキスト・属性値向けに特殊文字（`&`, `<`, `>`, `"`, `'`）をエスケープする
+ */
+export function escapeHtmlText(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+/**
+ * `index.html` 内の `{APP_*}` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン
+ */
+export function appHtmlPlaceholdersPlugin(
+  options: AppHtmlPlaceholdersOptions,
+): ViteCompatiblePlugin {
+  const meta =
+    options.meta ??
+    (options.packageJson ? extractAppMeta(options.packageJson) : undefined);
+
+  const table: Record<string, string> = {};
+  if (meta) {
+    table.APP_TITLE = meta.APP_TITLE;
+    table.APP_VERSION = meta.APP_VERSION;
+    table.APP_HOMEPAGE = meta.APP_HOMEPAGE;
+    table.APP_DESCRIPTION = meta.APP_DESCRIPTION;
+    table.APP_AUTHOR = meta.APP_AUTHOR_NAME;
+    table.APP_AUTHOR_NAME = meta.APP_AUTHOR_NAME;
+    table.APP_AUTHOR_URL = meta.APP_AUTHOR_URL;
+    table.APP_URL = meta.APP_HOMEPAGE;
+    table.APP_REPOSITORY_URL = meta.APP_REPOSITORY_URL;
+    table.APP_REPOSITORY_NAME = meta.APP_REPOSITORY_NAME;
+    table.APP_LICENSE = meta.APP_LICENSE;
+  }
+  if (options.replacements) {
+    for (const [key, value] of Object.entries(options.replacements)) {
+      table[key] = value;
+    }
+  }
+
+  return {
+    name: "ankred-app-html-placeholders",
+    transformIndexHtml(html: string): string {
+      return html.replace(/\{([A-Z0-9_]+)\}/g, (match, key: string) => {
+        if (!Object.prototype.hasOwnProperty.call(table, key)) {
+          return match;
+        }
+        return escapeHtmlText(table[key] ?? "");
+      });
     },
   };
 }
