@@ -385,6 +385,62 @@ function sanitizeImageSetCalls(
     },
   );
 }
+function neutralizeDangerousCssSchemes(input, allowSafeDataImages, reasons) {
+  let working = input;
+  const beforeScheme = working;
+  working = working.replace(DANGEROUS_SCHEME_RE, "blocked:");
+  if (working !== beforeScheme) {
+    reasons.add("危険なスキーム (javascript: / vbscript:) を無効化");
+  }
+  const beforeData = working;
+  if (!allowSafeDataImages) {
+    working = working.replace(/(?<![a-zA-Z0-9_-])data\s*:/gi, "blocked:");
+    if (working !== beforeData) {
+      reasons.add("data: スキームを無効化");
+    }
+  } else {
+    working = working.replace(DANGEROUS_DATA_SCHEME_RE, "blocked:");
+    if (working !== beforeData) {
+      reasons.add("未許可の data: スキームを無効化");
+    }
+  }
+  if (working.includes("<")) {
+    working = working.replace(/</g, "");
+    reasons.add("安全でない '<' 記号を除去");
+  }
+  return working;
+}
+function stripCssCommentsAndTagsPass(input, reasons) {
+  let working = input;
+  const beforeUnclosed = working.replace(CSS_CLOSED_COMMENT_RE, "");
+  working = stripCssComments(working);
+  if (working !== beforeUnclosed) {
+    reasons.add("未閉じの CSS コメントを除去");
+  }
+  if (working.includes("\\")) {
+    const decodedProbe = stripCssComments(decodeCssEscapes(working));
+    if (
+      decodedProbe !== working &&
+      DANGEROUS_DECODED_PROBE_RE.test(decodedProbe)
+    ) {
+      reasons.add("CSS エスケープによる危険構文を正規化・検査");
+      working = decodedProbe;
+    }
+  }
+  if (working.includes("<") || working.includes("-->")) {
+    const beforeHtmlComment = working;
+    working = working.replace(/<!--|-->/g, "");
+    if (working !== beforeHtmlComment) {
+      reasons.add("HTML コメント記法 (<!-- / -->) を除去");
+    }
+  }
+  const beforeTags = working;
+  working = working.replace(DANGEROUS_HTML_TAG_RE, "");
+  if (working !== beforeTags) {
+    reasons.add("危険な HTML タグを除去");
+  }
+  return working;
+}
 function inspectCustomCss(rawCss, options = {}) {
   const maxLength = options.maxLength ?? MAX_CUSTOM_CSS_LENGTH;
   const allowHttpsUrls = options.allowHttpsUrls ?? false;
@@ -401,60 +457,32 @@ function inspectCustomCss(rawCss, options = {}) {
   }
   for (let pass = 0; pass < 8; pass += 1) {
     const before = working;
-    const beforeUnclosed = working.replace(CSS_CLOSED_COMMENT_RE, "");
-    working = stripCssComments(working);
-    if (working !== beforeUnclosed) {
-      reasons.add("未閉じの CSS コメントを除去");
-    }
-    if (working.includes("\\")) {
-      const decodedProbe = stripCssComments(decodeCssEscapes(working));
-      if (
-        decodedProbe !== working &&
-        DANGEROUS_DECODED_PROBE_RE.test(decodedProbe)
-      ) {
-        reasons.add("CSS エスケープによる危険構文を正規化・検査");
-        working = decodedProbe;
-      }
-    }
-    if (working.includes("<") || working.includes("-->")) {
-      const beforeHtmlComment = working;
-      working = working.replace(/<!--|-->/g, "");
-      if (working !== beforeHtmlComment) {
-        reasons.add("HTML コメント記法 (<!-- / -->) を除去");
-      }
-    }
-    const beforeTags = working;
-    working = working.replace(DANGEROUS_HTML_TAG_RE, "");
-    if (working !== beforeTags) {
-      reasons.add("危険な HTML タグを除去");
-    }
+    working = stripCssCommentsAndTagsPass(working, reasons);
     working = stripDangerousAtRules(working, reasons).output;
     working = stripDangerousDeclarations(working, reasons).output;
-    const exprRes = replaceCssFunctionCalls(
+    working = replaceCssFunctionCalls(
       working,
       /(?<![a-zA-Z0-9_-])expression\s*\(/gi,
       () => {
         reasons.add("危険な式 (expression) を除去");
         return "none";
       },
-    );
-    working = exprRes.output;
-    const srcRes = replaceCssFunctionCalls(
+    ).output;
+    working = replaceCssFunctionCalls(
       working,
       /(?<![a-zA-Z0-9_-])src\s*\(/gi,
       () => {
         reasons.add("危険な関数 (src) を除去");
         return "none";
       },
-    );
-    working = srcRes.output;
+    ).output;
     working = sanitizeImageSetCalls(
       working,
       allowHttpsUrls,
       allowSafeDataImages,
       reasons,
     ).output;
-    const urlRes = replaceCssFunctionCalls(
+    working = replaceCssFunctionCalls(
       working,
       /(?<![a-zA-Z0-9_-])url\s*\(/gi,
       (full, rawInner, closed) => {
@@ -467,30 +495,12 @@ function inspectCustomCss(rawCss, options = {}) {
         reasons.add("危険または未許可の url(...) 参照を除去");
         return "none";
       },
+    ).output;
+    working = neutralizeDangerousCssSchemes(
+      working,
+      allowSafeDataImages,
+      reasons,
     );
-    working = urlRes.output;
-    const beforeScheme = working;
-    working = working.replace(DANGEROUS_SCHEME_RE, "blocked:");
-    if (working !== beforeScheme) {
-      reasons.add("危険なスキーム (javascript: / vbscript:) を無効化");
-    }
-    if (!allowSafeDataImages) {
-      const beforeData = working;
-      working = working.replace(/(?<![a-zA-Z0-9_-])data\s*:/gi, "blocked:");
-      if (working !== beforeData) {
-        reasons.add("data: スキームを無効化");
-      }
-    } else {
-      const beforeData = working;
-      working = working.replace(DANGEROUS_DATA_SCHEME_RE, "blocked:");
-      if (working !== beforeData) {
-        reasons.add("未許可の data: スキームを無効化");
-      }
-    }
-    if (working.includes("<")) {
-      working = working.replace(/</g, "");
-      reasons.add("安全でない '<' 記号を除去");
-    }
     if (working === before) {
       break;
     }

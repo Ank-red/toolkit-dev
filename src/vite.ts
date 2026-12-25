@@ -162,6 +162,32 @@ function normalizeRepositoryUrl(rawRepoUrl: string): string {
     .replace(/\/+$/, "");
 }
 
+function extractRawRepositoryUrl(rawRepo: unknown): string {
+  if (typeof rawRepo === "string") return rawRepo;
+  if (
+    rawRepo &&
+    typeof rawRepo === "object" &&
+    "url" in rawRepo &&
+    typeof (rawRepo as { url?: unknown }).url === "string"
+  ) {
+    return (rawRepo as { url: string }).url;
+  }
+  return "";
+}
+
+function extractAuthorInfo(rawAuthor: unknown): { name: string; url: string } {
+  let name = "ANKRED";
+  let url = "https://ank.red";
+  if (typeof rawAuthor === "string" && rawAuthor.trim()) {
+    name = rawAuthor.trim();
+  } else if (rawAuthor && typeof rawAuthor === "object") {
+    const a = rawAuthor as { name?: unknown; url?: unknown };
+    name = asNonEmptyString(a.name) ?? name;
+    url = asNonEmptyString(a.url) ?? url;
+  }
+  return { name, url };
+}
+
 /**
  * `package.json` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する
  */
@@ -170,36 +196,13 @@ export function extractAppMeta(
   overrides: Partial<AppMeta> = {},
 ): AppMeta {
   const pkgName = asNonEmptyString(packageJson.name) ?? "app";
-  const rawRepo = packageJson.repository;
-  let rawRepoUrl = "";
-  if (typeof rawRepo === "string") {
-    rawRepoUrl = rawRepo;
-  } else if (
-    rawRepo &&
-    typeof rawRepo === "object" &&
-    "url" in rawRepo &&
-    typeof (rawRepo as { url?: unknown }).url === "string"
-  ) {
-    rawRepoUrl = (rawRepo as { url: string }).url;
-  }
-
-  const normalizedRepoUrl = normalizeRepositoryUrl(rawRepoUrl);
-
+  const normalizedRepoUrl = normalizeRepositoryUrl(
+    extractRawRepositoryUrl(packageJson.repository),
+  );
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
     : pkgName;
-
-  const rawAuthor = packageJson.author;
-  let authorName = "ANKRED";
-  let authorUrl = "https://ank.red";
-  if (typeof rawAuthor === "string" && rawAuthor.trim()) {
-    authorName = rawAuthor.trim();
-  } else if (rawAuthor && typeof rawAuthor === "object") {
-    const a = rawAuthor as { name?: unknown; url?: unknown };
-    authorName = asNonEmptyString(a.name) ?? authorName;
-    authorUrl = asNonEmptyString(a.url) ?? authorUrl;
-  }
-
+  const author = extractAuthorInfo(packageJson.author);
   const fallbackLicense = packageJson.private === true ? "UNLICENSED" : "";
 
   const base: AppMeta = {
@@ -207,8 +210,8 @@ export function extractAppMeta(
     APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
     APP_HOMEPAGE: asNonEmptyString(packageJson.homepage) ?? normalizedRepoUrl,
     APP_DESCRIPTION: asNonEmptyString(packageJson.description) ?? "",
-    APP_AUTHOR_NAME: authorName,
-    APP_AUTHOR_URL: authorUrl,
+    APP_AUTHOR_NAME: author.name,
+    APP_AUTHOR_URL: author.url,
     APP_REPOSITORY_URL: normalizedRepoUrl,
     APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
     APP_LICENSE: asNonEmptyString(packageJson.license) ?? fallbackLicense,

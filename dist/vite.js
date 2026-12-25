@@ -118,6 +118,23 @@ function parseRangeLog(raw) {
   }
   return commits;
 }
+function collectSortedSemverTags(refsRaw, includePrereleaseTags) {
+  const bestByCommit = new Map();
+  for (const line of refsRaw.split(/\r?\n/)) {
+    const [name, objectId, peeledId] = line.split("\x1F");
+    if (!name) continue;
+    const version = normalizeSemverTagName(name, includePrereleaseTags);
+    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
+    if (!version || !commitId) continue;
+    const current = bestByCommit.get(commitId);
+    if (!current || compareTagSafely(version, current) > 0) {
+      bestByCommit.set(commitId, version);
+    }
+  }
+  return [...bestByCommit.entries()]
+    .map(([commit, version]) => ({ commit, version }))
+    .sort((a, b) => compareTagSafely(a.version, b.version));
+}
 function collectCommitsByTag(runGit, options) {
   const refsRaw =
     runGit([
@@ -126,21 +143,7 @@ function collectCommitsByTag(runGit, options) {
       "--format=%(refname:short)%1f%(objectname)%1f%(*objectname)",
       "refs/tags",
     ]) ?? "";
-  const bestByCommit = new Map();
-  for (const line of refsRaw.split(/\r?\n/)) {
-    const [name, objectId, peeledId] = line.split("\x1F");
-    if (!name) continue;
-    const version = normalizeSemverTagName(name, options.includePrereleaseTags);
-    const commitId = (peeledId?.trim() || objectId?.trim()) ?? "";
-    if (!version || !commitId) continue;
-    const current = bestByCommit.get(commitId);
-    if (!current || compareTagSafely(version, current) > 0) {
-      bestByCommit.set(commitId, version);
-    }
-  }
-  const tags = [...bestByCommit.entries()]
-    .map(([commit, version]) => ({ commit, version }))
-    .sort((a, b) => compareTagSafely(a.version, b.version));
+  const tags = collectSortedSemverTags(refsRaw, options.includePrereleaseTags);
   const logRange = (range) =>
     parseRangeLog(
       runGit([
@@ -229,6 +232,88 @@ function normalizeTagVersion(tag) {
   const trimmed = tag.trim();
   return trimmed.startsWith("v") ? trimmed : `v${trimmed}`;
 }
+function verifyStrictGitHead(cwd) {
+  const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
+  if (
+    workTreeRes.error ||
+    workTreeRes.status !== 0 ||
+    workTreeRes.stdout.trim() !== "true"
+  ) {
+    throw new Error(
+      `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
+    );
+  }
+  const headRes = runGitRaw(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
+    cwd,
+  );
+  if (headRes.error) {
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+  if (headRes.status !== 0) {
+    const symbolicRes = runGitRaw(
+      ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
+      cwd,
+    );
+    if (
+      !symbolicRes.error &&
+      symbolicRes.status === 0 &&
+      symbolicRes.stdout.trim().startsWith("refs/heads/") &&
+      headRes.stderr.trim() === ""
+    ) {
+      return "unborn";
+    }
+    throw new Error(
+      `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
+    );
+  }
+  return "ready";
+}
+function resolveRangeReleaseHeading(params) {
+  const { range, pendingTag, pendingDate, includeUnreleased } = params;
+  if (range.version) {
+    return { version: range.version, date: range.date };
+  }
+  if (pendingTag) {
+    return { version: pendingTag, date: pendingDate };
+  }
+  if (includeUnreleased) {
+    return { version: "開発中 (未リリース)", date: range.date };
+  }
+  return null;
+}
+function createChangelogGitRunner(cwd, strict) {
+  return (args) => {
+    const res = runGitRaw(args, cwd);
+    if (res.error || res.status !== 0) {
+      if (strict) {
+        throw new Error(
+          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
+        );
+      }
+      return null;
+    }
+    return res.stdout.trim();
+  };
+}
+function collectClassifiedRangeCommits(rawCommits, maxRemaining) {
+  const commits = [];
+  for (const commit of rawCommits) {
+    if (commits.length >= maxRemaining) break;
+    const classified = classifyCommitSubject(commit.subject);
+    if (!classified) continue;
+    commits.push({
+      hash: commit.hash,
+      date: commit.date,
+      category: classified.category,
+      message: classified.rawSubject,
+      summary: classified.summary,
+    });
+  }
+  return commits;
+}
 function collectGitChangelog(options = {}) {
   const cwd = path.resolve(options.cwd ?? process.cwd());
   const limit = options.limit ?? 300;
@@ -245,94 +330,34 @@ function collectGitChangelog(options = {}) {
     : null;
   const pendingDate =
     options.pendingReleaseDate?.trim() || formatTodayLocalDate();
-  if (strict) {
-    const workTreeRes = runGitRaw(["rev-parse", "--is-inside-work-tree"], cwd);
-    if (
-      workTreeRes.error ||
-      workTreeRes.status !== 0 ||
-      workTreeRes.stdout.trim() !== "true"
-    ) {
-      throw new Error(
-        `Git リポジトリの確認に失敗しました: ${formatGitError(workTreeRes)}`,
-      );
-    }
-    const headRes = runGitRaw(
-      ["rev-parse", "--verify", "--quiet", "--end-of-options", "HEAD"],
-      cwd,
-    );
-    if (headRes.error) {
-      throw new Error(
-        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
-      );
-    }
-    if (headRes.status !== 0) {
-      const symbolicRes = runGitRaw(
-        ["symbolic-ref", "--quiet", "--end-of-options", "HEAD"],
-        cwd,
-      );
-      if (
-        !symbolicRes.error &&
-        symbolicRes.status === 0 &&
-        symbolicRes.stdout.trim().startsWith("refs/heads/") &&
-        headRes.stderr.trim() === ""
-      ) {
-        return [];
-      }
-      throw new Error(
-        `Git HEAD の確認に失敗しました: ${formatGitError(headRes)}`,
-      );
-    }
+  if (strict && verifyStrictGitHead(cwd) === "unborn") {
+    return [];
   }
-  const runGit = (args) => {
-    const res = runGitRaw(args, cwd);
-    if (res.error || res.status !== 0) {
-      if (strict) {
-        throw new Error(
-          `git ${args[0] ?? ""} の実行に失敗しました: ${formatGitError(res)}`,
-        );
-      }
-      return null;
-    }
-    return res.stdout.trim();
-  };
+  const runGit = createChangelogGitRunner(cwd, strict);
   const releases = [];
   let remainingClassified = limit > 0 ? limit : Number.POSITIVE_INFINITY;
   for (const range of collectCommitsByTag(runGit, {
     includePrereleaseTags,
     limit: 0,
   })) {
-    let version;
-    let date;
-    if (range.version) {
-      version = range.version;
-      date = range.date;
-    } else if (pendingTag) {
-      version = pendingTag;
-      date = pendingDate;
-    } else if (includeUnreleased) {
-      version = "開発中 (未リリース)";
-      date = range.date;
-    } else {
-      continue;
+    const heading = resolveRangeReleaseHeading({
+      range,
+      pendingTag,
+      pendingDate,
+      includeUnreleased,
+    });
+    if (!heading) continue;
+    const commits = collectClassifiedRangeCommits(
+      range.commits,
+      remainingClassified,
+    );
+    remainingClassified -= commits.length;
+    if (commits.length > 0) {
+      releases.push({ ...heading, commits });
     }
-    const commits = [];
-    for (const commit of range.commits) {
-      if (remainingClassified <= 0) break;
-      const classified = classifyCommitSubject(commit.subject);
-      if (!classified) continue;
-      commits.push({
-        hash: commit.hash,
-        date: commit.date,
-        category: classified.category,
-        message: classified.rawSubject,
-        summary: classified.summary,
-      });
-      remainingClassified -= 1;
-    }
-    releases.push({ version, date, commits });
     if (remainingClassified <= 0) break;
   }
-  return releases.filter((rel) => rel.commits.length > 0);
+  return releases;
 }
 function toFlatChangelogEntries(releases) {
   const entries = [];
@@ -433,13 +458,32 @@ function decodeNumericHtmlEntities(text) {
         : "";
     });
 }
+function resolveWithImageBaseUrl(cleaned, rawBaseUrl) {
+  const base = normalizeImageBaseUrl(rawBaseUrl);
+  if (base === null) return null;
+  if (base.length === 0) return cleaned;
+  if (cleaned.startsWith("/")) {
+    return /^https?:\/\//i.test(base) ? `${base}${cleaned}` : cleaned;
+  }
+  const stripped = cleaned.replace(/^(?:\.\/)+/, "");
+  if (!stripped) return null;
+  return base === "/" ? `/${stripped}` : `${base}/${stripped}`;
+}
+function isAllowedHttpUrl(cleaned) {
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
 function sanitizeReadmeUrl(rawUrl, options = {}) {
   const cleaned = rawUrl.replace(CONTROL_CHARS_RE, "").trim();
-  if (!cleaned) return null;
-  if (cleaned.includes("\\")) return null;
+  if (!cleaned || cleaned.includes("\\")) return null;
   const compactLower = cleaned.replace(/\s+/g, "").toLowerCase();
-  if (compactLower.startsWith("//")) return null;
-  if (FORBIDDEN_SCHEME_RE.test(compactLower)) return null;
+  if (compactLower.startsWith("//") || FORBIDDEN_SCHEME_RE.test(compactLower)) {
+    return null;
+  }
   const decodedCompact = decodeNumericHtmlEntities(cleaned)
     .replace(CONTROL_CHARS_RE, "")
     .replace(/\s+/g, "")
@@ -454,40 +498,63 @@ function sanitizeReadmeUrl(rawUrl, options = {}) {
     return cleaned;
   }
   if (/^https?:\/\//i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return null;
-      }
-      return cleaned;
-    } catch {
-      return null;
-    }
+    return isAllowedHttpUrl(cleaned) ? cleaned : null;
   }
   const firstDelimiter = cleaned.search(/[/?#]/);
   const head =
     firstDelimiter === -1 ? cleaned : cleaned.slice(0, firstDelimiter);
   if (head.includes(":")) return null;
-  const allowRelative = options.allowRelative ?? true;
-  if (!allowRelative) return null;
-  if (hasUnsafeRelativeSegment(cleaned)) return null;
+  if (!(options.allowRelative ?? true) || hasUnsafeRelativeSegment(cleaned)) {
+    return null;
+  }
   if (options.imageBaseUrl !== undefined) {
-    const base = normalizeImageBaseUrl(options.imageBaseUrl);
-    if (base === null) return null;
-    if (base.length > 0) {
-      if (cleaned.startsWith("/")) {
-        if (/^https?:\/\//i.test(base)) {
-          return `${base}${cleaned}`;
-        }
-        return cleaned;
-      }
-      const stripped = cleaned.replace(/^(?:\.\/)+/, "");
-      if (!stripped) return null;
-      if (base === "/") return `/${stripped}`;
-      return `${base}/${stripped}`;
-    }
+    return resolveWithImageBaseUrl(cleaned, options.imageBaseUrl);
   }
   return cleaned;
+}
+function stripLineHtmlComments(line, initialInComment) {
+  let inComment = initialInComment;
+  let result = "";
+  let i = 0;
+  while (i < line.length) {
+    if (inComment) {
+      const endIdx = line.indexOf("-->", i);
+      if (endIdx === -1) {
+        break;
+      }
+      inComment = false;
+      i = endIdx + 3;
+      continue;
+    }
+    if (line[i] === "`") {
+      let tickEnd = i;
+      while (tickEnd < line.length && line[tickEnd] === "`") {
+        tickEnd++;
+      }
+      const ticks = line.slice(i, tickEnd);
+      const closeTick = line.indexOf(ticks, tickEnd);
+      if (closeTick !== -1) {
+        result += line.slice(i, closeTick + ticks.length);
+        i = closeTick + ticks.length;
+        continue;
+      }
+      result += ticks;
+      i = tickEnd;
+      continue;
+    }
+    if (line.startsWith("<!--", i)) {
+      const endIdx = line.indexOf("-->", i + 4);
+      if (endIdx === -1) {
+        inComment = true;
+        break;
+      }
+      i = endIdx + 3;
+      continue;
+    }
+    result += line[i] ?? "";
+    i++;
+  }
+  return { text: result, inComment };
 }
 function stripHtmlCommentsOutsideFences(markdown) {
   const lines = markdown.split(`
@@ -512,51 +579,12 @@ function stripHtmlCommentsOutsideFences(markdown) {
         continue;
       }
     }
-    let result = "";
-    let i = 0;
-    while (i < line.length) {
-      if (inComment) {
-        const endIdx = line.indexOf("-->", i);
-        if (endIdx === -1) {
-          i = line.length;
-          break;
-        }
-        inComment = false;
-        i = endIdx + 3;
-        continue;
-      }
-      if (line[i] === "`") {
-        let tickEnd = i;
-        while (tickEnd < line.length && line[tickEnd] === "`") {
-          tickEnd++;
-        }
-        const ticks = line.slice(i, tickEnd);
-        const closeTick = line.indexOf(ticks, tickEnd);
-        if (closeTick !== -1) {
-          result += line.slice(i, closeTick + ticks.length);
-          i = closeTick + ticks.length;
-          continue;
-        }
-        result += ticks;
-        i = tickEnd;
-        continue;
-      }
-      if (line.startsWith("<!--", i)) {
-        const endIdx = line.indexOf("-->", i + 4);
-        if (endIdx === -1) {
-          inComment = true;
-          break;
-        }
-        i = endIdx + 3;
-        continue;
-      }
-      result += line[i] ?? "";
-      i++;
-    }
-    if (result.length === 0 && line.trim().length > 0) {
+    const stripped = stripLineHtmlComments(line, inComment);
+    inComment = stripped.inComment;
+    if (stripped.text.length === 0 && line.trim().length > 0) {
       continue;
     }
-    out.push(result);
+    out.push(stripped.text);
   }
   return out.join(`
 `);
@@ -592,6 +620,45 @@ function findMatchingBracket(text, openIdx) {
   }
   return -1;
 }
+function scanBareLinkUrl(text, startIdx) {
+  let parenDepth = 0;
+  let i = startIdx;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth === 0) break;
+      parenDepth--;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch ?? "")) break;
+    i++;
+  }
+  return { url: text.slice(startIdx, i), nextIdx: i };
+}
+function scanQuotedLinkTitle(text, quoteIdx) {
+  const quote = text[quoteIdx];
+  let i = quoteIdx + 1;
+  const titleStart = i;
+  while (i < text.length && text[i] !== quote) {
+    if (text[i] === "\\") i++;
+    i++;
+  }
+  if (text[i] !== quote) return null;
+  const title = text.slice(titleStart, i);
+  i++;
+  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+  return { title, nextIdx: i };
+}
 function parseLinkDestination(text, openParenIdx) {
   if (text[openParenIdx] !== "(") return null;
   let i = openParenIdx + 1;
@@ -603,44 +670,17 @@ function parseLinkDestination(text, openParenIdx) {
     url = text.slice(i + 1, closeAngle);
     i = closeAngle + 1;
   } else {
-    let parenDepth = 0;
-    const urlStart = i;
-    while (i < text.length) {
-      const ch = text[i];
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === "(") {
-        parenDepth++;
-        i++;
-        continue;
-      }
-      if (ch === ")") {
-        if (parenDepth === 0) break;
-        parenDepth--;
-        i++;
-        continue;
-      }
-      if (/\s/.test(ch ?? "")) break;
-      i++;
-    }
-    url = text.slice(urlStart, i);
+    const bare = scanBareLinkUrl(text, i);
+    url = bare.url;
+    i = bare.nextIdx;
   }
   while (i < text.length && /\s/.test(text[i] ?? "")) i++;
   let title;
   if (text[i] === '"' || text[i] === "'") {
-    const quote = text[i];
-    i++;
-    const titleStart = i;
-    while (i < text.length && text[i] !== quote) {
-      if (text[i] === "\\") i++;
-      i++;
-    }
-    if (text[i] !== quote) return null;
-    title = text.slice(titleStart, i);
-    i++;
-    while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+    const parsedTitle = scanQuotedLinkTitle(text, i);
+    if (!parsedTitle) return null;
+    title = parsedTitle.title;
+    i = parsedTitle.nextIdx;
   }
   if (text[i] !== ")") return null;
   return { url, title, endIdx: i };
@@ -780,58 +820,83 @@ function tryRenderInlineLink(text, startIdx, options, depth) {
   }
   return null;
 }
+function tryRenderSymmetricDelim(params) {
+  const {
+    text,
+    startIdx,
+    delim,
+    openTag,
+    closeTag,
+    requireWordBoundary,
+    options,
+    depth,
+  } = params;
+  const len = delim.length;
+  if (!text.startsWith(delim, startIdx)) return null;
+  if (requireWordBoundary && isWordChar(text[startIdx - 1])) return null;
+  if (/\s/.test(text[startIdx + len] ?? "")) return null;
+  const closeIdx = findInlineClosingDelimiter(text, startIdx + len, delim);
+  if (closeIdx === -1) return null;
+  if (requireWordBoundary && isWordChar(text[closeIdx + len])) return null;
+  const inner = renderInline(
+    text.slice(startIdx + len, closeIdx),
+    options,
+    depth + 1,
+  );
+  return {
+    html: `${openTag}${inner}${closeTag}`,
+    nextIdx: closeIdx + len,
+  };
+}
 function tryRenderInlineDecoration(text, startIdx, options, depth) {
+  const multiCandidates = [
+    {
+      delim: "~~",
+      openTag: "<del>",
+      closeTag: "</del>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "***",
+      openTag: "<strong><em>",
+      closeTag: "</em></strong>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "**",
+      openTag: "<strong>",
+      closeTag: "</strong>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "__",
+      openTag: "<strong>",
+      closeTag: "</strong>",
+      requireWordBoundary: true,
+    },
+  ];
+  for (const spec of multiCandidates) {
+    const matched = tryRenderSymmetricDelim({
+      text,
+      startIdx,
+      ...spec,
+      options,
+      depth,
+    });
+    if (matched) return matched;
+  }
   const ch = text[startIdx] ?? "";
-  if (text.startsWith("~~", startIdx) && !/\s/.test(text[startIdx + 2] ?? "")) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, "~~");
-    if (closeIdx !== -1) {
-      return {
-        html: `<del>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</del>`,
-        nextIdx: closeIdx + 2,
-      };
-    }
-  }
-  if (
-    text.startsWith("***", startIdx) &&
-    !/\s/.test(text[startIdx + 3] ?? "")
-  ) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 3, "***");
-    if (closeIdx !== -1) {
-      return {
-        html: `<strong><em>${renderInline(text.slice(startIdx + 3, closeIdx), options, depth + 1)}</em></strong>`,
-        nextIdx: closeIdx + 3,
-      };
-    }
-  }
-  if (
-    (text.startsWith("**", startIdx) ||
-      (text.startsWith("__", startIdx) && !isWordChar(text[startIdx - 1]))) &&
-    !/\s/.test(text[startIdx + 2] ?? "")
-  ) {
-    const delim = text.slice(startIdx, startIdx + 2);
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, delim);
-    if (
-      closeIdx !== -1 &&
-      (delim === "**" || !isWordChar(text[closeIdx + 2]))
-    ) {
-      return {
-        html: `<strong>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</strong>`,
-        nextIdx: closeIdx + 2,
-      };
-    }
-  }
-  if (
-    (ch === "*" || (ch === "_" && !isWordChar(text[startIdx - 1]))) &&
-    text[startIdx + 1] !== ch &&
-    !/\s/.test(text[startIdx + 1] ?? "")
-  ) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 1, ch);
-    if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
-      return {
-        html: `<em>${renderInline(text.slice(startIdx + 1, closeIdx), options, depth + 1)}</em>`,
-        nextIdx: closeIdx + 1,
-      };
-    }
+  if ((ch === "*" || ch === "_") && text[startIdx + 1] !== ch) {
+    return tryRenderSymmetricDelim({
+      text,
+      startIdx,
+      delim: ch,
+      openTag: "<em>",
+      closeTag: "</em>",
+      requireWordBoundary: ch === "_",
+      options,
+      depth,
+    });
   }
   return null;
 }
@@ -1024,6 +1089,27 @@ function isBlockStart(lines, index) {
   }
   return false;
 }
+function formatReadmeListItemHtml(body, options) {
+  const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(body);
+  if (taskMatch?.[1] !== undefined && taskMatch[2] !== undefined) {
+    const checkedAttr = taskMatch[1].toLowerCase() === "x" ? " checked" : "";
+    return `<li class="task-list-item"><input type="checkbox" disabled${checkedAttr} /> ${renderInline(taskMatch[2], options)}</li>`;
+  }
+  return `<li>${renderInline(body, options)}</li>`;
+}
+function appendNestedListToItems(items, nestedHtml) {
+  const lastIdx = items.length - 1;
+  if (lastIdx >= 0 && items[lastIdx]) {
+    items[lastIdx] = items[lastIdx].replace(
+      /<\/li>$/,
+      `
+${nestedHtml}
+</li>`,
+    );
+    return;
+  }
+  items.push(`<li>${nestedHtml}</li>`);
+}
 function renderListBlock(lines, startIdx, ctx) {
   const first = matchListItem(lines[startIdx] ?? "");
   if (!first) return { html: "", nextIdx: startIdx };
@@ -1034,8 +1120,7 @@ function renderListBlock(lines, startIdx, ctx) {
   while (i < lines.length) {
     const line = lines[i] ?? "";
     if (!line.trim()) {
-      const nextLine = lines[i + 1];
-      const nextMatch = nextLine ? matchListItem(nextLine) : null;
+      const nextMatch = lines[i + 1] ? matchListItem(lines[i + 1] ?? "") : null;
       if (
         nextMatch &&
         nextMatch.indent === baseIndent &&
@@ -1056,30 +1141,11 @@ function renderListBlock(lines, startIdx, ctx) {
     }
     if (itemMatch.indent > baseIndent) {
       const nested = renderListBlock(lines, i, ctx);
-      const lastIdx = items.length - 1;
-      if (lastIdx >= 0 && items[lastIdx]) {
-        items[lastIdx] = items[lastIdx].replace(
-          /<\/li>$/,
-          `
-${nested.html}
-</li>`,
-        );
-      } else {
-        items.push(`<li>${nested.html}</li>`);
-      }
+      appendNestedListToItems(items, nested.html);
       i = nested.nextIdx;
       continue;
     }
-    const taskMatch = /^\[([ xX])\]\s+(.*)$/.exec(itemMatch.body);
-    if (taskMatch?.[1] !== undefined && taskMatch[2] !== undefined) {
-      const checked = taskMatch[1].toLowerCase() === "x";
-      const checkedAttr = checked ? " checked" : "";
-      items.push(
-        `<li class="task-list-item"><input type="checkbox" disabled${checkedAttr} /> ${renderInline(taskMatch[2], ctx.options)}</li>`,
-      );
-    } else {
-      items.push(`<li>${renderInline(itemMatch.body, ctx.options)}</li>`);
-    }
+    items.push(formatReadmeListItemHtml(itemMatch.body, ctx.options));
     i++;
   }
   return {
@@ -1174,6 +1240,71 @@ ${bodyRows.join(`
     nextIdx: i,
   };
 }
+function renderFenceCodeBlock(lines, startIdx, fenceLen, rawMeta) {
+  const rawLang = rawMeta.trim().split(/\s+/)[0] ?? "";
+  const langClass = SAFE_LANG_RE.test(rawLang)
+    ? ` class="language-${escapeHtml(rawLang)}"`
+    : "";
+  const codeLines = [];
+  let i = startIdx + 1;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    const fenceClose = /^ {0,3}(`{3,})\s*$/.exec(cur);
+    if (fenceClose?.[1] && fenceClose[1].length >= fenceLen) {
+      i++;
+      break;
+    }
+    codeLines.push(cur);
+    i++;
+  }
+  return {
+    html: `<pre><code${langClass}>${escapeHtml(
+      codeLines.join(`
+`),
+    )}</code></pre>`,
+    nextIdx: i,
+  };
+}
+function renderHeadingBlock(level, rawText, ctx) {
+  const plainText = extractPlainText(rawText);
+  const id = allocateHeadingId(plainText, ctx.usedIds);
+  if (ctx.collectToc && level <= 4) {
+    ctx.toc.push({
+      level,
+      id,
+      text: plainText,
+    });
+  }
+  if (!ctx.title && level === 1) {
+    ctx.title = plainText;
+  }
+  return `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
+}
+function renderParagraphBlock(lines, startIdx, options) {
+  const paraLines = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    if (!cur.trim()) break;
+    if (paraLines.length > 0 && isBlockStart(lines, i)) break;
+    paraLines.push(cur);
+    i++;
+  }
+  const paraHtml = paraLines
+    .map((pl, idx) => {
+      const isLast = idx === paraLines.length - 1;
+      const hasHardBreak = /(?: {2,}|\\)$/.test(pl);
+      const content = hasHardBreak ? pl.replace(/(?: {2,}|\\)$/, "") : pl;
+      const rendered = renderInline(content.trim(), options);
+      if (isLast) return rendered;
+      return hasHardBreak
+        ? `${rendered}<br />`
+        : `${rendered}
+`;
+    })
+    .join("");
+  return { html: `<p>${paraHtml}</p>`, nextIdx: i };
+}
 function renderBlocks(lines, ctx) {
   if (ctx.depth > MAX_BLOCK_DEPTH) {
     return `<p>${escapeHtml(
@@ -1191,49 +1322,20 @@ function renderBlocks(lines, ctx) {
     }
     const fenceOpen = /^ {0,3}(`{3,})([^`]*)$/.exec(line);
     if (fenceOpen?.[1]) {
-      const fenceLen = fenceOpen[1].length;
-      const rawLang = (fenceOpen[2] ?? "").trim().split(/\s+/)[0] ?? "";
-      const langClass = SAFE_LANG_RE.test(rawLang)
-        ? ` class="language-${escapeHtml(rawLang)}"`
-        : "";
-      const codeLines = [];
-      i++;
-      while (i < lines.length) {
-        const cur = lines[i] ?? "";
-        const fenceClose = /^ {0,3}(`{3,})\s*$/.exec(cur);
-        if (fenceClose?.[1] && fenceClose[1].length >= fenceLen) {
-          i++;
-          break;
-        }
-        codeLines.push(cur);
-        i++;
-      }
-      blocks.push(
-        `<pre><code${langClass}>${escapeHtml(
-          codeLines.join(`
-`),
-        )}</code></pre>`,
+      const renderedFence = renderFenceCodeBlock(
+        lines,
+        i,
+        fenceOpen[1].length,
+        fenceOpen[2] ?? "",
       );
+      blocks.push(renderedFence.html);
+      i = renderedFence.nextIdx;
       continue;
     }
     const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
     if (headingMatch?.[1] && headingMatch[2] !== undefined) {
-      const level = headingMatch[1].length;
-      const rawText = headingMatch[2].trim();
-      const plainText = extractPlainText(rawText);
-      const id = allocateHeadingId(plainText, ctx.usedIds);
-      if (ctx.collectToc && level <= 4) {
-        ctx.toc.push({
-          level,
-          id,
-          text: plainText,
-        });
-      }
-      if (!ctx.title && level === 1) {
-        ctx.title = plainText;
-      }
       blocks.push(
-        `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`,
+        renderHeadingBlock(headingMatch[1].length, headingMatch[2].trim(), ctx),
       );
       i++;
       continue;
@@ -1266,28 +1368,9 @@ function renderBlocks(lines, ctx) {
       i = rendered.nextIdx;
       continue;
     }
-    const paraLines = [];
-    while (i < lines.length) {
-      const cur = lines[i] ?? "";
-      if (!cur.trim()) break;
-      if (paraLines.length > 0 && isBlockStart(lines, i)) break;
-      paraLines.push(cur);
-      i++;
-    }
-    const paraHtml = paraLines
-      .map((pl, idx) => {
-        const isLast = idx === paraLines.length - 1;
-        const hasHardBreak = /(?: {2,}|\\)$/.test(pl);
-        const content = hasHardBreak ? pl.replace(/(?: {2,}|\\)$/, "") : pl;
-        const rendered = renderInline(content.trim(), ctx.options);
-        if (isLast) return rendered;
-        return hasHardBreak
-          ? `${rendered}<br />`
-          : `${rendered}
-`;
-      })
-      .join("");
-    blocks.push(`<p>${paraHtml}</p>`);
+    const renderedPara = renderParagraphBlock(lines, i, ctx.options);
+    blocks.push(renderedPara.html);
+    i = renderedPara.nextIdx;
   }
   return blocks.join(`
 `);
@@ -1425,42 +1508,47 @@ function normalizeRepositoryUrl(rawRepoUrl) {
     .replace(/\.git$/i, "")
     .replace(/\/+$/, "");
 }
-function extractAppMeta(packageJson, overrides = {}) {
-  const pkgName = asNonEmptyString(packageJson.name) ?? "app";
-  const rawRepo = packageJson.repository;
-  let rawRepoUrl = "";
-  if (typeof rawRepo === "string") {
-    rawRepoUrl = rawRepo;
-  } else if (
+function extractRawRepositoryUrl(rawRepo) {
+  if (typeof rawRepo === "string") return rawRepo;
+  if (
     rawRepo &&
     typeof rawRepo === "object" &&
     "url" in rawRepo &&
     typeof rawRepo.url === "string"
   ) {
-    rawRepoUrl = rawRepo.url;
+    return rawRepo.url;
   }
-  const normalizedRepoUrl = normalizeRepositoryUrl(rawRepoUrl);
+  return "";
+}
+function extractAuthorInfo(rawAuthor) {
+  let name = "ANKRED";
+  let url = "https://ank.red";
+  if (typeof rawAuthor === "string" && rawAuthor.trim()) {
+    name = rawAuthor.trim();
+  } else if (rawAuthor && typeof rawAuthor === "object") {
+    const a = rawAuthor;
+    name = asNonEmptyString(a.name) ?? name;
+    url = asNonEmptyString(a.url) ?? url;
+  }
+  return { name, url };
+}
+function extractAppMeta(packageJson, overrides = {}) {
+  const pkgName = asNonEmptyString(packageJson.name) ?? "app";
+  const normalizedRepoUrl = normalizeRepositoryUrl(
+    extractRawRepositoryUrl(packageJson.repository),
+  );
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
     : pkgName;
-  const rawAuthor = packageJson.author;
-  let authorName = "ANKRED";
-  let authorUrl = "https://ank.red";
-  if (typeof rawAuthor === "string" && rawAuthor.trim()) {
-    authorName = rawAuthor.trim();
-  } else if (rawAuthor && typeof rawAuthor === "object") {
-    const a = rawAuthor;
-    authorName = asNonEmptyString(a.name) ?? authorName;
-    authorUrl = asNonEmptyString(a.url) ?? authorUrl;
-  }
+  const author = extractAuthorInfo(packageJson.author);
   const fallbackLicense = packageJson.private === true ? "UNLICENSED" : "";
   const base = {
     APP_TITLE: asNonEmptyString(packageJson.appTitle) ?? pkgName,
     APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
     APP_HOMEPAGE: asNonEmptyString(packageJson.homepage) ?? normalizedRepoUrl,
     APP_DESCRIPTION: asNonEmptyString(packageJson.description) ?? "",
-    APP_AUTHOR_NAME: authorName,
-    APP_AUTHOR_URL: authorUrl,
+    APP_AUTHOR_NAME: author.name,
+    APP_AUTHOR_URL: author.url,
     APP_REPOSITORY_URL: normalizedRepoUrl,
     APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
     APP_LICENSE: asNonEmptyString(packageJson.license) ?? fallbackLicense,

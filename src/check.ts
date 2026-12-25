@@ -313,17 +313,8 @@ function runRustVerification(
   }
 }
 
-/**
- * 読み取り専用の統合検証ゲートを実行する (`ank-check` / `ank-dev check`)
- */
-export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
-  const rootDir = path.resolve(options.dir ?? process.cwd());
-  const runner = options.runCommand ?? defaultRunCommand;
-  const config = loadToolkitDevConfig(rootDir);
-  const checkCfg = config.check;
-  const pkg = readPackageJson(rootDir);
-  const executedSteps: string[] = [];
-
+function runExportsSyncIfPresent(ctx: StepExecutionContext): void {
+  const { runner, rootDir, pkg, executedSteps } = ctx;
   if (
     getPackageScript(pkg, "build:exports") &&
     existsSync(path.join(rootDir, "src", "buildExports.ts"))
@@ -336,6 +327,58 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
       "--check",
     ]);
   }
+}
+
+function runRepositoryHygieneVerify(
+  rootDir: string,
+  skipArchitecture: boolean | undefined,
+  executedSteps: string[],
+): void {
+  executedSteps.push("ank-verify");
+  const verifyRes = verifyRepository({
+    dir: rootDir,
+    skipArchitecture,
+  });
+  if (verifyRes.violations.length > 0) {
+    const lines = verifyRes.violations.map(
+      (v) => `  - [${v.rule}] ${v.file}: ${v.message}`,
+    );
+    throw new Error(
+      `[ank-verify] 規約違反が ${verifyRes.violations.length} 件検出されました:\n${lines.join("\n")}`,
+    );
+  }
+}
+
+function resolveCheckSkipFlags(
+  options: RunCheckOptions,
+  checkCfg: ReturnType<typeof loadToolkitDevConfig>["check"],
+): {
+  skipLint: boolean;
+  skipKnip: boolean;
+  skipFormat: boolean;
+  skipVerify: boolean;
+  skipRust: boolean;
+} {
+  return {
+    skipLint: Boolean(options.skipLint ?? checkCfg?.skipLint),
+    skipKnip: Boolean(options.skipKnip ?? checkCfg?.skipKnip),
+    skipFormat: Boolean(options.skipFormat ?? checkCfg?.skipFormat),
+    skipVerify: Boolean(options.skipVerify ?? checkCfg?.skipVerify),
+    skipRust: Boolean(options.skipRust ?? checkCfg?.skipRust),
+  };
+}
+
+/**
+ * 読み取り専用の統合検証ゲートを実行する (`ank-check` / `ank-dev check`)
+ */
+export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
+  const rootDir = path.resolve(options.dir ?? process.cwd());
+  const runner = options.runCommand ?? defaultRunCommand;
+  const config = loadToolkitDevConfig(rootDir);
+  const checkCfg = config.check;
+  const pkg = readPackageJson(rootDir);
+  const executedSteps: string[] = [];
+  const skips = resolveCheckSkipFlags(options, checkCfg);
 
   const stepCtx: StepExecutionContext = {
     runner,
@@ -343,21 +386,19 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
     pkg,
     executedSteps,
   };
+  runExportsSyncIfPresent(stepCtx);
   runSvelteAndTsChecks(stepCtx, checkCfg);
 
-  const skipLint = options.skipLint ?? checkCfg?.skipLint ?? false;
-  if (!skipLint) {
+  if (!skips.skipLint) {
     runBunNativeLint(stepCtx, config.lint);
   }
 
-  const skipKnip = options.skipKnip ?? checkCfg?.skipKnip ?? false;
-  if (!skipKnip && hasPackageDependency(pkg, "knip")) {
+  if (!skips.skipKnip && hasPackageDependency(pkg, "knip")) {
     executedSteps.push("knip");
     executeStepCommand(runner, rootDir, "knip", ["bunx", "knip"]);
   }
 
-  const skipFormat = options.skipFormat ?? checkCfg?.skipFormat ?? false;
-  if (!skipFormat && pkg !== null) {
+  if (!skips.skipFormat && pkg !== null) {
     executedSteps.push("bun-fmt-check");
     executeStepCommand(runner, rootDir, "bun-fmt-check", [
       "bun",
@@ -367,25 +408,15 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
     ]);
   }
 
-  const skipVerify = options.skipVerify ?? checkCfg?.skipVerify ?? false;
-  if (!skipVerify) {
-    executedSteps.push("ank-verify");
-    const verifyRes = verifyRepository({
-      dir: rootDir,
-      skipArchitecture: options.skipArchitecture,
-    });
-    if (verifyRes.violations.length > 0) {
-      const lines = verifyRes.violations.map(
-        (v) => `  - [${v.rule}] ${v.file}: ${v.message}`,
-      );
-      throw new Error(
-        `[ank-verify] 規約違反が ${verifyRes.violations.length} 件検出されました:\n${lines.join("\n")}`,
-      );
-    }
+  if (!skips.skipVerify) {
+    runRepositoryHygieneVerify(
+      rootDir,
+      options.skipArchitecture,
+      executedSteps,
+    );
   }
 
-  const skipRust = options.skipRust ?? checkCfg?.skipRust ?? false;
-  if (!skipRust) {
+  if (!skips.skipRust) {
     runRustVerification(runner, rootDir, executedSteps);
   }
 

@@ -50,6 +50,61 @@ export function hasHelpFlag(
   return false;
 }
 
+interface CliFlagSets {
+  booleanSet: ReadonlySet<string>;
+  valueSet: ReadonlySet<string>;
+  multiValueSet: ReadonlySet<string>;
+}
+
+function recordFlagValue(
+  flagName: string,
+  val: string,
+  sets: CliFlagSets,
+  out: Pick<ParsedCliArgs, "values" | "multiValues">,
+): void {
+  if (sets.valueSet.has(flagName)) {
+    out.values.set(flagName, val);
+    return;
+  }
+  const list = out.multiValues.get(flagName) ?? [];
+  list.push(val);
+  out.multiValues.set(flagName, list);
+}
+
+function applyInlineFlagToken(
+  token: string,
+  eqIdx: number,
+  sets: CliFlagSets,
+  out: Pick<ParsedCliArgs, "values" | "multiValues">,
+): void {
+  const flagName = token.slice(0, eqIdx);
+  const flagVal = token.slice(eqIdx + 1);
+
+  if (sets.booleanSet.has(flagName)) {
+    throw new Error(`オプション ${flagName} は値を受け取りません: ${token}`);
+  }
+  if (!sets.valueSet.has(flagName) && !sets.multiValueSet.has(flagName)) {
+    throw new Error(`未知のオプションです: ${flagName}`);
+  }
+  if (flagVal.length === 0) {
+    throw new Error(`オプション ${flagName} の値が空です`);
+  }
+  recordFlagValue(flagName, flagVal, sets, out);
+}
+
+function findEarlyHelpFlag(
+  argv: readonly string[],
+  booleanSet: ReadonlySet<string>,
+): string | null {
+  for (const token of argv) {
+    if (token === "--") break;
+    if ((token === "--help" || token === "-h") && booleanSet.has(token)) {
+      return token;
+    }
+  }
+  return null;
+}
+
 /**
  * CLI 引数配列を厳格にパースする
  */
@@ -57,9 +112,11 @@ export function parseCliArgs(
   argv: readonly string[],
   spec: CliArgSpec,
 ): ParsedCliArgs {
-  const booleanSet = new Set(spec.booleanFlags ?? []);
-  const valueSet = new Set(spec.valueFlags ?? []);
-  const multiValueSet = new Set(spec.multiValueFlags ?? []);
+  const sets: CliFlagSets = {
+    booleanSet: new Set(spec.booleanFlags ?? []),
+    valueSet: new Set(spec.valueFlags ?? []),
+    multiValueSet: new Set(spec.multiValueFlags ?? []),
+  };
 
   const flags = new Set<string>();
   const values = new Map<string, string>();
@@ -67,12 +124,10 @@ export function parseCliArgs(
   const positionals: string[] = [];
 
   // `--` より前に許可された `--help` / `-h` が含まれる場合は未知フラグ検査より先に短絡返却する
-  for (const token of argv) {
-    if (token === "--") break;
-    if ((token === "--help" || token === "-h") && booleanSet.has(token)) {
-      flags.add(token);
-      return { flags, values, multiValues, positionals };
-    }
+  const earlyHelp = findEarlyHelpFlag(argv, sets.booleanSet);
+  if (earlyHelp) {
+    flags.add(earlyHelp);
+    return { flags, values, multiValues, positionals };
   }
 
   let afterDoubleDash = false;
@@ -96,55 +151,24 @@ export function parseCliArgs(
       continue;
     }
 
-    // `--flag=value` 形式の処理
     const eqIdx = token.indexOf("=");
     if (eqIdx > 0) {
-      const flagName = token.slice(0, eqIdx);
-      const flagVal = token.slice(eqIdx + 1);
-
-      if (booleanSet.has(flagName)) {
-        throw new Error(
-          `オプション ${flagName} は値を受け取りません: ${token}`,
-        );
-      }
-      if (valueSet.has(flagName)) {
-        if (flagVal.length === 0) {
-          throw new Error(`オプション ${flagName} の値が空です`);
-        }
-        values.set(flagName, flagVal);
-        continue;
-      }
-      if (multiValueSet.has(flagName)) {
-        if (flagVal.length === 0) {
-          throw new Error(`オプション ${flagName} の値が空です`);
-        }
-        const list = multiValues.get(flagName) ?? [];
-        list.push(flagVal);
-        multiValues.set(flagName, list);
-        continue;
-      }
-
-      throw new Error(`未知のオプションです: ${flagName}`);
+      applyInlineFlagToken(token, eqIdx, sets, { values, multiValues });
+      continue;
     }
 
-    if (booleanSet.has(token)) {
+    if (sets.booleanSet.has(token)) {
       flags.add(token);
       continue;
     }
 
-    if (valueSet.has(token) || multiValueSet.has(token)) {
+    if (sets.valueSet.has(token) || sets.multiValueSet.has(token)) {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith("-")) {
         throw new Error(`オプション ${token} に値が指定されていません`);
       }
       i++;
-      if (valueSet.has(token)) {
-        values.set(token, next);
-      } else {
-        const list = multiValues.get(token) ?? [];
-        list.push(next);
-        multiValues.set(token, list);
-      }
+      recordFlagValue(token, next, sets, { values, multiValues });
       continue;
     }
 

@@ -453,6 +453,75 @@ function verifyBranchAndRunPreflight(params: {
   return branch;
 }
 
+function resolveEffectivePreTag(
+  explicitPreTag: string | undefined,
+  currentPreTag: string | null,
+  defaultPreTag: string | undefined,
+): string | undefined {
+  if (explicitPreTag !== undefined) {
+    return assertValidPreTag(explicitPreTag);
+  }
+  return currentPreTag !== null ? undefined : defaultPreTag;
+}
+
+function resolveConfiguredChangelogRel(
+  changelogFile: string | boolean | undefined,
+): string | null {
+  if (typeof changelogFile === "string") return changelogFile;
+  return changelogFile === true ? "README/CHANGELOG.md" : null;
+}
+
+function resolveReleaseStagePlan(
+  cwd: string,
+  targets: DetectedVersionTargets,
+  config: ReleaseConfig | undefined,
+): {
+  cargoLockPath: string | null;
+  shouldSyncCargoLock: boolean;
+  changelogAbsPath: string | null;
+  changelogRel: string | null;
+  filesToStage: string[];
+} {
+  const targetRelPaths = [
+    targets.packageJsonPath,
+    targets.tauriConfPath,
+    targets.cargoTomlPath,
+  ]
+    .filter((p): p is string => p !== null)
+    .map((p) => normalizePosixPath(path.relative(cwd, p)));
+
+  const cargoLockPath = resolveCargoLockPath(cwd, targets.cargoDir);
+  const cargoLockRel = cargoLockPath
+    ? normalizePosixPath(path.relative(cwd, cargoLockPath))
+    : null;
+  const rawChangelogRel = resolveConfiguredChangelogRel(config?.changelogFile);
+  const safeChangelog = rawChangelogRel
+    ? resolveSafeOutputPath(cwd, rawChangelogRel)
+    : null;
+  const changelogRel = safeChangelog?.relPath ?? null;
+
+  const shouldSyncCargoLock = Boolean(
+    targets.cargoDir &&
+    targets.crateName &&
+    cargoLockPath &&
+    cargoLockRel &&
+    existsSync(cargoLockPath) &&
+    isGitTracked(cwd, cargoLockRel),
+  );
+
+  const filesToStage = [...targetRelPaths];
+  if (shouldSyncCargoLock && cargoLockRel) filesToStage.push(cargoLockRel);
+  if (changelogRel) filesToStage.push(changelogRel);
+
+  return {
+    cargoLockPath,
+    shouldSyncCargoLock,
+    changelogAbsPath: safeChangelog?.absPath ?? null,
+    changelogRel,
+    filesToStage,
+  };
+}
+
 /**
  * SemVer バージョン更新またはリリース用タグ作成を実行する
  */
@@ -468,12 +537,11 @@ export function runRelease(options: ReleaseOptions): void {
   const targets = detectVersionTargets(cwd, config);
   const currentVersion = readCurrentVersion(targets);
   const currentParsed = parseSemver(currentVersion);
-  const preTag =
-    options.preTag !== undefined
-      ? assertValidPreTag(options.preTag)
-      : currentParsed.preTag !== null
-        ? undefined
-        : config?.defaultPreTag;
+  const preTag = resolveEffectivePreTag(
+    options.preTag,
+    currentParsed.preTag,
+    config?.defaultPreTag,
+  );
   const nextVersion = computeNextVersion(
     currentVersion,
     options.command,
@@ -517,45 +585,11 @@ export function runRelease(options: ReleaseOptions): void {
     warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
   }
 
-  const targetRelPaths = [
-    targets.packageJsonPath,
-    targets.tauriConfPath,
-    targets.cargoTomlPath,
-  ]
-    .filter((p): p is string => p !== null)
-    .map((p) => normalizePosixPath(path.relative(cwd, p)));
-
-  const cargoLockPath = resolveCargoLockPath(cwd, targets.cargoDir);
-  const cargoLockRel = cargoLockPath
-    ? normalizePosixPath(path.relative(cwd, cargoLockPath))
-    : null;
-  const rawChangelogRel =
-    typeof config?.changelogFile === "string"
-      ? config.changelogFile
-      : config?.changelogFile === true
-        ? "README/CHANGELOG.md"
-        : null;
-  const safeChangelog = rawChangelogRel
-    ? resolveSafeOutputPath(cwd, rawChangelogRel)
-    : null;
-  const changelogRel = safeChangelog?.relPath ?? null;
-
-  const shouldSyncCargoLock = Boolean(
-    targets.cargoDir &&
-    targets.crateName &&
-    cargoLockPath &&
-    cargoLockRel &&
-    existsSync(cargoLockPath) &&
-    isGitTracked(cwd, cargoLockRel),
-  );
-
-  const filesToStage = [...targetRelPaths];
-  if (shouldSyncCargoLock && cargoLockRel) filesToStage.push(cargoLockRel);
-  if (changelogRel) filesToStage.push(changelogRel);
+  const stagePlan = resolveReleaseStagePlan(cwd, targets, config);
 
   if (options.dryRun) {
     console.log(
-      `[release][dry-run] 更新予定ファイル: ${filesToStage.join(", ")} (${currentVersion} -> ${nextVersion})`,
+      `[release][dry-run] 更新予定ファイル: ${stagePlan.filesToStage.join(", ")} (${currentVersion} -> ${nextVersion})`,
     );
     if (options.tag) {
       console.log(`[release][dry-run] タグ作成予定: ${nextTag}`);
@@ -568,11 +602,11 @@ export function runRelease(options: ReleaseOptions): void {
     targets,
     nextVersion,
     nextTag,
-    shouldSyncCargoLock,
-    cargoLockPath,
-    changelogPath: safeChangelog?.absPath ?? null,
-    changelogRel,
-    filesToStage,
+    shouldSyncCargoLock: stagePlan.shouldSyncCargoLock,
+    cargoLockPath: stagePlan.cargoLockPath,
+    changelogPath: stagePlan.changelogAbsPath,
+    changelogRel: stagePlan.changelogRel,
+    filesToStage: stagePlan.filesToStage,
     skipCheck: options.skipCheck,
   });
   console.log(`[release] バージョン更新コミット ${nextTag} を作成しました。`);

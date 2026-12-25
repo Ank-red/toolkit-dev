@@ -129,6 +129,30 @@ function decodeNumericHtmlEntities(text: string): string {
     });
 }
 
+function resolveWithImageBaseUrl(
+  cleaned: string,
+  rawBaseUrl: string,
+): string | null {
+  const base = normalizeImageBaseUrl(rawBaseUrl);
+  if (base === null) return null;
+  if (base.length === 0) return cleaned;
+  if (cleaned.startsWith("/")) {
+    return /^https?:\/\//i.test(base) ? `${base}${cleaned}` : cleaned;
+  }
+  const stripped = cleaned.replace(/^(?:\.\/)+/, "");
+  if (!stripped) return null;
+  return base === "/" ? `/${stripped}` : `${base}/${stripped}`;
+}
+
+function isAllowedHttpUrl(cleaned: string): boolean {
+  try {
+    const parsed = new URL(cleaned);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
 /**
  * README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す
  */
@@ -137,12 +161,12 @@ export function sanitizeReadmeUrl(
   options: SanitizeReadmeUrlOptions = {},
 ): string | null {
   const cleaned = rawUrl.replace(CONTROL_CHARS_RE, "").trim();
-  if (!cleaned) return null;
-  if (cleaned.includes("\\")) return null;
+  if (!cleaned || cleaned.includes("\\")) return null;
 
   const compactLower = cleaned.replace(/\s+/g, "").toLowerCase();
-  if (compactLower.startsWith("//")) return null;
-  if (FORBIDDEN_SCHEME_RE.test(compactLower)) return null;
+  if (compactLower.startsWith("//") || FORBIDDEN_SCHEME_RE.test(compactLower)) {
+    return null;
+  }
 
   // 数値文字参照によるスキーム偽装（例: &#106;avascript: / &#x6a;avascript:）も遮断
   const decodedCompact = decodeNumericHtmlEntities(cleaned)
@@ -161,15 +185,7 @@ export function sanitizeReadmeUrl(
   }
 
   if (/^https?:\/\//i.test(cleaned)) {
-    try {
-      const parsed = new URL(cleaned);
-      if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-        return null;
-      }
-      return cleaned;
-    } catch {
-      return null;
-    }
+    return isAllowedHttpUrl(cleaned) ? cleaned : null;
   }
 
   // パス区切り・クエリ・ハッシュより前にコロンがある場合は未許可スキーム（エンティティ偽装含む）として遮断
@@ -178,28 +194,69 @@ export function sanitizeReadmeUrl(
     firstDelimiter === -1 ? cleaned : cleaned.slice(0, firstDelimiter);
   if (head.includes(":")) return null;
 
-  const allowRelative = options.allowRelative ?? true;
-  if (!allowRelative) return null;
-  if (hasUnsafeRelativeSegment(cleaned)) return null;
+  if (!(options.allowRelative ?? true) || hasUnsafeRelativeSegment(cleaned)) {
+    return null;
+  }
 
   if (options.imageBaseUrl !== undefined) {
-    const base = normalizeImageBaseUrl(options.imageBaseUrl);
-    if (base === null) return null;
-    if (base.length > 0) {
-      if (cleaned.startsWith("/")) {
-        if (/^https?:\/\//i.test(base)) {
-          return `${base}${cleaned}`;
-        }
-        return cleaned;
-      }
-      const stripped = cleaned.replace(/^(?:\.\/)+/, "");
-      if (!stripped) return null;
-      if (base === "/") return `/${stripped}`;
-      return `${base}/${stripped}`;
-    }
+    return resolveWithImageBaseUrl(cleaned, options.imageBaseUrl);
   }
 
   return cleaned;
+}
+
+function stripLineHtmlComments(
+  line: string,
+  initialInComment: boolean,
+): { text: string; inComment: boolean } {
+  let inComment = initialInComment;
+  let result = "";
+  let i = 0;
+
+  while (i < line.length) {
+    if (inComment) {
+      const endIdx = line.indexOf("-->", i);
+      if (endIdx === -1) {
+        break;
+      }
+      inComment = false;
+      i = endIdx + 3;
+      continue;
+    }
+
+    // インラインコード内のコメント記法はそのまま残す
+    if (line[i] === "`") {
+      let tickEnd = i;
+      while (tickEnd < line.length && line[tickEnd] === "`") {
+        tickEnd++;
+      }
+      const ticks = line.slice(i, tickEnd);
+      const closeTick = line.indexOf(ticks, tickEnd);
+      if (closeTick !== -1) {
+        result += line.slice(i, closeTick + ticks.length);
+        i = closeTick + ticks.length;
+        continue;
+      }
+      result += ticks;
+      i = tickEnd;
+      continue;
+    }
+
+    if (line.startsWith("<!--", i)) {
+      const endIdx = line.indexOf("-->", i + 4);
+      if (endIdx === -1) {
+        inComment = true;
+        break;
+      }
+      i = endIdx + 3;
+      continue;
+    }
+
+    result += line[i] ?? "";
+    i++;
+  }
+
+  return { text: result, inComment };
 }
 
 /**
@@ -230,56 +287,12 @@ export function stripHtmlCommentsOutsideFences(markdown: string): string {
       }
     }
 
-    let result = "";
-    let i = 0;
-    while (i < line.length) {
-      if (inComment) {
-        const endIdx = line.indexOf("-->", i);
-        if (endIdx === -1) {
-          i = line.length;
-          break;
-        }
-        inComment = false;
-        i = endIdx + 3;
-        continue;
-      }
-
-      // インラインコード内のコメント記法はそのまま残す
-      if (line[i] === "`") {
-        let tickEnd = i;
-        while (tickEnd < line.length && line[tickEnd] === "`") {
-          tickEnd++;
-        }
-        const ticks = line.slice(i, tickEnd);
-        const closeTick = line.indexOf(ticks, tickEnd);
-        if (closeTick !== -1) {
-          result += line.slice(i, closeTick + ticks.length);
-          i = closeTick + ticks.length;
-          continue;
-        }
-        result += ticks;
-        i = tickEnd;
-        continue;
-      }
-
-      if (line.startsWith("<!--", i)) {
-        const endIdx = line.indexOf("-->", i + 4);
-        if (endIdx === -1) {
-          inComment = true;
-          break;
-        }
-        i = endIdx + 3;
-        continue;
-      }
-
-      result += line[i] ?? "";
-      i++;
-    }
-
-    if (result.length === 0 && line.trim().length > 0) {
+    const stripped = stripLineHtmlComments(line, inComment);
+    inComment = stripped.inComment;
+    if (stripped.text.length === 0 && line.trim().length > 0) {
       continue;
     }
-    out.push(result);
+    out.push(stripped.text);
   }
 
   return out.join("\n");
@@ -326,6 +339,53 @@ interface ParsedLinkDestination {
   endIdx: number;
 }
 
+function scanBareLinkUrl(
+  text: string,
+  startIdx: number,
+): { url: string; nextIdx: number } {
+  let parenDepth = 0;
+  let i = startIdx;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth++;
+      i++;
+      continue;
+    }
+    if (ch === ")") {
+      if (parenDepth === 0) break;
+      parenDepth--;
+      i++;
+      continue;
+    }
+    if (/\s/.test(ch ?? "")) break;
+    i++;
+  }
+  return { url: text.slice(startIdx, i), nextIdx: i };
+}
+
+function scanQuotedLinkTitle(
+  text: string,
+  quoteIdx: number,
+): { title: string; nextIdx: number } | null {
+  const quote = text[quoteIdx];
+  let i = quoteIdx + 1;
+  const titleStart = i;
+  while (i < text.length && text[i] !== quote) {
+    if (text[i] === "\\") i++;
+    i++;
+  }
+  if (text[i] !== quote) return null;
+  const title = text.slice(titleStart, i);
+  i++;
+  while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+  return { title, nextIdx: i };
+}
+
 function parseLinkDestination(
   text: string,
   openParenIdx: number,
@@ -341,46 +401,19 @@ function parseLinkDestination(
     url = text.slice(i + 1, closeAngle);
     i = closeAngle + 1;
   } else {
-    let parenDepth = 0;
-    const urlStart = i;
-    while (i < text.length) {
-      const ch = text[i];
-      if (ch === "\\") {
-        i += 2;
-        continue;
-      }
-      if (ch === "(") {
-        parenDepth++;
-        i++;
-        continue;
-      }
-      if (ch === ")") {
-        if (parenDepth === 0) break;
-        parenDepth--;
-        i++;
-        continue;
-      }
-      if (/\s/.test(ch ?? "")) break;
-      i++;
-    }
-    url = text.slice(urlStart, i);
+    const bare = scanBareLinkUrl(text, i);
+    url = bare.url;
+    i = bare.nextIdx;
   }
 
   while (i < text.length && /\s/.test(text[i] ?? "")) i++;
 
   let title: string | undefined;
   if (text[i] === '"' || text[i] === "'") {
-    const quote = text[i];
-    i++;
-    const titleStart = i;
-    while (i < text.length && text[i] !== quote) {
-      if (text[i] === "\\") i++;
-      i++;
-    }
-    if (text[i] !== quote) return null;
-    title = text.slice(titleStart, i);
-    i++;
-    while (i < text.length && /\s/.test(text[i] ?? "")) i++;
+    const parsedTitle = scanQuotedLinkTitle(text, i);
+    if (!parsedTitle) return null;
+    title = parsedTitle.title;
+    i = parsedTitle.nextIdx;
   }
 
   if (text[i] !== ")") return null;
@@ -552,67 +585,107 @@ function tryRenderInlineLink(
   return null;
 }
 
+function tryRenderSymmetricDelim(params: {
+  text: string;
+  startIdx: number;
+  delim: string;
+  openTag: string;
+  closeTag: string;
+  requireWordBoundary: boolean;
+  options: RenderReadmeOptions;
+  depth: number;
+}): InlineTokenResult | null {
+  const {
+    text,
+    startIdx,
+    delim,
+    openTag,
+    closeTag,
+    requireWordBoundary,
+    options,
+    depth,
+  } = params;
+  const len = delim.length;
+  if (!text.startsWith(delim, startIdx)) return null;
+  if (requireWordBoundary && isWordChar(text[startIdx - 1])) return null;
+  if (/\s/.test(text[startIdx + len] ?? "")) return null;
+
+  const closeIdx = findInlineClosingDelimiter(text, startIdx + len, delim);
+  if (closeIdx === -1) return null;
+  if (requireWordBoundary && isWordChar(text[closeIdx + len])) return null;
+
+  const inner = renderInline(
+    text.slice(startIdx + len, closeIdx),
+    options,
+    depth + 1,
+  );
+  return {
+    html: `${openTag}${inner}${closeTag}`,
+    nextIdx: closeIdx + len,
+  };
+}
+
 function tryRenderInlineDecoration(
   text: string,
   startIdx: number,
   options: RenderReadmeOptions,
   depth: number,
 ): InlineTokenResult | null {
+  const multiCandidates: ReadonlyArray<{
+    delim: string;
+    openTag: string;
+    closeTag: string;
+    requireWordBoundary: boolean;
+  }> = [
+    {
+      delim: "~~",
+      openTag: "<del>",
+      closeTag: "</del>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "***",
+      openTag: "<strong><em>",
+      closeTag: "</em></strong>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "**",
+      openTag: "<strong>",
+      closeTag: "</strong>",
+      requireWordBoundary: false,
+    },
+    {
+      delim: "__",
+      openTag: "<strong>",
+      closeTag: "</strong>",
+      requireWordBoundary: true,
+    },
+  ];
+
+  for (const spec of multiCandidates) {
+    const matched = tryRenderSymmetricDelim({
+      text,
+      startIdx,
+      ...spec,
+      options,
+      depth,
+    });
+    if (matched) return matched;
+  }
+
   const ch = text[startIdx] ?? "";
-
-  if (text.startsWith("~~", startIdx) && !/\s/.test(text[startIdx + 2] ?? "")) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, "~~");
-    if (closeIdx !== -1) {
-      return {
-        html: `<del>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</del>`,
-        nextIdx: closeIdx + 2,
-      };
-    }
-  }
-
-  if (
-    text.startsWith("***", startIdx) &&
-    !/\s/.test(text[startIdx + 3] ?? "")
-  ) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 3, "***");
-    if (closeIdx !== -1) {
-      return {
-        html: `<strong><em>${renderInline(text.slice(startIdx + 3, closeIdx), options, depth + 1)}</em></strong>`,
-        nextIdx: closeIdx + 3,
-      };
-    }
-  }
-
-  if (
-    (text.startsWith("**", startIdx) ||
-      (text.startsWith("__", startIdx) && !isWordChar(text[startIdx - 1]))) &&
-    !/\s/.test(text[startIdx + 2] ?? "")
-  ) {
-    const delim = text.slice(startIdx, startIdx + 2);
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, delim);
-    if (
-      closeIdx !== -1 &&
-      (delim === "**" || !isWordChar(text[closeIdx + 2]))
-    ) {
-      return {
-        html: `<strong>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</strong>`,
-        nextIdx: closeIdx + 2,
-      };
-    }
-  }
-
-  if (
-    (ch === "*" || (ch === "_" && !isWordChar(text[startIdx - 1]))) &&
-    text[startIdx + 1] !== ch &&
-    !/\s/.test(text[startIdx + 1] ?? "")
-  ) {
-    const closeIdx = findInlineClosingDelimiter(text, startIdx + 1, ch);
-    if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
-      return {
-        html: `<em>${renderInline(text.slice(startIdx + 1, closeIdx), options, depth + 1)}</em>`,
-        nextIdx: closeIdx + 1,
-      };
-    }
+  if ((ch === "*" || ch === "_") && text[startIdx + 1] !== ch) {
+    return tryRenderSymmetricDelim({
+      text,
+      startIdx,
+      delim: ch,
+      openTag: "<em>",
+      closeTag: "</em>",
+      requireWordBoundary: ch === "_",
+      options,
+      depth,
+    });
   }
 
   return null;

@@ -94,6 +94,31 @@ export type BumpCommand = "major" | "minor" | "patch" | "pre" | "release";
  *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` → `1.0.0-pre.1`）。
  *   識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
  */
+function computeStartedPrereleaseVersion(
+  current: string,
+  v: ParsedVersion,
+  command: BumpCommand,
+  validatedOverride: string | undefined,
+): string {
+  if (command === "pre" || command === "release") {
+    throw new Error(
+      `--pre は major / minor / patch と組み合わせて指定してください（${command} には指定できません）`,
+    );
+  }
+  if (command === "patch" && v.preTag !== null) {
+    throw new Error(
+      `プレリリース版 ${current} からの patch --pre は現在より前のバージョンになるため指定できません（pre を使用してください）`,
+    );
+  }
+  let base = `${v.major}.${v.minor}.${v.patch + 1}`;
+  if (command === "major") {
+    base = `${v.major + 1}.0.0`;
+  } else if (command === "minor") {
+    base = `${v.major}.${v.minor + 1}.0`;
+  }
+  return `${base}-${validatedOverride ?? v.preTag ?? "pre"}.1`;
+}
+
 export function computeNextVersion(
   current: string,
   command: BumpCommand,
@@ -107,23 +132,12 @@ export function computeNextVersion(
       : undefined;
 
   if (options.startPrerelease) {
-    if (command === "pre" || command === "release") {
-      throw new Error(
-        `--pre は major / minor / patch と組み合わせて指定してください（${command} には指定できません）`,
-      );
-    }
-    if (command === "patch" && v.preTag !== null) {
-      throw new Error(
-        `プレリリース版 ${current} からの patch --pre は現在より前のバージョンになるため指定できません（pre を使用してください）`,
-      );
-    }
-    const base =
-      command === "major"
-        ? `${v.major + 1}.0.0`
-        : command === "minor"
-          ? `${v.major}.${v.minor + 1}.0`
-          : `${v.major}.${v.minor}.${v.patch + 1}`;
-    return `${base}-${validatedOverride ?? v.preTag ?? "pre"}.1`;
+    return computeStartedPrereleaseVersion(
+      current,
+      v,
+      command,
+      validatedOverride,
+    );
   }
 
   switch (command) {
@@ -202,6 +216,46 @@ function hasGitDirSegment(relativePath: string): boolean {
     .some((seg) => seg.toLowerCase() === ".git");
 }
 
+function assertNoSymlinkOrRealpathEscape(
+  rootDir: string,
+  resolved: string,
+  rawRelPath: string,
+  label: string,
+): void {
+  if (tryLstat(rootDir) === null) return;
+
+  const realRoot = realpathSync(rootDir);
+  let current = resolved;
+  let nearestExisting: string | null = null;
+
+  while (current !== rootDir) {
+    const stat = tryLstat(current);
+    if (stat !== null) {
+      if (stat.isSymbolicLink()) {
+        throw new Error(
+          `シンボリックリンクを含む ${label} は許可されていません: ${JSON.stringify(rawRelPath)}`,
+        );
+      }
+      if (nearestExisting === null) {
+        nearestExisting = current;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+
+  if (nearestExisting !== null) {
+    const realExisting = realpathSync(nearestExisting);
+    const realRel = path.relative(realRoot, realExisting);
+    if (isOutsideRoot(realRel) || hasGitDirSegment(realRel)) {
+      throw new Error(
+        `リポジトリ外または保護領域 (.git) へ解決される ${label} は許可されていません: ${JSON.stringify(rawRelPath)}`,
+      );
+    }
+  }
+}
+
 /**
  * リポジトリルート配下に収まる安全な相対パスであることを検証し、解決済み絶対パスを返す
  *
@@ -243,39 +297,6 @@ export function resolveSafeRepoPath(
     );
   }
 
-  // cwd が実在する場合は、既存コンポーネントのシンボリックリンクおよび realpath 脱出も検証する
-  if (tryLstat(rootDir) !== null) {
-    const realRoot = realpathSync(rootDir);
-    let current = resolved;
-    let nearestExisting: string | null = null;
-
-    while (current !== rootDir) {
-      const stat = tryLstat(current);
-      if (stat !== null) {
-        if (stat.isSymbolicLink()) {
-          throw new Error(
-            `シンボリックリンクを含む ${label} は許可されていません: ${JSON.stringify(relPath)}`,
-          );
-        }
-        if (nearestExisting === null) {
-          nearestExisting = current;
-        }
-      }
-      const parent = path.dirname(current);
-      if (parent === current) break;
-      current = parent;
-    }
-
-    if (nearestExisting !== null) {
-      const realExisting = realpathSync(nearestExisting);
-      const realRel = path.relative(realRoot, realExisting);
-      if (isOutsideRoot(realRel) || hasGitDirSegment(realRel)) {
-        throw new Error(
-          `リポジトリ外または保護領域 (.git) へ解決される ${label} は許可されていません: ${JSON.stringify(relPath)}`,
-        );
-      }
-    }
-  }
-
+  assertNoSymlinkOrRealpathEscape(rootDir, resolved, relPath, label);
   return resolved;
 }

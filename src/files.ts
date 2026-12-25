@@ -181,6 +181,11 @@ function extractFileSummary(lines: readonly string[], ext: string): string {
   return extractJsDocSummary(lines);
 }
 
+function normalizeExtFilter(rawExt: string | undefined): string | undefined {
+  if (!rawExt) return undefined;
+  return rawExt.startsWith(".") ? rawExt : `.${rawExt}`;
+}
+
 /**
  * 指定リポジトリ内の安全なテキスト・ソースファイルを走査し、レイヤー・行数・要約一覧を返す
  */
@@ -189,12 +194,7 @@ export function listRepositoryFiles(
 ): RepoFileSummary[] {
   const rootDir = path.resolve(options.dir ?? process.cwd());
   const layerFilter = options.layer?.trim();
-  const rawExt = options.ext?.trim().toLowerCase();
-  const extFilter = rawExt
-    ? rawExt.startsWith(".")
-      ? rawExt
-      : `.${rawExt}`
-    : undefined;
+  const extFilter = normalizeExtFilter(options.ext?.trim().toLowerCase());
 
   const relFiles: string[] = [];
   walkSafeFiles(rootDir, rootDir, relFiles);
