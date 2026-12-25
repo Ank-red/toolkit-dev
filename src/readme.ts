@@ -8,6 +8,13 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
+import type {
+  LoadAppReadmeOptions,
+  ReadmeTocItem,
+  RenderedReadmeResult,
+  RenderReadmeOptions,
+  SanitizeReadmeUrlOptions,
+} from "./readmeInline.ts";
 import {
   allocateHeadingId,
   CONTROL_CHARS_RE,
@@ -16,20 +23,15 @@ import {
   renderInline,
   sanitizeReadmeUrl,
   stripHtmlCommentsOutsideFences,
-  type LoadAppReadmeOptions,
-  type ReadmeTocItem,
-  type RenderedReadmeResult,
-  type RenderReadmeOptions,
-  type SanitizeReadmeUrlOptions,
 } from "./readmeInline.ts";
 
-export {
-  sanitizeReadmeUrl,
-  type LoadAppReadmeOptions,
-  type ReadmeTocItem,
-  type RenderedReadmeResult,
-  type RenderReadmeOptions,
-  type SanitizeReadmeUrlOptions,
+export { sanitizeReadmeUrl };
+export type {
+  LoadAppReadmeOptions,
+  ReadmeTocItem,
+  RenderedReadmeResult,
+  RenderReadmeOptions,
+  SanitizeReadmeUrlOptions,
 };
 
 const SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
@@ -245,6 +247,91 @@ function renderListBlock(
   };
 }
 
+function renderQuoteOrAlertBlock(
+  lines: readonly string[],
+  startIdx: number,
+  ctx: RenderBlocksContext,
+): { html: string; nextIdx: number } {
+  const quoteLines: string[] = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    const qm = /^ {0,3}>\s?(.*)$/.exec(cur);
+    if (!qm) break;
+    quoteLines.push(qm[1] ?? "");
+    i++;
+  }
+
+  const firstQuoteLine = (quoteLines[0] ?? "").trim();
+  const alertMatch = ALERT_HEADER_RE.exec(firstQuoteLine);
+  if (alertMatch?.[1]) {
+    const alertType = alertMatch[1].toUpperCase();
+    const alertClass = alertType.toLowerCase();
+    const bodyHtml = renderBlocks(quoteLines.slice(1), {
+      ...ctx,
+      collectToc: false,
+      depth: ctx.depth + 1,
+    });
+    return {
+      html: `<div class="markdown-alert markdown-alert-${alertClass}" data-alert="${alertType}">\n<p class="markdown-alert-title">${alertType}</p>${bodyHtml ? `\n${bodyHtml}` : ""}\n</div>`,
+      nextIdx: i,
+    };
+  }
+
+  const innerHtml = renderBlocks(quoteLines, {
+    ...ctx,
+    collectToc: false,
+    depth: ctx.depth + 1,
+  });
+  return {
+    html: `<blockquote>\n${innerHtml}\n</blockquote>`,
+    nextIdx: i,
+  };
+}
+
+function renderTableBlock(
+  lines: readonly string[],
+  startIdx: number,
+  alignments: readonly TableAlignment[],
+  ctx: RenderBlocksContext,
+): { html: string; nextIdx: number } {
+  const headerCells = splitTableRow(lines[startIdx] ?? "");
+  const colCount = Math.max(headerCells.length, alignments.length);
+  const renderCell = (
+    tag: "th" | "td",
+    content: string,
+    colIdx: number,
+  ): string => {
+    const align = alignments[colIdx] ?? null;
+    const styleAttr = align ? ` style="text-align:${align}"` : "";
+    return `<${tag}${styleAttr}>${renderInline(content, ctx.options)}</${tag}>`;
+  };
+
+  const headerHtml = Array.from({ length: colCount }, (_, idx) =>
+    renderCell("th", headerCells[idx] ?? "", idx),
+  ).join("");
+
+  let i = startIdx + 2;
+  const bodyRows: string[] = [];
+  while (i < lines.length) {
+    const rowLine = lines[i] ?? "";
+    if (!rowLine.trim() || !rowLine.includes("|")) break;
+    const rowCells = splitTableRow(rowLine);
+    const rowHtml = Array.from({ length: colCount }, (_, idx) =>
+      renderCell("td", rowCells[idx] ?? "", idx),
+    ).join("");
+    bodyRows.push(`<tr>${rowHtml}</tr>`);
+    i++;
+  }
+
+  const tbodyHtml =
+    bodyRows.length > 0 ? `\n<tbody>\n${bodyRows.join("\n")}\n</tbody>` : "";
+  return {
+    html: `<table>\n<thead>\n<tr>${headerHtml}</tr>\n</thead>${tbodyHtml}\n</table>`,
+    nextIdx: i,
+  };
+}
+
 function renderBlocks(
   lines: readonly string[],
   ctx: RenderBlocksContext,
@@ -322,36 +409,9 @@ function renderBlocks(
 
     // 4. GitHub Alerts & 通常 Blockquote
     if (/^ {0,3}>\s?/.test(line)) {
-      const quoteLines: string[] = [];
-      while (i < lines.length) {
-        const cur = lines[i] ?? "";
-        const qm = /^ {0,3}>\s?(.*)$/.exec(cur);
-        if (!qm) break;
-        quoteLines.push(qm[1] ?? "");
-        i++;
-      }
-
-      const firstQuoteLine = (quoteLines[0] ?? "").trim();
-      const alertMatch = ALERT_HEADER_RE.exec(firstQuoteLine);
-      if (alertMatch?.[1]) {
-        const alertType = alertMatch[1].toUpperCase();
-        const alertClass = alertType.toLowerCase();
-        const bodyHtml = renderBlocks(quoteLines.slice(1), {
-          ...ctx,
-          collectToc: false,
-          depth: ctx.depth + 1,
-        });
-        blocks.push(
-          `<div class="markdown-alert markdown-alert-${alertClass}" data-alert="${alertType}">\n<p class="markdown-alert-title">${alertType}</p>${bodyHtml ? `\n${bodyHtml}` : ""}\n</div>`,
-        );
-      } else {
-        const innerHtml = renderBlocks(quoteLines, {
-          ...ctx,
-          collectToc: false,
-          depth: ctx.depth + 1,
-        });
-        blocks.push(`<blockquote>\n${innerHtml}\n</blockquote>`);
-      }
+      const renderedQuote = renderQuoteOrAlertBlock(lines, i, ctx);
+      blocks.push(renderedQuote.html);
+      i = renderedQuote.nextIdx;
       continue;
     }
 
@@ -359,42 +419,9 @@ function renderBlocks(
     if (i + 1 < lines.length && line.includes("|")) {
       const alignments = parseTableDelimiterRow(lines[i + 1] ?? "");
       if (alignments) {
-        const headerCells = splitTableRow(line);
-        const colCount = Math.max(headerCells.length, alignments.length);
-        const renderCell = (
-          tag: "th" | "td",
-          content: string,
-          colIdx: number,
-        ): string => {
-          const align = alignments[colIdx] ?? null;
-          const styleAttr = align ? ` style="text-align:${align}"` : "";
-          return `<${tag}${styleAttr}>${renderInline(content, ctx.options)}</${tag}>`;
-        };
-
-        const headerHtml = Array.from({ length: colCount }, (_, idx) =>
-          renderCell("th", headerCells[idx] ?? "", idx),
-        ).join("");
-
-        i += 2;
-        const bodyRows: string[] = [];
-        while (i < lines.length) {
-          const rowLine = lines[i] ?? "";
-          if (!rowLine.trim() || !rowLine.includes("|")) break;
-          const rowCells = splitTableRow(rowLine);
-          const rowHtml = Array.from({ length: colCount }, (_, idx) =>
-            renderCell("td", rowCells[idx] ?? "", idx),
-          ).join("");
-          bodyRows.push(`<tr>${rowHtml}</tr>`);
-          i++;
-        }
-
-        const tbodyHtml =
-          bodyRows.length > 0
-            ? `\n<tbody>\n${bodyRows.join("\n")}\n</tbody>`
-            : "";
-        blocks.push(
-          `<table>\n<thead>\n<tr>${headerHtml}</tr>\n</thead>${tbodyHtml}\n</table>`,
-        );
+        const renderedTable = renderTableBlock(lines, i, alignments, ctx);
+        blocks.push(renderedTable.html);
+        i = renderedTable.nextIdx;
         continue;
       }
     }

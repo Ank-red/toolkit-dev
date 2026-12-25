@@ -67,11 +67,16 @@ const SOURCE_EXTENSIONS = new Set([
   ".rs",
 ]);
 
-/** 公開型カタログの 1 項目 */
+/** 公開型・クラスカタログの 1 項目 */
 export interface PublicTypeEntry {
-  /** 型定義の種類 */
+  /** 型・クラス定義の種類 */
   kind:
-    "interface" | "type" | "discriminated-union" | "pub struct" | "pub enum";
+    | "interface"
+    | "type"
+    | "discriminated-union"
+    | "class"
+    | "pub struct"
+    | "pub enum";
   /** 公開シンボル名 */
   name: string;
   /** 定義元ファイルの相対パス（`/` 区切り） */
@@ -352,6 +357,20 @@ function parseTsModule(
       continue;
     }
 
+    const classMatch =
+      /^export\s+(?:abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
+        trimmed,
+      );
+    if (classMatch?.[1]) {
+      types.push({
+        kind: "class",
+        name: classMatch[1],
+        file: relPath,
+        doc: extractPrecedingDoc(lines, i, "ts"),
+      });
+      continue;
+    }
+
     const fnMatch =
       /^export\s+(async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(
         trimmed,
@@ -493,58 +512,27 @@ function parseRustModule(
   };
 }
 
-/**
- * 指定リポジトリを走査し、`README/ARCHITECTURE.md` の内容を生成・出力・検証する
- */
-export function generateArchitectureMarkdown(
-  options: GenerateArchitectureOptions = {},
-): GenerateArchitectureResult {
-  const rootDir = path.resolve(options.dir ?? process.cwd());
-  const outputFile = path.resolve(
-    rootDir,
-    options.outputPath ?? "README/ARCHITECTURE.md",
-  );
-  const maxFileLines = options.maxFileLines ?? MAX_RECOMMENDED_FILE_LINES;
-  const maxMermaidNodes = options.maxMermaidNodes ?? MAX_MERMAID_MODULE_NODES;
+function renderArchitectureSections(params: {
+  repoName: string;
+  modules: readonly ScannedModule[];
+  metrics: ArchitectureMetrics;
+  allTypes: readonly PublicTypeEntry[];
+  allFunctions: readonly PublicFunctionEntry[];
+  maxFileLines: number;
+  maxMermaidNodes: number;
+  preservedManual: string | null;
+}): string {
+  const {
+    repoName,
+    modules,
+    metrics,
+    allTypes,
+    allFunctions,
+    maxFileLines,
+    maxMermaidNodes,
+    preservedManual,
+  } = params;
 
-  const relFiles: string[] = [];
-  collectSourceFiles(rootDir, rootDir, relFiles);
-  const knownFiles = new Set(relFiles);
-
-  const modules: ScannedModule[] = relFiles.map((relPath) => {
-    const content = readFileSync(path.join(rootDir, relPath), "utf8");
-    return relPath.endsWith(".rs")
-      ? parseRustModule(relPath, content, knownFiles)
-      : parseTsModule(relPath, content, knownFiles);
-  });
-
-  const oversizedFiles = modules
-    .filter((m) => m.lines > maxFileLines)
-    .map((m) => ({ relPath: m.relPath, lines: m.lines }))
-    .sort((a, b) => b.lines - a.lines || a.relPath.localeCompare(b.relPath));
-
-  const allTypes = modules.flatMap((m) => m.types);
-  const allFunctions = modules.flatMap((m) => m.functions);
-  const undocumentedExports: ArchitectureMetrics["undocumentedExports"] = [];
-  for (const t of allTypes) {
-    if (!t.doc) {
-      undocumentedExports.push({ file: t.file, kind: t.kind, name: t.name });
-    }
-  }
-  for (const f of allFunctions) {
-    if (!f.doc) {
-      undocumentedExports.push({ file: f.file, kind: f.kind, name: f.name });
-    }
-  }
-
-  const metrics: ArchitectureMetrics = {
-    totalModules: modules.length,
-    totalLines: modules.reduce((sum, m) => sum + m.lines, 0),
-    oversizedFiles,
-    undocumentedExports,
-  };
-
-  const repoName = path.basename(rootDir);
   const sections: string[] = [
     `# ARCHITECTURE — ${repoName}`,
     "",
@@ -570,7 +558,7 @@ export function generateArchitectureMarkdown(
       ? `モジュール数が ${maxMermaidNodes} 件を超えているため、レイヤー単位に集約して表示しています。`
       : "ローカル import 解析に基づくモジュール依存グラフです。",
     "",
-    buildMermaidGraph(modules, maxMermaidNodes),
+    buildMermaidGraph([...modules], maxMermaidNodes),
     "",
     "## 3. 公開型・Discriminated Union・Rust 型カタログ",
     "",
@@ -588,9 +576,7 @@ export function generateArchitectureMarkdown(
     }
   }
 
-  sections.push("");
-  sections.push("## 4. 公開関数・Tauri コマンド仕様一覧");
-  sections.push("");
+  sections.push("", "## 4. 公開関数・Tauri コマンド仕様一覧", "");
   if (allFunctions.length === 0) {
     sections.push("公開関数・Tauri コマンドは検出されませんでした。");
   } else {
@@ -603,38 +589,32 @@ export function generateArchitectureMarkdown(
     }
   }
 
-  sections.push("");
-  sections.push("## 5. 品質メトリクス");
-  sections.push("");
-  sections.push(`### ${maxFileLines} 行超ファイル警告`);
-  sections.push("");
-  if (oversizedFiles.length === 0) {
+  sections.push(
+    "",
+    "## 5. 品質メトリクス",
+    "",
+    `### ${maxFileLines} 行超ファイル警告`,
+    "",
+  );
+  if (metrics.oversizedFiles.length === 0) {
     sections.push(`- なし（全モジュールが ${maxFileLines} 行以下です）`);
   } else {
-    for (const item of oversizedFiles) {
+    for (const item of metrics.oversizedFiles) {
       sections.push(`- \`${item.relPath}\`: **${item.lines}** 行`);
     }
   }
 
-  sections.push("");
-  sections.push("### doc 未記載の公開要素");
-  sections.push("");
-  if (undocumentedExports.length === 0) {
+  sections.push("", "### doc 未記載の公開要素", "");
+  if (metrics.undocumentedExports.length === 0) {
     sections.push("- なし（全公開要素に doc コメントが記載されています）");
   } else {
-    for (const item of undocumentedExports) {
+    for (const item of metrics.undocumentedExports) {
       sections.push(`- \`${item.file}\` — \`${item.kind} ${item.name}\``);
     }
   }
 
-  const existingContent = existsSync(outputFile)
-    ? readFileSync(outputFile, "utf8").replace(/\r\n/g, "\n")
-    : null;
-  const preservedManual = existingContent
-    ? extractManualBlock(existingContent)
-    : null;
-  sections.push("");
   sections.push(
+    "",
     preservedManual ??
       [
         MANUAL_START_MARKER,
@@ -643,7 +623,82 @@ export function generateArchitectureMarkdown(
       ].join("\n"),
   );
 
-  const rawMarkdown = `${sections.join("\n")}\n`;
+  return `${sections.join("\n")}\n`;
+}
+
+/**
+ * 指定リポジトリを走査し、`README/ARCHITECTURE.md` の内容を生成・出力・検証する
+ */
+export function generateArchitectureMarkdown(
+  options: GenerateArchitectureOptions = {},
+): GenerateArchitectureResult {
+  const rootDir = path.resolve(options.dir ?? process.cwd());
+  const outputFile = path.resolve(
+    rootDir,
+    options.outputPath ?? "README/ARCHITECTURE.md",
+  );
+  const maxFileLines = options.maxFileLines ?? MAX_RECOMMENDED_FILE_LINES;
+  const maxMermaidNodes = options.maxMermaidNodes ?? MAX_MERMAID_MODULE_NODES;
+
+  const relFiles: string[] = [];
+  collectSourceFiles(rootDir, rootDir, relFiles);
+  const knownFiles = new Set(relFiles);
+
+  const modules: ScannedModule[] = relFiles.map((relPath) => {
+    const content = readFileSync(path.join(rootDir, relPath), "utf8");
+    return relPath.endsWith(".rs")
+      ? parseRustModule(relPath, content, knownFiles)
+      : parseTsModule(relPath, content, knownFiles);
+  });
+
+  const oversizedFiles =
+    maxFileLines > 0
+      ? modules
+          .filter((m) => m.lines > maxFileLines)
+          .map((m) => ({ relPath: m.relPath, lines: m.lines }))
+          .sort(
+            (a, b) => b.lines - a.lines || a.relPath.localeCompare(b.relPath),
+          )
+      : [];
+
+  const allTypes = modules.flatMap((m) => m.types);
+  const allFunctions = modules.flatMap((m) => m.functions);
+  const undocumentedExports: ArchitectureMetrics["undocumentedExports"] = [];
+  for (const t of allTypes) {
+    if (!t.doc) {
+      undocumentedExports.push({ file: t.file, kind: t.kind, name: t.name });
+    }
+  }
+  for (const f of allFunctions) {
+    if (!f.doc) {
+      undocumentedExports.push({ file: f.file, kind: f.kind, name: f.name });
+    }
+  }
+
+  const metrics: ArchitectureMetrics = {
+    totalModules: modules.length,
+    totalLines: modules.reduce((sum, m) => sum + m.lines, 0),
+    oversizedFiles,
+    undocumentedExports,
+  };
+
+  const existingContent = existsSync(outputFile)
+    ? readFileSync(outputFile, "utf8").replace(/\r\n/g, "\n")
+    : null;
+  const preservedManual = existingContent
+    ? extractManualBlock(existingContent)
+    : null;
+
+  const rawMarkdown = renderArchitectureSections({
+    repoName: path.basename(rootDir),
+    modules,
+    metrics,
+    allTypes,
+    allFunctions,
+    maxFileLines,
+    maxMermaidNodes,
+    preservedManual,
+  });
   const markdown = formatMarkdownWithBunFmt(rawMarkdown, outputFile, rootDir);
   const hasDiff =
     existingContent !== null

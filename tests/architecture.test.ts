@@ -66,6 +66,10 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
           "export function handleEvent(ev: ActionEvent): string {",
           "  return ev.kind;",
           "}",
+          "/** イベントバス管理クラス */",
+          "export class EventBus {",
+          "  readonly ready = true;",
+          "}",
           "export function undocumentedHelper(): void {}",
         ].join("\n"),
         "utf8",
@@ -119,6 +123,8 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
       expect(result.markdown).toContain("n_src_app_ts --> n_src_types_ts");
       expect(result.markdown).toContain("discriminated-union");
       expect(result.markdown).toContain("ActionEvent");
+      expect(result.markdown).toContain("`class`");
+      expect(result.markdown).toContain("`EventBus`");
       expect(result.markdown).toContain("pub struct");
       expect(result.markdown).toContain("AppState");
       expect(result.markdown).toContain("pub enum");

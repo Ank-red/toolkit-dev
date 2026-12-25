@@ -14,30 +14,43 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseCliArgs, parseNonNegativeIntegerOption } from "./cliArgs.ts";
+import type {
+  ChangelogCategory,
+  ChangelogCommitEntry,
+  ChangelogRelease,
+  ClassifiedCommit,
+  CollectGitChangelogOptions,
+  FlatCommitEntry,
+} from "./commitHistory.ts";
 import {
-  type ChangelogCategory,
-  type ChangelogCommitEntry,
-  type ChangelogRelease,
+  CATEGORY_RULES,
+  classifyCommitSubject,
   collectGitChangelog,
+  extractSemverTag,
+  HIDDEN_PREFIXES,
+  IGNORED_STANDALONE_SUBJECT,
+  toFlatChangelogEntries,
 } from "./commitHistory.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { resolveSafeRepoPath } from "./semver.ts";
 
 export {
   CATEGORY_RULES,
-  type ChangelogCategory,
-  type ChangelogCommitEntry,
-  type ChangelogRelease,
-  type ClassifiedCommit,
-  type CollectGitChangelogOptions,
   classifyCommitSubject,
   collectGitChangelog,
   extractSemverTag,
-  type FlatCommitEntry,
   HIDDEN_PREFIXES,
   IGNORED_STANDALONE_SUBJECT,
   toFlatChangelogEntries,
-} from "./commitHistory.ts";
+};
+export type {
+  ChangelogCategory,
+  ChangelogCommitEntry,
+  ChangelogRelease,
+  ClassifiedCommit,
+  CollectGitChangelogOptions,
+  FlatCommitEntry,
+};
 
 /** Markdown フォーマットオプション */
 export interface FormatChangelogOptions {

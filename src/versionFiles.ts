@@ -209,6 +209,31 @@ function skipWhitespace(text: string, start: number): number {
   return i;
 }
 
+function tryReplaceTopLevelVersionProperty(
+  jsonContent: string,
+  keyStart: number,
+  keyEnd: number,
+  nextVersion: string,
+): string | null {
+  const colonIdx = skipWhitespace(jsonContent, keyEnd);
+  if (jsonContent[colonIdx] !== ":") return null;
+  const key = JSON.parse(jsonContent.slice(keyStart, keyEnd)) as string;
+  if (key !== "version") return null;
+
+  const valStart = skipWhitespace(jsonContent, colonIdx + 1);
+  if (jsonContent[valStart] !== '"') {
+    throw new Error(
+      'JSON のトップレベル "version" は文字列である必要があります',
+    );
+  }
+  const valEnd = findJsonStringEnd(jsonContent, valStart);
+  return (
+    jsonContent.slice(0, valStart) +
+    JSON.stringify(nextVersion) +
+    jsonContent.slice(valEnd)
+  );
+}
+
 /**
  * JSON テキスト内のトップレベル `"version"` 文字列値のみを、
  * 既存のインデント・改行コード・配列フォーマットを崩さずに置換する
@@ -239,24 +264,13 @@ export function replaceJsonTopLevelVersion(
     if (ch === '"') {
       const strEnd = findJsonStringEnd(jsonContent, i);
       if (depth === 1) {
-        const colonIdx = skipWhitespace(jsonContent, strEnd);
-        if (jsonContent[colonIdx] === ":") {
-          const key = JSON.parse(jsonContent.slice(i, strEnd)) as string;
-          if (key === "version") {
-            const valStart = skipWhitespace(jsonContent, colonIdx + 1);
-            if (jsonContent[valStart] !== '"') {
-              throw new Error(
-                'JSON のトップレベル "version" は文字列である必要があります',
-              );
-            }
-            const valEnd = findJsonStringEnd(jsonContent, valStart);
-            return (
-              jsonContent.slice(0, valStart) +
-              JSON.stringify(nextVersion) +
-              jsonContent.slice(valEnd)
-            );
-          }
-        }
+        const replaced = tryReplaceTopLevelVersionProperty(
+          jsonContent,
+          i,
+          strEnd,
+          nextVersion,
+        );
+        if (replaced !== null) return replaced;
       }
       i = strEnd;
       continue;

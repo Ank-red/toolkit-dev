@@ -8,11 +8,8 @@
  */
 
 import path from "node:path";
-import {
-  CATEGORY_TITLES,
-  type ChangelogCategory,
-  classifyCommitSubject,
-} from "./changelog.ts";
+import type { ChangelogCategory } from "./changelog.ts";
+import { CATEGORY_TITLES, classifyCommitSubject } from "./changelog.ts";
 import { parseCliArgs, parseNonNegativeIntegerOption } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { assertSafeGitRef, compareSemver, parseSemver } from "./semver.ts";

@@ -1,9 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
+    "src/contract.ts",
     "src/crypto.ts",
     "src/readme.ts",
     "src/sanitizeCss.ts",
+    "src/schema.ts",
     "src/security.ts",
     "src/vite.ts",
     "tests/**/*.test.ts"

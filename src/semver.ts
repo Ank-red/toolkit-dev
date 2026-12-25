@@ -4,7 +4,8 @@
  * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` / `commitHistory.ts` から一方向に参照されるコア層。
  */
 
-import { lstatSync, realpathSync, type Stats } from "node:fs";
+import type { Stats } from "node:fs";
+import { lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
 
 /** パース済み SemVer 構造 */
@@ -150,7 +151,7 @@ export function computeNextVersion(
 }
 
 /** Git 参照として危険・不正な文字パターン（空白・制御文字・範囲/グロブ/リビジョン演算子） */
-const UNSAFE_GIT_REF_CHARS_RE = /[\s\u0000-\u001f\u007f~^:\\?*\[]/;
+const UNSAFE_GIT_REF_CHARS_RE = /[\s\u0000-\u001f\u007f~^:\\?*[]/;
 
 /**
  * Git 参照名（タグ・ブランチ・コミットハッシュ等）がオプション注入や不正構文を含まないことを検証する

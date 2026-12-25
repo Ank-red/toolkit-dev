@@ -204,7 +204,7 @@ function parseIpv6Groups(rawAddress: string): number[] | null {
     return null;
   }
 
-  const zeros = new Array<number>(8 - head.length - tail.length).fill(0);
+  const zeros = Array.from({ length: 8 - head.length - tail.length }, () => 0);
   return [...head, ...zeros, ...tail];
 }
 

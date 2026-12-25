@@ -36,6 +36,16 @@ export {
   type GenerateChangelogFileResult,
 } from "./src/changelog.ts";
 export {
+  runCheck,
+  runCheckCli,
+  runFmt,
+  runFmtCli,
+  type RunCheckOptions,
+  type RunCheckResult,
+  type RunFmtOptions,
+  type RunFmtResult,
+} from "./src/check.ts";
+export {
   assertStableVersion,
   isCratesVersionPublished,
   isNpmVersionPublished,
@@ -58,12 +68,35 @@ export {
 export {
   loadToolkitDevConfig,
   type ChangelogConfig,
+  type CheckConfig,
   type ContextConfig,
+  type LintConfig,
   type ReleaseConfig,
   type ReleaseNotesConfig,
   type ToolkitDevConfig,
   type VerifyConfig,
 } from "./src/config.ts";
+export {
+  brand,
+  buildErrorCode,
+  createIssue,
+  err,
+  IssueCollector,
+  mapResult,
+  ok,
+  unwrapOr,
+  type AnkErr,
+  type AnkErrorCode,
+  type AnkErrorLayer,
+  type AnkErrorReason,
+  type AnkIssue,
+  type AnkOk,
+  type AnkResult,
+  type Brand,
+  type BuildErrorCodeOptions,
+  type NonEmptyArray,
+  type NormalizeErrorDomain,
+} from "./src/contract.ts";
 export {
   buildMarkdownFence,
   DEFAULT_EXT_LANG_MAP,
@@ -76,6 +109,19 @@ export {
   type GenerateContextOptions,
   type GenerateContextResult,
 } from "./src/context.ts";
+export {
+  listRepositoryFiles,
+  runFilesCli,
+  type ListRepoFilesOptions,
+  type RepoFileSummary,
+} from "./src/files.ts";
+export {
+  buildBunLintConfig,
+  DEFAULT_BUN_LINT_IGNORE_PATTERNS,
+  resolveBunLintIgnorePatterns,
+  resolvePublicEntrySourceFiles,
+  type BuildBunLintConfigOptions,
+} from "./src/lintConfig.ts";
 export {
   listFilesRecursive,
   verifyDistExportsSync,
@@ -154,6 +200,35 @@ export {
   type SanitizeCssOptions,
   type SanitizeCssReport,
 } from "./src/sanitizeCss.ts";
+export {
+  arraySchema,
+  booleanSchema,
+  createSchema,
+  enumSchema,
+  literalSchema,
+  nullableSchema,
+  numberSchema,
+  objectSchema,
+  optionalSchema,
+  recordSchema,
+  refineSchema,
+  s,
+  stringSchema,
+  transformSchema,
+  unionSchema,
+  unknownSchema,
+  withDefaultSchema,
+  type ArraySchemaOptions,
+  type InferObjectShape,
+  type InferSchema,
+  type NumberSchemaOptions,
+  type ObjectSchemaOptions,
+  type RefineRule,
+  type Schema,
+  type SchemaContext,
+  type SchemaParseOptions,
+  type StringSchemaOptions,
+} from "./src/schema.ts";
 export {
   FORBIDDEN_OBJECT_KEYS,
   isDisallowedIpv4Octets,

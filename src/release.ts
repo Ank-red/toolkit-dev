@@ -65,10 +65,12 @@ export {
   replaceJsonTopLevelVersion,
   resolveCargoLockPath,
   restoreFileSnapshots,
-  type BumpCommand,
-  type DetectedVersionTargets,
-  type FileSnapshot,
-  type ParsedVersion,
+};
+export type {
+  BumpCommand,
+  DetectedVersionTargets,
+  FileSnapshot,
+  ParsedVersion,
 };
 
 /** リリース実行オプション */
@@ -206,7 +208,7 @@ export function buildPostBumpSteps(
   );
   if (fmtTargets.length > 0) {
     steps.push({
-      cmd: ["bun", "fmt", "--", ...fmtTargets],
+      cmd: ["bun", "fmt", "--no-script", "--", ...fmtTargets],
       cwd,
       description: `更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
     });
@@ -268,44 +270,154 @@ function warnIfUpdaterPubkeyMissing(tauriConfPath: string | null): void {
   }
 }
 
-/**
- * SemVer バージョン更新またはリリース用タグ作成を実行する
- */
-export function runRelease(options: ReleaseOptions): void {
-  if (options.tag && options.command === "release") {
-    throw new Error(
-      "--tag は major / minor / patch / pre と組み合わせて指定してください（release は既定でタグを作成します）",
-    );
+function executeReleaseTagCommand(params: {
+  cwd: string;
+  currentVersion: string;
+  tauriConfPath: string | null;
+  dryRun: boolean;
+  noPush: boolean;
+}): void {
+  const tag = `v${params.currentVersion}`;
+  ensureNoLocalTag(params.cwd, tag);
+  ensureNoRemoteTag(params.cwd, tag);
+  warnIfUpdaterPubkeyMissing(params.tauriConfPath);
+
+  if (params.dryRun) {
+    console.log(`[release][dry-run] タグ作成予定: ${tag}`);
+    return;
   }
 
-  const cwd = path.resolve(options.cwd);
-  const config = loadToolkitDevConfig(cwd).release;
-  const targets = detectVersionTargets(cwd, config);
-  const currentVersion = readCurrentVersion(targets);
-  const currentParsed = parseSemver(currentVersion);
-  // 現在が既にプレリリースかつ CLI で --pre-tag 未指定なら既存識別子を維持する
-  const preTag =
-    options.preTag !== undefined
-      ? assertValidPreTag(options.preTag)
-      : currentParsed.preTag !== null
-        ? undefined
-        : config?.defaultPreTag;
-  const nextVersion = computeNextVersion(
-    currentVersion,
-    options.command,
-    preTag,
-    { startPrerelease: options.startPrerelease },
-  );
+  createAnnotatedTag(params.cwd, tag);
+  console.log(`[release] 注釈付きタグ ${tag} を作成しました。`);
 
-  console.log(
-    `[release] コマンド: ${options.command} / 現在バージョン: v${currentVersion} → 対象: v${nextVersion}`,
-  );
-  if (options.dryRun) {
+  if (!params.noPush) {
+    pushHeadAndTagAtomically(params.cwd, tag);
     console.log(
-      "[release] --dry-run モードのため変更・コミット・push は行いません。",
+      `[release] ${tag} を origin へ原子的に push しました。GitHub Actions が開始されます。`,
     );
+  } else {
+    console.log("[release] --no-push 指定のため push をスキップしました。");
   }
+}
 
+function applyVersionBumpAndCommit(params: {
+  cwd: string;
+  targets: DetectedVersionTargets;
+  nextVersion: string;
+  nextTag: string;
+  shouldSyncCargoLock: boolean;
+  cargoLockPath: string | null;
+  changelogPath: string | null;
+  changelogRel: string | null;
+  filesToStage: readonly string[];
+  skipCheck: boolean;
+}): void {
+  const {
+    cwd,
+    targets,
+    nextVersion,
+    nextTag,
+    shouldSyncCargoLock,
+    cargoLockPath,
+    changelogPath,
+    changelogRel,
+    filesToStage,
+    skipCheck,
+  } = params;
+  const allowedStageSet = new Set(filesToStage.map(normalizePosixPath));
+  const snapshots = captureFileSnapshots([
+    targets.packageJsonPath,
+    targets.tauriConfPath,
+    targets.cargoTomlPath,
+    shouldSyncCargoLock ? cargoLockPath : null,
+    changelogPath,
+  ]);
+
+  let staged = false;
+  try {
+    if (targets.packageJsonPath) {
+      const raw = readFileSync(targets.packageJsonPath, "utf8");
+      writeFileSync(
+        targets.packageJsonPath,
+        replaceJsonTopLevelVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+    if (targets.tauriConfPath) {
+      const raw = readFileSync(targets.tauriConfPath, "utf8");
+      writeFileSync(
+        targets.tauriConfPath,
+        replaceJsonTopLevelVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+    if (targets.cargoTomlPath) {
+      const raw = readFileSync(targets.cargoTomlPath, "utf8");
+      writeFileSync(
+        targets.cargoTomlPath,
+        replaceCargoTomlVersion(raw, nextVersion),
+        "utf8",
+      );
+    }
+    if (shouldSyncCargoLock && targets.cargoDir && targets.crateName) {
+      console.log(
+        `[release] Cargo.lock (${targets.crateName}) を同期しています...`,
+      );
+      runCmd(["cargo", "update", "-p", targets.crateName], {
+        cwd: targets.cargoDir,
+      });
+    }
+    if (changelogRel) {
+      console.log(`[release] ${changelogRel} を最新化しています...`);
+      generateChangelogFile({
+        cwd,
+        outputFile: changelogRel,
+        pendingReleaseTag: nextTag,
+      });
+    }
+
+    runPostBumpFormatAndCheck(cwd, targets, filesToStage, skipCheck);
+
+    const dirtyAfterPostBump = listDirtyWorkingTreePaths(cwd);
+    const unexpectedDirty = dirtyAfterPostBump.filter(
+      (filePath) => !allowedStageSet.has(filePath),
+    );
+    if (unexpectedDirty.length > 0) {
+      throw new Error(
+        `更新後の整形・検証でリリース対象外のファイルが変更されたため中断しました（対象ファイルはロールバックします、対象外ファイルは手動で確認してください）:\n${unexpectedDirty.join("\n")}`,
+      );
+    }
+
+    runCmd(["git", "add", "--", ...filesToStage], { cwd });
+    staged = true;
+    runCmd(["git", "commit", "-m", `Dev: バージョンを ${nextTag} へ更新`], {
+      cwd,
+    });
+  } catch (err) {
+    if (staged) {
+      unstageFilesQuietly(cwd, [...filesToStage]);
+    }
+    try {
+      restoreFileSnapshots(snapshots);
+      console.error(
+        "[release] 処理中にエラーが発生したため、変更したファイルを元の状態へロールバックしました。",
+      );
+    } catch (rollbackErr) {
+      console.error(
+        `[release][警告] ロールバックに失敗しました: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+      );
+    }
+    throw err;
+  }
+}
+
+function verifyBranchAndRunPreflight(params: {
+  cwd: string;
+  options: ReleaseOptions;
+  targets: DetectedVersionTargets;
+  config: ReleaseConfig | undefined;
+}): string {
+  const { cwd, options, targets, config } = params;
   let branch: string;
   if (!options.dryRun) {
     ensureCleanWorkingTree(cwd);
@@ -338,28 +450,61 @@ export function runRelease(options: ReleaseOptions): void {
     );
   }
 
+  return branch;
+}
+
+/**
+ * SemVer バージョン更新またはリリース用タグ作成を実行する
+ */
+export function runRelease(options: ReleaseOptions): void {
+  if (options.tag && options.command === "release") {
+    throw new Error(
+      "--tag は major / minor / patch / pre と組み合わせて指定してください（release は既定でタグを作成します）",
+    );
+  }
+
+  const cwd = path.resolve(options.cwd);
+  const config = loadToolkitDevConfig(cwd).release;
+  const targets = detectVersionTargets(cwd, config);
+  const currentVersion = readCurrentVersion(targets);
+  const currentParsed = parseSemver(currentVersion);
+  const preTag =
+    options.preTag !== undefined
+      ? assertValidPreTag(options.preTag)
+      : currentParsed.preTag !== null
+        ? undefined
+        : config?.defaultPreTag;
+  const nextVersion = computeNextVersion(
+    currentVersion,
+    options.command,
+    preTag,
+    { startPrerelease: options.startPrerelease },
+  );
+
+  console.log(
+    `[release] コマンド: ${options.command} / 現在バージョン: v${currentVersion} → 対象: v${nextVersion}`,
+  );
+  if (options.dryRun) {
+    console.log(
+      "[release] --dry-run モードのため変更・コミット・push は行いません。",
+    );
+  }
+
+  const branch = verifyBranchAndRunPreflight({
+    cwd,
+    options,
+    targets,
+    config,
+  });
+
   if (options.command === "release") {
-    const tag = `v${currentVersion}`;
-    ensureNoLocalTag(cwd, tag);
-    ensureNoRemoteTag(cwd, tag);
-    warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
-
-    if (options.dryRun) {
-      console.log(`[release][dry-run] タグ作成予定: ${tag}`);
-      return;
-    }
-
-    createAnnotatedTag(cwd, tag);
-    console.log(`[release] 注釈付きタグ ${tag} を作成しました。`);
-
-    if (!options.noPush) {
-      pushHeadAndTagAtomically(cwd, tag);
-      console.log(
-        `[release] ${tag} を origin へ原子的に push しました。GitHub Actions が開始されます。`,
-      );
-    } else {
-      console.log("[release] --no-push 指定のため push をスキップしました。");
-    }
+    executeReleaseTagCommand({
+      cwd,
+      currentVersion,
+      tauriConfPath: targets.tauriConfPath,
+      dryRun: options.dryRun,
+      noPush: options.noPush,
+    });
     return;
   }
 
@@ -372,28 +517,18 @@ export function runRelease(options: ReleaseOptions): void {
     warnIfUpdaterPubkeyMissing(targets.tauriConfPath);
   }
 
-  const targetRelPaths: string[] = [];
-  if (targets.packageJsonPath) {
-    targetRelPaths.push(
-      normalizePosixPath(path.relative(cwd, targets.packageJsonPath)),
-    );
-  }
-  if (targets.tauriConfPath) {
-    targetRelPaths.push(
-      normalizePosixPath(path.relative(cwd, targets.tauriConfPath)),
-    );
-  }
-  if (targets.cargoTomlPath) {
-    targetRelPaths.push(
-      normalizePosixPath(path.relative(cwd, targets.cargoTomlPath)),
-    );
-  }
+  const targetRelPaths = [
+    targets.packageJsonPath,
+    targets.tauriConfPath,
+    targets.cargoTomlPath,
+  ]
+    .filter((p): p is string => p !== null)
+    .map((p) => normalizePosixPath(path.relative(cwd, p)));
 
   const cargoLockPath = resolveCargoLockPath(cwd, targets.cargoDir);
   const cargoLockRel = cargoLockPath
     ? normalizePosixPath(path.relative(cwd, cargoLockPath))
     : null;
-
   const rawChangelogRel =
     typeof config?.changelogFile === "string"
       ? config.changelogFile
@@ -413,16 +548,10 @@ export function runRelease(options: ReleaseOptions): void {
     existsSync(cargoLockPath) &&
     isGitTracked(cwd, cargoLockRel),
   );
-  const changelogPath = safeChangelog?.absPath ?? null;
 
   const filesToStage = [...targetRelPaths];
-  if (shouldSyncCargoLock && cargoLockRel) {
-    filesToStage.push(cargoLockRel);
-  }
-  if (changelogRel) {
-    filesToStage.push(changelogRel);
-  }
-  const allowedStageSet = new Set(filesToStage.map(normalizePosixPath));
+  if (shouldSyncCargoLock && cargoLockRel) filesToStage.push(cargoLockRel);
+  if (changelogRel) filesToStage.push(changelogRel);
 
   if (options.dryRun) {
     console.log(
@@ -434,101 +563,24 @@ export function runRelease(options: ReleaseOptions): void {
     return;
   }
 
-  const snapshots = captureFileSnapshots([
-    targets.packageJsonPath,
-    targets.tauriConfPath,
-    targets.cargoTomlPath,
-    shouldSyncCargoLock ? cargoLockPath : null,
-    changelogPath,
-  ]);
-
-  let staged = false;
-  try {
-    if (targets.packageJsonPath) {
-      const raw = readFileSync(targets.packageJsonPath, "utf8");
-      writeFileSync(
-        targets.packageJsonPath,
-        replaceJsonTopLevelVersion(raw, nextVersion),
-        "utf8",
-      );
-    }
-
-    if (targets.tauriConfPath) {
-      const raw = readFileSync(targets.tauriConfPath, "utf8");
-      writeFileSync(
-        targets.tauriConfPath,
-        replaceJsonTopLevelVersion(raw, nextVersion),
-        "utf8",
-      );
-    }
-
-    if (targets.cargoTomlPath) {
-      const raw = readFileSync(targets.cargoTomlPath, "utf8");
-      writeFileSync(
-        targets.cargoTomlPath,
-        replaceCargoTomlVersion(raw, nextVersion),
-        "utf8",
-      );
-    }
-
-    if (shouldSyncCargoLock && targets.cargoDir && targets.crateName) {
-      console.log(
-        `[release] Cargo.lock (${targets.crateName}) を同期しています...`,
-      );
-      runCmd(["cargo", "update", "-p", targets.crateName], {
-        cwd: targets.cargoDir,
-      });
-    }
-
-    if (changelogRel) {
-      console.log(`[release] ${changelogRel} を最新化しています...`);
-      generateChangelogFile({
-        cwd,
-        outputFile: changelogRel,
-        pendingReleaseTag: nextTag,
-      });
-    }
-
-    runPostBumpFormatAndCheck(cwd, targets, filesToStage, options.skipCheck);
-
-    const dirtyAfterPostBump = listDirtyWorkingTreePaths(cwd);
-    const unexpectedDirty = dirtyAfterPostBump.filter(
-      (filePath) => !allowedStageSet.has(filePath),
-    );
-    if (unexpectedDirty.length > 0) {
-      throw new Error(
-        `更新後の整形・検証でリリース対象外のファイルが変更されたため中断しました（対象ファイルはロールバックします、対象外ファイルは手動で確認してください）:\n${unexpectedDirty.join("\n")}`,
-      );
-    }
-
-    runCmd(["git", "add", "--", ...filesToStage], { cwd });
-    staged = true;
-    runCmd(["git", "commit", "-m", `Dev: バージョンを ${nextTag} へ更新`], {
-      cwd,
-    });
-  } catch (err) {
-    if (staged) {
-      unstageFilesQuietly(cwd, filesToStage);
-    }
-    try {
-      restoreFileSnapshots(snapshots);
-      console.error(
-        "[release] 処理中にエラーが発生したため、変更したファイルを元の状態へロールバックしました。",
-      );
-    } catch (rollbackErr) {
-      console.error(
-        `[release][警告] ロールバックに失敗しました: ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
-      );
-    }
-    throw err;
-  }
+  applyVersionBumpAndCommit({
+    cwd,
+    targets,
+    nextVersion,
+    nextTag,
+    shouldSyncCargoLock,
+    cargoLockPath,
+    changelogPath: safeChangelog?.absPath ?? null,
+    changelogRel,
+    filesToStage,
+    skipCheck: options.skipCheck,
+  });
   console.log(`[release] バージョン更新コミット ${nextTag} を作成しました。`);
 
   if (options.tag) {
     createAnnotatedTag(cwd, nextTag);
     console.log(`[release] 注釈付きタグ ${nextTag} を作成しました。`);
   }
-
   if (!options.noPush) {
     if (options.tag) {
       pushHeadAndTagAtomically(cwd, nextTag);

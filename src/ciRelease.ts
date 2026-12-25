@@ -25,27 +25,26 @@ import {
   REGISTRY_PUBLISHERS,
 } from "./ciReleaseRegistry.ts";
 import { parseCliArgs } from "./cliArgs.ts";
+import type {
+  CommandResult,
+  CommandRunner,
+  RegistryFetcher,
+} from "./processRunner.ts";
 import {
   defaultFetchRegistry,
   defaultRunCommand,
   runCheckedCommand,
-  type CommandResult,
-  type CommandRunner,
-  type RegistryFetcher,
 } from "./processRunner.ts";
 import { generateReleaseNotesFromGit } from "./releaseNotes.ts";
 import { assertSafeGitRef, parseSemver } from "./semver.ts";
+import type { DetectedVersionTargets } from "./versionFiles.ts";
 import {
   assertConsistentVersions,
   detectVersionTargets,
 } from "./versionFiles.ts";
 
-export {
-  assertStableVersion,
-  type CommandResult,
-  type CommandRunner,
-  type RegistryFetcher,
-};
+export { assertStableVersion };
+export type { CommandResult, CommandRunner, RegistryFetcher };
 
 /** プレリリース判定モード */
 export type PrereleaseMode = "auto" | "true" | "false";
@@ -231,6 +230,382 @@ function resolveCommitHash(
   return hash.length > 0 ? hash : null;
 }
 
+function executeFinalizeStep(params: {
+  options: CiReleaseOptions;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  runner: CommandRunner;
+  manifestVersion: string;
+  eventName: string;
+  githubRef: string;
+  prereleaseMode: PrereleaseMode;
+  deployTargetMode: DeployTargetMode;
+  outputPath: string | undefined;
+  dryRun: boolean;
+}): CiReleaseResult {
+  const releaseId = assertValidReleaseId(params.options.releaseId);
+  const rawTag =
+    (params.options.tag ?? "").trim() ||
+    (params.githubRef.startsWith("refs/tags/")
+      ? params.githubRef.slice("refs/tags/".length)
+      : `v${params.manifestVersion}`);
+  const tagName = assertSafeGitRef(rawTag, "タグ名");
+  const version = tagName.replace(/^v/, "");
+  parseSemver(version);
+  const isPrerelease = resolvePrereleaseFlag(
+    tagName,
+    version,
+    params.prereleaseMode,
+  );
+  const releaseUpdated = finalizeDraftRelease({
+    runner: params.runner,
+    cwd: params.cwd,
+    env: params.env,
+    releaseId,
+    tagName,
+    isPrerelease,
+    fixUpdaterJson: params.options.fixUpdaterJson === true,
+    dryRun: params.dryRun,
+  });
+  const deployTarget = resolveDeployTarget({
+    eventName: params.eventName,
+    githubRef: params.githubRef,
+    skipped: false,
+    isPrerelease,
+    version,
+    mode: params.deployTargetMode,
+  });
+  writeGithubOutputs(params.outputPath, {
+    skipped: false,
+    tag_name: tagName,
+    version,
+    is_prerelease: isPrerelease,
+    tag_created: false,
+    release_id: releaseId,
+    deploy_target: deployTarget,
+    should_publish_crates: false,
+  });
+  return {
+    skipped: false,
+    tagName,
+    version,
+    isPrerelease,
+    tagCreated: false,
+    releaseUpdated,
+    releaseId,
+    deployTarget,
+    npmPublished: false,
+    cratesPublished: false,
+    shouldPublishCrates: false,
+  };
+}
+
+function resolveReleaseTagTarget(params: {
+  runner: CommandRunner;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  manifestVersion: string;
+  eventName: string;
+  githubRef: string;
+  refName: string;
+  deployTargetMode: DeployTargetMode;
+  outputPath: string | undefined;
+}):
+  | { kind: "skipped"; result: CiReleaseResult }
+  | {
+      kind: "proceed";
+      tagName: string;
+      version: string;
+      shouldCreateTag: boolean;
+    } {
+  const {
+    runner,
+    cwd,
+    env,
+    manifestVersion,
+    eventName,
+    githubRef,
+    refName,
+    deployTargetMode,
+    outputPath,
+  } = params;
+
+  if (eventName === "push" && githubRef === "refs/heads/prime") {
+    const version = manifestVersion;
+    const tagName = assertSafeGitRef(`v${version}`, "タグ名");
+    if (!tagExists(runner, cwd, env, tagName)) {
+      return { kind: "proceed", tagName, version, shouldCreateTag: true };
+    }
+    const headCommit = resolveCommitHash(runner, cwd, env, "HEAD");
+    const tagCommit = resolveCommitHash(
+      runner,
+      cwd,
+      env,
+      `refs/tags/${tagName}^{commit}`,
+    );
+    const isSameTargetCommit =
+      headCommit !== null && tagCommit !== null && headCommit === tagCommit;
+    if (!isSameTargetCommit) {
+      const isPre = parseSemver(version).preTag !== null;
+      const deployTarget = resolveDeployTarget({
+        eventName,
+        githubRef,
+        skipped: true,
+        isPrerelease: isPre,
+        version,
+        mode: deployTargetMode,
+      });
+      console.log(
+        `[ci-release] タグ ${tagName} は過去コミットで作成済みのためリリース処理をスキップします。`,
+      );
+      writeGithubOutputs(outputPath, {
+        skipped: true,
+        tag_name: tagName,
+        version,
+        is_prerelease: isPre,
+        tag_created: false,
+        release_id: "",
+        deploy_target: deployTarget,
+        should_publish_crates: false,
+      });
+      return {
+        kind: "skipped",
+        result: {
+          skipped: true,
+          reason: `タグ ${tagName} が既に存在`,
+          tagName,
+          version,
+          isPrerelease: isPre,
+          tagCreated: false,
+          releaseUpdated: false,
+          releaseId: null,
+          deployTarget,
+          npmPublished: false,
+          cratesPublished: false,
+          shouldPublishCrates: false,
+        },
+      };
+    }
+    console.log(
+      `[ci-release] タグ ${tagName} は現在の HEAD に作成済みのため、タグ作成をスキップして未完了の公開処理を続行します。`,
+    );
+    return { kind: "proceed", tagName, version, shouldCreateTag: false };
+  }
+
+  if (eventName === "push") {
+    const resolvedTag =
+      refName ||
+      (githubRef.startsWith("refs/tags/")
+        ? githubRef.slice("refs/tags/".length)
+        : "");
+    if (!resolvedTag) {
+      throw new Error(
+        "push イベントから対象タグ名（GITHUB_REF_NAME / GITHUB_REF）を解決できませんでした",
+      );
+    }
+    const tagName = assertSafeGitRef(resolvedTag, "タグ名");
+    const version = tagName.replace(/^v/, "");
+    parseSemver(version);
+    return { kind: "proceed", tagName, version, shouldCreateTag: false };
+  }
+
+  if (githubRef.startsWith("refs/tags/")) {
+    const tagName = assertSafeGitRef(
+      githubRef.slice("refs/tags/".length),
+      "タグ名",
+    );
+    const version = tagName.replace(/^v/, "");
+    parseSemver(version);
+    return { kind: "proceed", tagName, version, shouldCreateTag: false };
+  }
+
+  const version = manifestVersion;
+  const tagName = assertSafeGitRef(`v${version}`, "タグ名");
+  return {
+    kind: "proceed",
+    tagName,
+    version,
+    shouldCreateTag: !tagExists(runner, cwd, env, tagName),
+  };
+}
+
+function createAndPushTagIfNeeded(params: {
+  shouldCreateTag: boolean;
+  dryRun: boolean;
+  runner: CommandRunner;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  tagName: string;
+}): boolean {
+  if (!params.shouldCreateTag) return false;
+  if (params.dryRun) {
+    console.log(
+      `[ci-release][dry-run] git tag -a ${params.tagName} -m "Release ${params.tagName}" && git push origin refs/tags/${params.tagName}`,
+    );
+    return false;
+  }
+  runCheckedCommand(
+    params.runner,
+    [
+      "git",
+      "-c",
+      "user.name=github-actions[bot]",
+      "-c",
+      "user.email=41898282+github-actions[bot]@users.noreply.github.com",
+      "tag",
+      "-a",
+      params.tagName,
+      "-m",
+      `Release ${params.tagName}`,
+    ],
+    { cwd: params.cwd, env: params.env },
+    `Git タグ作成 (${params.tagName})`,
+  );
+  runCheckedCommand(
+    params.runner,
+    ["git", "push", "origin", `refs/tags/${params.tagName}`],
+    { cwd: params.cwd, env: params.env },
+    `Git タグ push (${params.tagName})`,
+  );
+  console.log(
+    `[ci-release] 注釈付きタグ ${params.tagName} を作成・push しました。`,
+  );
+  return true;
+}
+
+async function publishStableRegistries(params: {
+  isPrerelease: boolean;
+  tagName: string;
+  options: CiReleaseOptions;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  targets: DetectedVersionTargets;
+  version: string;
+  dryRun: boolean;
+  runner: CommandRunner;
+  fetchRegistry: RegistryFetcher;
+}): Promise<{
+  npmPublished: boolean;
+  cratesPublished: boolean;
+  shouldPublishCrates: boolean;
+}> {
+  if (params.isPrerelease) {
+    if (params.options.npm || params.options.crates) {
+      console.log(
+        `[ci-release] プレリリース版 (${params.tagName}) のため、外部レジストリ（npm / crates.io）への公開をスキップします。`,
+      );
+    }
+    return {
+      npmPublished: false,
+      cratesPublished: false,
+      shouldPublishCrates: false,
+    };
+  }
+
+  let npmPublished = false;
+  let cratesPublished = false;
+  let shouldPublishCrates = false;
+  const publishCtx = {
+    cwd: params.cwd,
+    env: params.env,
+    targets: params.targets,
+    version: params.version,
+    dryRun: params.dryRun,
+    runner: params.runner,
+    fetchRegistry: params.fetchRegistry,
+  };
+  if (params.options.npm) {
+    const npmOutcome = await REGISTRY_PUBLISHERS.npm.publish(publishCtx);
+    npmPublished = npmOutcome.published;
+  }
+  if (params.options.crates) {
+    const cratesOutcome = await REGISTRY_PUBLISHERS.crates.publish(publishCtx);
+    cratesPublished = cratesOutcome.published;
+    shouldPublishCrates = cratesOutcome.shouldPublishExternally;
+  }
+  return { npmPublished, cratesPublished, shouldPublishCrates };
+}
+
+function publishGithubRelease(params: {
+  options: CiReleaseOptions;
+  runner: CommandRunner;
+  cwd: string;
+  env: Record<string, string | undefined>;
+  tagName: string;
+  releaseTitle: string;
+  isPrerelease: boolean;
+  dryRun: boolean;
+}): { releaseUpdated: boolean; releaseId: string | null } {
+  const rawNotes = params.options.generateNotes
+    ? params.options.generateNotes({ cwd: params.cwd, tag: params.tagName })
+    : generateReleaseNotesFromGit({ cwd: params.cwd, tag: params.tagName });
+  const notesBody =
+    rawNotes.trim().length > 0
+      ? `${rawNotes.trim()}\n`
+      : `Release ${params.tagName}\n`;
+
+  if (params.options.draft) {
+    const draftRes = createOrUpdateDraftRelease({
+      runner: params.runner,
+      cwd: params.cwd,
+      env: params.env,
+      tagName: params.tagName,
+      releaseTitle: params.releaseTitle,
+      notesBody,
+      isPrerelease: params.isPrerelease,
+      dryRun: params.dryRun,
+    });
+    return { releaseUpdated: draftRes.updated, releaseId: draftRes.releaseId };
+  }
+
+  const releaseUpdated = createOrEditRelease({
+    runner: params.runner,
+    cwd: params.cwd,
+    env: params.env,
+    tagName: params.tagName,
+    releaseTitle: params.releaseTitle,
+    notesBody,
+    isPrerelease: params.isPrerelease,
+    dryRun: params.dryRun,
+  });
+  return { releaseUpdated, releaseId: null };
+}
+
+async function runPublishCratesOnlyStep(params: {
+  cwd: string;
+  env: Record<string, string | undefined>;
+  targets: DetectedVersionTargets;
+  manifestVersion: string;
+  dryRun: boolean;
+  runner: CommandRunner;
+  fetchRegistry: RegistryFetcher;
+}): Promise<CiReleaseResult> {
+  const outcome = await executePublishCratesOnly({
+    cwd: params.cwd,
+    env: params.env,
+    targets: params.targets,
+    version: params.manifestVersion,
+    dryRun: params.dryRun,
+    runner: params.runner,
+    fetchRegistry: params.fetchRegistry,
+  });
+  const stableVersion = assertStableVersion(params.manifestVersion);
+  return {
+    skipped: outcome.skipped,
+    reason: outcome.reason,
+    tagName: `v${stableVersion}`,
+    version: stableVersion,
+    isPrerelease: false,
+    tagCreated: false,
+    releaseUpdated: false,
+    releaseId: null,
+    deployTarget: "none",
+    npmPublished: false,
+    cratesPublished: outcome.published,
+    shouldPublishCrates: false,
+  };
+}
+
 /**
  * 統合 CI リリース処理（タグ作成・GitHub Release 更新・npm / crates.io 公開判定および実行）
  */
@@ -249,8 +624,6 @@ export async function runCiRelease(
   if (options.draft && options.finalize) {
     throw new Error("--draft と --finalize は同時に指定できません");
   }
-
-  // Fail-Closed: Private 必須リポジトリはすべての処理に先立って検証する
   if (options.requirePrivate) {
     assertPrivateRepository({ runner, cwd, env });
   }
@@ -259,32 +632,16 @@ export async function runCiRelease(
   const manifestVersion = assertConsistentVersions(targets);
   parseSemver(manifestVersion);
 
-  // crates.io 専用公開ステップ（OIDC トークン発行直後に呼び出される）
   if (options.publishCratesOnly) {
-    const outcome = await executePublishCratesOnly({
+    return runPublishCratesOnlyStep({
       cwd,
       env,
       targets,
-      version: manifestVersion,
+      manifestVersion,
       dryRun,
       runner,
       fetchRegistry,
     });
-    const stableVersion = assertStableVersion(manifestVersion);
-    return {
-      skipped: outcome.skipped,
-      reason: outcome.reason,
-      tagName: `v${stableVersion}`,
-      version: stableVersion,
-      isPrerelease: false,
-      tagCreated: false,
-      releaseUpdated: false,
-      releaseId: null,
-      deployTarget: "none",
-      npmPublished: false,
-      cratesPublished: outcome.published,
-      shouldPublishCrates: false,
-    };
   }
 
   const eventName =
@@ -292,260 +649,72 @@ export async function runCiRelease(
   const githubRef = env.GITHUB_REF ?? "";
   const refName = env.GITHUB_REF_NAME ?? env.REF_NAME ?? "";
 
-  // Draft Release のアトミック公開ステップ（Tauri 等で全 OS アセット添付後に実行）
   if (options.finalize) {
-    const releaseId = assertValidReleaseId(options.releaseId);
-    const rawTag =
-      (options.tag ?? "").trim() ||
-      (githubRef.startsWith("refs/tags/")
-        ? githubRef.slice("refs/tags/".length)
-        : `v${manifestVersion}`);
-    const tagName = assertSafeGitRef(rawTag, "タグ名");
-    const version = tagName.replace(/^v/, "");
-    parseSemver(version);
-    const isPrerelease = resolvePrereleaseFlag(
-      tagName,
-      version,
-      prereleaseMode,
-    );
-    const releaseUpdated = finalizeDraftRelease({
-      runner,
+    return executeFinalizeStep({
+      options,
       cwd,
       env,
-      releaseId,
-      tagName,
-      isPrerelease,
-      fixUpdaterJson: options.fixUpdaterJson === true,
-      dryRun,
-    });
-    const deployTarget = resolveDeployTarget({
+      runner,
+      manifestVersion,
       eventName,
       githubRef,
-      skipped: false,
-      isPrerelease,
-      version,
-      mode: deployTargetMode,
+      prereleaseMode,
+      deployTargetMode,
+      outputPath,
+      dryRun,
     });
-    writeGithubOutputs(outputPath, {
-      skipped: false,
-      tag_name: tagName,
-      version,
-      is_prerelease: isPrerelease,
-      tag_created: false,
-      release_id: releaseId,
-      deploy_target: deployTarget,
-      should_publish_crates: false,
-    });
-    return {
-      skipped: false,
-      tagName,
-      version,
-      isPrerelease,
-      tagCreated: false,
-      releaseUpdated,
-      releaseId,
-      deployTarget,
-      npmPublished: false,
-      cratesPublished: false,
-      shouldPublishCrates: false,
-    };
   }
 
-  let tagName: string;
-  let version: string;
-  let shouldCreateTag = false;
-
-  if (eventName === "push" && githubRef === "refs/heads/prime") {
-    version = manifestVersion;
-    tagName = assertSafeGitRef(`v${version}`, "タグ名");
-    if (tagExists(runner, cwd, env, tagName)) {
-      const headCommit = resolveCommitHash(runner, cwd, env, "HEAD");
-      const tagCommit = resolveCommitHash(
-        runner,
-        cwd,
-        env,
-        `refs/tags/${tagName}^{commit}`,
-      );
-      const isSameTargetCommit =
-        headCommit !== null && tagCommit !== null && headCommit === tagCommit;
-      if (!isSameTargetCommit) {
-        const isPre = parseSemver(version).preTag !== null;
-        const deployTarget = resolveDeployTarget({
-          eventName,
-          githubRef,
-          skipped: true,
-          isPrerelease: isPre,
-          version,
-          mode: deployTargetMode,
-        });
-        console.log(
-          `[ci-release] タグ ${tagName} は過去コミットで作成済みのためリリース処理をスキップします。`,
-        );
-        writeGithubOutputs(outputPath, {
-          skipped: true,
-          tag_name: tagName,
-          version,
-          is_prerelease: isPre,
-          tag_created: false,
-          release_id: "",
-          deploy_target: deployTarget,
-          should_publish_crates: false,
-        });
-        return {
-          skipped: true,
-          reason: `タグ ${tagName} が既に存在`,
-          tagName,
-          version,
-          isPrerelease: isPre,
-          tagCreated: false,
-          releaseUpdated: false,
-          releaseId: null,
-          deployTarget,
-          npmPublished: false,
-          cratesPublished: false,
-          shouldPublishCrates: false,
-        };
-      }
-      console.log(
-        `[ci-release] タグ ${tagName} は現在の HEAD に作成済みのため、タグ作成をスキップして未完了の公開処理を続行します。`,
-      );
-      shouldCreateTag = false;
-    } else {
-      shouldCreateTag = true;
-    }
-  } else if (eventName === "push") {
-    const resolvedTag =
-      refName ||
-      (githubRef.startsWith("refs/tags/")
-        ? githubRef.slice("refs/tags/".length)
-        : "");
-    if (!resolvedTag) {
-      throw new Error(
-        "push イベントから対象タグ名（GITHUB_REF_NAME / GITHUB_REF）を解決できませんでした",
-      );
-    }
-    tagName = assertSafeGitRef(resolvedTag, "タグ名");
-    version = tagName.replace(/^v/, "");
-    parseSemver(version);
-  } else if (githubRef.startsWith("refs/tags/")) {
-    tagName = assertSafeGitRef(githubRef.slice("refs/tags/".length), "タグ名");
-    version = tagName.replace(/^v/, "");
-    parseSemver(version);
-  } else {
-    version = manifestVersion;
-    tagName = assertSafeGitRef(`v${version}`, "タグ名");
-    shouldCreateTag = !tagExists(runner, cwd, env, tagName);
+  const resolvedTarget = resolveReleaseTagTarget({
+    runner,
+    cwd,
+    env,
+    manifestVersion,
+    eventName,
+    githubRef,
+    refName,
+    deployTargetMode,
+    outputPath,
+  });
+  if (resolvedTarget.kind === "skipped") {
+    return resolvedTarget.result;
   }
 
-  // 第 1・第 2 防衛線: SemVer プレリリース版は --prerelease=false 指定時でも強制的にプレリリース扱いとする
+  const { tagName, version, shouldCreateTag } = resolvedTarget;
   const isPrerelease = resolvePrereleaseFlag(tagName, version, prereleaseMode);
   const releaseTitle = formatReleaseTitle(tagName, options.titlePrefix);
+  const tagCreated = createAndPushTagIfNeeded({
+    shouldCreateTag,
+    dryRun,
+    runner,
+    cwd,
+    env,
+    tagName,
+  });
 
-  let tagCreated = false;
-  if (shouldCreateTag) {
-    if (dryRun) {
-      console.log(
-        `[ci-release][dry-run] git tag -a ${tagName} -m "Release ${tagName}" && git push origin refs/tags/${tagName}`,
-      );
-    } else {
-      runCheckedCommand(
-        runner,
-        [
-          "git",
-          "-c",
-          "user.name=github-actions[bot]",
-          "-c",
-          "user.email=41898282+github-actions[bot]@users.noreply.github.com",
-          "tag",
-          "-a",
-          tagName,
-          "-m",
-          `Release ${tagName}`,
-        ],
-        { cwd, env },
-        `Git タグ作成 (${tagName})`,
-      );
-      runCheckedCommand(
-        runner,
-        ["git", "push", "origin", `refs/tags/${tagName}`],
-        { cwd, env },
-        `Git タグ push (${tagName})`,
-      );
-      tagCreated = true;
-      console.log(
-        `[ci-release] 注釈付きタグ ${tagName} を作成・push しました。`,
-      );
-    }
-  }
+  const { releaseUpdated, releaseId } = publishGithubRelease({
+    options,
+    runner,
+    cwd,
+    env,
+    tagName,
+    releaseTitle,
+    isPrerelease,
+    dryRun,
+  });
 
-  const rawNotes = options.generateNotes
-    ? options.generateNotes({ cwd, tag: tagName })
-    : generateReleaseNotesFromGit({ cwd, tag: tagName });
-  const notesBody =
-    rawNotes.trim().length > 0
-      ? `${rawNotes.trim()}\n`
-      : `Release ${tagName}\n`;
-
-  let releaseUpdated = false;
-  let releaseId: string | null = null;
-  if (options.draft) {
-    const draftRes = createOrUpdateDraftRelease({
-      runner,
-      cwd,
-      env,
-      tagName,
-      releaseTitle,
-      notesBody,
-      isPrerelease,
-      dryRun,
-    });
-    releaseId = draftRes.releaseId;
-    releaseUpdated = draftRes.updated;
-  } else {
-    releaseUpdated = createOrEditRelease({
-      runner,
-      cwd,
-      env,
-      tagName,
-      releaseTitle,
-      notesBody,
-      isPrerelease,
-      dryRun,
-    });
-  }
-
-  // 第 3 防衛線: 外部レジストリ公開は安定版かつ非プレリリース時のみ許可
-  let npmPublished = false;
-  let cratesPublished = false;
-  let shouldPublishCrates = false;
-
-  if (isPrerelease) {
-    if (options.npm || options.crates) {
-      console.log(
-        `[ci-release] プレリリース版 (${tagName}) のため、外部レジストリ（npm / crates.io）への公開をスキップします。`,
-      );
-    }
-  } else {
-    const publishCtx = {
-      cwd,
-      env,
-      targets,
-      version,
-      dryRun,
-      runner,
-      fetchRegistry,
-    };
-    if (options.npm) {
-      const npmOutcome = await REGISTRY_PUBLISHERS.npm.publish(publishCtx);
-      npmPublished = npmOutcome.published;
-    }
-    if (options.crates) {
-      const cratesOutcome =
-        await REGISTRY_PUBLISHERS.crates.publish(publishCtx);
-      cratesPublished = cratesOutcome.published;
-      shouldPublishCrates = cratesOutcome.shouldPublishExternally;
-    }
-  }
+  const regRes = await publishStableRegistries({
+    isPrerelease,
+    tagName,
+    options,
+    cwd,
+    env,
+    targets,
+    version,
+    dryRun,
+    runner,
+    fetchRegistry,
+  });
 
   const deployTarget = resolveDeployTarget({
     eventName,
@@ -564,7 +733,7 @@ export async function runCiRelease(
     tag_created: tagCreated,
     release_id: releaseId ?? "",
     deploy_target: deployTarget,
-    should_publish_crates: shouldPublishCrates,
+    should_publish_crates: regRes.shouldPublishCrates,
   });
 
   return {
@@ -576,9 +745,9 @@ export async function runCiRelease(
     releaseUpdated,
     releaseId,
     deployTarget,
-    npmPublished,
-    cratesPublished,
-    shouldPublishCrates,
+    npmPublished: regRes.npmPublished,
+    cratesPublished: regRes.cratesPublished,
+    shouldPublishCrates: regRes.shouldPublishCrates,
   };
 }
 

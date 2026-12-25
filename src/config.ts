@@ -57,10 +57,48 @@ export interface ChangelogConfig {
 export interface VerifyConfig {
   /** スキップする検証ルール ID の一覧 */
   skipRules?: string[];
-  /** 1 ファイルあたりの最大許容行数（既定: 800） */
+  /** 1 ファイルあたりの最大許容行数（既定: 0＝無制限、正の整数を指定した場合のみ上限検査） */
   maxFileLines?: number;
+  /** Svelte `<style>` ブロックの最大許容行数（既定: 0＝無制限、正の整数を指定した場合のみ上限検査） */
+  maxSvelteStyleLines?: number;
   /** 検証対象から除外する相対パス接頭辞の一覧 */
   ignorePaths?: string[];
+  /** 内部再エクスポート（バレル）を例外的に許可する相対パス一覧 */
+  allowInternalBarrels?: string[];
+}
+
+/** Bun ネイティブ Linter (`bun lint`) 向け設定 */
+export interface LintConfig {
+  /** 1 関数あたりの最大行数（コメント・空行除外、既定: 140） */
+  maxFunctionLines?: number;
+  /** 制御構文の最大ネスト深さ（既定: 4） */
+  maxDepth?: number;
+  /** 関数の最大位置引数数（既定: 4） */
+  maxParams?: number;
+  /** 循環的複雑度の上限（既定: 40） */
+  maxComplexity?: number;
+  /** 追加の除外 glob パターン一覧 */
+  ignorePatterns?: string[];
+  /** 個別ルールの追加・上書き設定 */
+  rules?: Record<string, unknown>;
+}
+
+/** 統合検証・整形 CLI (`ank-check` / `ank-fmt`) 向け設定 */
+export interface CheckConfig {
+  /** `bun lint` ステップをスキップするか */
+  skipLint?: boolean;
+  /** `knip` 未使用コード検査をスキップするか */
+  skipKnip?: boolean;
+  /** `ank-verify` 規約検査をスキップするか */
+  skipVerify?: boolean;
+  /** `bun fmt --check` 整形検査をスキップするか */
+  skipFormat?: boolean;
+  /** `cargo fmt` / `cargo clippy` 検査をスキップするか */
+  skipRust?: boolean;
+  /** `svelte-check --compiler-warnings` へ渡すフィルタ文字列 */
+  svelteCompilerWarnings?: string;
+  /** `svelte-check --tsgo` の明示有効／無効化（未指定時は `@typescript/native` 有無で自動判定） */
+  tsgo?: boolean;
 }
 
 /** `@ankred/toolkit-dev` のプロジェクト設定 */
@@ -70,6 +108,8 @@ export interface ToolkitDevConfig {
   releaseNotes?: ReleaseNotesConfig;
   changelog?: ChangelogConfig;
   verify?: VerifyConfig;
+  lint?: LintConfig;
+  check?: CheckConfig;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -114,6 +154,8 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
             td.changelog,
           ),
           verify: mergeConfigSection<VerifyConfig>(undefined, td.verify),
+          lint: mergeConfigSection<LintConfig>(undefined, td.lint),
+          check: mergeConfigSection<CheckConfig>(undefined, td.check),
         };
       }
     } catch {
@@ -148,6 +190,8 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
           merged.verify,
           fileConfig.verify,
         ),
+        lint: mergeConfigSection<LintConfig>(merged.lint, fileConfig.lint),
+        check: mergeConfigSection<CheckConfig>(merged.check, fileConfig.check),
       };
     }
   }

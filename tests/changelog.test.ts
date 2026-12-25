@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { ChangelogRelease } from "../src/changelog.ts";
 import {
-  type ChangelogRelease,
   classifyCommitSubject,
   collectGitChangelog,
   detectRepoUrlFromCargoToml,
@@ -413,4 +413,60 @@ describe("changelog: マージコミットに付いたタグの区切り", () =>
     const allHashes = ranges.flatMap((r) => r.commits.map((c) => c.hash));
     expect(allHashes).toEqual(["bbb2222", "aaa1111"]);
   });
+
+  test("350 件超の Dev コミットがあっても最古タグのユーザー向け履歴を保持し、limit は分類後件数へ適用する", () => {
+    const dir = createTempGitRepo();
+    try {
+      writeFileSync(path.join(dir, "README.md"), "init\n", "utf8");
+      runGitIn(dir, ["add", "README.md"]);
+      runGitIn(dir, ["commit", "-m", "Add: 最古タグの機能"]);
+      runGitIn(dir, ["tag", "v1.0.0"]);
+
+      const lines: string[] = [];
+      let mark = 1;
+      for (let i = 0; i < 360; i += 1) {
+        const msg = `Dev: 内部作業 ${i}`;
+        const content = `step ${i}\n`;
+        const contentBytes = Buffer.byteLength(content, "utf8");
+        const msgBytes = Buffer.byteLength(msg, "utf8");
+        lines.push("commit refs/heads/main");
+        lines.push(`mark :${mark}`);
+        lines.push(`committer Test <test@example.com> ${1700000000 + i} +0000`);
+        lines.push(`data ${msgBytes}`);
+        lines.push(msg);
+        if (i === 0) {
+          lines.push("from refs/heads/main^0");
+        }
+        lines.push("M 100644 inline dev.txt");
+        lines.push(`data ${contentBytes}`);
+        lines.push(content);
+        mark += 1;
+      }
+      const importProc = Bun.spawnSync(["git", "fast-import", "--quiet"], {
+        cwd: dir,
+        stdin: Buffer.from(`${lines.join("\n")}\n`, "utf8"),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (importProc.exitCode !== 0) {
+        throw new Error(new TextDecoder().decode(importProc.stderr));
+      }
+      runGitIn(dir, ["reset", "--hard", "HEAD"]);
+
+      const res = generateChangelogFile({
+        cwd: dir,
+        outputFile: "README/CHANGELOG.md",
+      });
+      const md = readFileSync(res.outputPath, "utf8");
+      expect(md).toContain("## [1.0.0]");
+      expect(md).toContain("最古タグの機能");
+
+      const filtered = collectGitChangelog({ cwd: dir, limit: 1 });
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0]?.version).toBe("v1.0.0");
+      expect(filtered[0]?.commits[0]?.summary).toBe("最古タグの機能");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
