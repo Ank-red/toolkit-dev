@@ -172,6 +172,12 @@ export function buildBunLintConfig(
         },
       },
       {
+        files: ["*.config.ts", "*.config.mjs", "*.config.js"],
+        rules: {
+          "max-lines-per-function": "off",
+        },
+      },
+      {
         files: ["tests/**/*.ts", "**/*.test.ts", "**/*.spec.ts"],
         rules: {
           "max-lines-per-function": "off",
