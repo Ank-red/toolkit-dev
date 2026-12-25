@@ -192,8 +192,7 @@ bunx @ankred/toolkit-dev@latest ci-release --crates --dry-run
 
 ## ドキュメント・変更履歴
 
-- 内部開発者向けガイド（ビルド・テスト・リリース運用）: [`README/DEVELOPMENT.md`](./README/DEVELOPMENT.md)
-- 固有コーディング規約: [`README/CODING_STANDARDS.md`](./README/CODING_STANDARDS.md)
+- 開発規約・構成・検証コマンド: [`AGENTS.md`](./AGENTS.md)
 - 更新履歴: [`README/CHANGELOG.md`](./README/CHANGELOG.md)
 
 ## ライセンス
