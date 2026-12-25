@@ -4,41 +4,42 @@
 
 ## 1. 戦区サマリー & レイヤー別モジュール一覧
 
-- 解析対象モジュール数: **28**
-- 総行数: **9,930** 行
+- 解析対象モジュール数: **29**
+- 総行数: **10,723** 行
 - 800 行超ファイル数: **0**
 - doc 未記載の公開要素数: **0**
 
 | レイヤー | ファイル                    | 行数 | 要約                                                                                                                       |
 | :------- | :-------------------------- | ---: | :------------------------------------------------------------------------------------------------------------------------- |
 | `root`   | `cli.ts`                    |   85 | ANKRED 共通開発ツールキット統合 CLI ルーター (`ank-dev`)                                                                   |
-| `root`   | `index.ts`                  |  190 | —                                                                                                                          |
-| `src`    | `src/architecture.ts`       |  729 | リポジトリ構成・公開 API 仕様書自動生成 CLI (`ank-architecture` / `ank-dev architecture`)                                  |
+| `root`   | `index.ts`                  |  202 | —                                                                                                                          |
+| `src`    | `src/architecture.ts`       |  732 | リポジトリ構成・公開 API 仕様書自動生成 CLI (`ank-architecture` / `ank-dev architecture`)                                  |
 | `src`    | `src/architectureFormat.ts` |  183 | `ank-architecture` 向けの Markdown 整形・エスケープ・Mermaid 生成ヘルパー                                                  |
-| `src`    | `src/buildExports.ts`       |  490 | Node.js / Bun 互換 ESM サブパス出力ビルダー (`dist/vite.js`, `dist/readme.js` + `.d.ts`)                                   |
+| `src`    | `src/buildExports.ts`       |  553 | Node.js / Bun 互換 ESM サブパス出力ビルダー (`dist/vite.js`, `dist/readme.js` + `.d.ts`)                                   |
 | `src`    | `src/changelog.ts`          |  333 | ANKRED 共通バージョン履歴・CHANGELOG 生成ツール (`ank-changelog`)                                                          |
 | `src`    | `src/ciRelease.ts`          |  711 | ANKRED 共通 CI リリース・外部レジストリ公開エンジン (`ank-ci-release` / `ank-dev ci-release`)                              |
 | `src`    | `src/ciReleaseGithub.ts`    |  456 | CI リリース向け GitHub API / GitHub Release 操作ヘルパー                                                                   |
 | `src`    | `src/ciReleaseRegistry.ts`  |  299 | CI リリース向け外部レジストリ（npm / crates.io）検証・公開ハンドラ                                                         |
 | `src`    | `src/cliArgs.ts`            |  200 | 全 CLI ツール共通の厳格な引数パーサ                                                                                        |
-| `src`    | `src/commitHistory.ts`      |  498 | コミット履歴の分類とタグ単位の範囲収集（`changelog.ts` / `vite.ts` 共通のコア層）                                          |
+| `src`    | `src/commitHistory.ts`      |  502 | コミット履歴の分類とタグ単位の範囲収集（`changelog.ts` / `vite.ts` 共通のコア層）                                          |
 | `src`    | `src/config.ts`             |  141 | —                                                                                                                          |
 | `src`    | `src/context.ts`            |  511 | ANKRED 共通 AI コンテキスト用 Markdown 集約ツール (`ank-context`)                                                          |
 | `src`    | `src/crypto.ts`             |  328 | Web Crypto / 標準 API ベース暗号・エンコードヘルパー (`@ankred/toolkit-dev/crypto`)                                        |
 | `src`    | `src/fileSnapshot.ts`       |  112 | 途中失敗時のロールバック用ファイルスナップショット取得・復元モジュール                                                     |
 | `src`    | `src/packageVerify.ts`      |  388 | パッケージ公開物・`dist/` 同期・`package.json` 整合検証ヘルパー (`@ankred/toolkit-dev/packageVerify`)                      |
 | `src`    | `src/processRunner.ts`      |  103 | 外部プロセス実行・レジストリ HTTP 照会の共通ラッパ                                                                         |
-| `src`    | `src/readme.ts`             |  545 | ルート `README.md` の安全 HTML 変換・目次抽出ヘルパー (`@ankred/toolkit-dev/readme`)                                       |
-| `src`    | `src/readmeInline.ts`       |  662 | README 安全変換のインライン解析・URL サニタイズ・見出しID生成ヘルパー                                                      |
+| `src`    | `src/readme.ts`             |  546 | ルート `README.md` の安全 HTML 変換・目次抽出ヘルパー (`@ankred/toolkit-dev/readme`)                                       |
+| `src`    | `src/readmeInline.ts`       |  669 | README 安全変換のインライン解析・URL サニタイズ・見出しID生成ヘルパー                                                      |
 | `src`    | `src/release.ts`            |  625 | ANKRED 共通 SemVer リリース自動化ツール (`ank-release`)                                                                    |
 | `src`    | `src/releaseGit.ts`         |  307 | `ank-release` 向けの Git 検査・タグ検証・原子的 push・完了メッセージ組み立てヘルパー                                       |
 | `src`    | `src/releaseNotes.ts`       |  334 | ANKRED 共通リリースノート生成ツール (`ank-release-notes`)                                                                  |
 | `src`    | `src/sanitizeCss.ts`        |  178 | カスタム CSS サニタイザ (`@ankred/toolkit-dev/sanitizeCss`)                                                                |
 | `src`    | `src/security.ts`           |  394 | 共通セキュリティ検証ヘルパー (`@ankred/toolkit-dev/security`)                                                              |
 | `src`    | `src/semver.ts`             |  281 | SemVer パース・比較・プレリリース識別子検証・安全な Git 参照／パス検証ユーティリティ                                       |
+| `src`    | `src/svelteExports.ts`      |  523 | Svelte 5 / TypeScript ライブラリ向け共通 `dist/` パッケージビルダー (`@ankred/toolkit-dev/svelteExports`)                  |
 | `src`    | `src/testing.ts`            |  218 | 共通ユニットテスト支援ヘルパー (`@ankred/toolkit-dev/testing`)                                                             |
 | `src`    | `src/versionFiles.ts`       |  420 | バージョン管理ファイル（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）の検出・整合検証・置換 |
-| `src`    | `src/vite.ts`               |  209 | Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)                                    |
+| `src`    | `src/vite.ts`               |  389 | Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)                                    |
 
 ## 2. モジュール依存関係図
 
@@ -71,6 +72,7 @@ flowchart LR
   n_src_sanitizeCss_ts["src/sanitizeCss.ts"]
   n_src_security_ts["src/security.ts"]
   n_src_semver_ts["src/semver.ts"]
+  n_src_svelteExports_ts["src/svelteExports.ts"]
   n_src_testing_ts["src/testing.ts"]
   n_src_versionFiles_ts["src/versionFiles.ts"]
   n_src_vite_ts["src/vite.ts"]
@@ -94,6 +96,7 @@ flowchart LR
   n_index_ts --> n_src_sanitizeCss_ts
   n_index_ts --> n_src_security_ts
   n_index_ts --> n_src_semver_ts
+  n_index_ts --> n_src_svelteExports_ts
   n_index_ts --> n_src_testing_ts
   n_index_ts --> n_src_vite_ts
   n_src_architecture_ts --> n_src_architectureFormat_ts
@@ -153,6 +156,8 @@ flowchart LR
 | `interface` | `SanitizeReadmeUrlOptions`      | `src/buildExports.ts`       | `sanitizeReadmeUrl` のオプション                                            |
 | `interface` | `AppMeta`                       | `src/buildExports.ts`       | 指定ディレクトリ配下の `README.md` を安全に読み込み、HTML と TOC へ変換する |
 | `interface` | `CreateAppDefinesOptions`       | `src/buildExports.ts`       | `createAppDefines` の入力オプション                                         |
+| `interface` | `ReadmeAssetsPluginOptions`     | `src/buildExports.ts`       | `readmeAssetsPlugin` の設定オプション                                       |
+| `interface` | `ViteCompatiblePlugin`          | `src/buildExports.ts`       | Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避）          |
 | `interface` | `Pbkdf2DeriveOptions`           | `src/buildExports.ts`       | PBKDF2 鍵導出オプション                                                     |
 | `interface` | `AesGcmEncryptedPayload`        | `src/buildExports.ts`       | AES-256-GCM 暗号化結果ペイロード（Base64URL エンコード文字列）              |
 | `interface` | `AesGcmOptions`                 | `src/buildExports.ts`       | AES-256-GCM 暗号化・復号オプション                                          |
@@ -220,6 +225,10 @@ flowchart LR
 | `interface` | `SanitizeCssReport`             | `src/sanitizeCss.ts`        | `inspectCustomCss` の診断結果                                               |
 | `interface` | `ParsedVersion`                 | `src/semver.ts`             | パース済み SemVer 構造                                                      |
 | `type`      | `BumpCommand`                   | `src/semver.ts`             | サポートするリリースサブコマンド                                            |
+| `interface` | `SvelteCompilerLike`            | `src/svelteExports.ts`      | 注入された `svelte/compiler` 互換インタフェース                             |
+| `interface` | `SvelteComponentExportSpec`     | `src/svelteExports.ts`      | 公開 Svelte コンポーネントの型定義生成仕様                                  |
+| `interface` | `SvelteLibraryExportsConfig`    | `src/svelteExports.ts`      | `buildSvelteLibraryExports` の構成設定                                      |
+| `interface` | `BuildSvelteExportsOptions`     | `src/svelteExports.ts`      | `buildSvelteLibraryExports` の実行オプション                                |
 | `interface` | `TempDirTracker`                | `src/testing.ts`            | 一時ディレクトリ追跡・自動清掃ヘルパー                                      |
 | `type`      | `FetchMockHandler`              | `src/testing.ts`            | `mockFetchSequence` の各ステップハンドラ型                                  |
 | `interface` | `RecordedFetchCall`             | `src/testing.ts`            | 記録された `fetch` 呼び出し情報                                             |
@@ -227,6 +236,8 @@ flowchart LR
 | `interface` | `DetectedVersionTargets`        | `src/versionFiles.ts`       | プロジェクト内で検出されたバージョン管理対象ファイル                        |
 | `interface` | `AppMeta`                       | `src/vite.ts`               | 正規化済みアプリメタ情報                                                    |
 | `interface` | `CreateAppDefinesOptions`       | `src/vite.ts`               | `createAppDefines` の入力オプション                                         |
+| `interface` | `ReadmeAssetsPluginOptions`     | `src/vite.ts`               | `readmeAssetsPlugin` の設定オプション                                       |
+| `interface` | `ViteCompatiblePlugin`          | `src/vite.ts`               | Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避）          |
 
 ## 4. 公開関数・Tauri コマンド仕様一覧
 
@@ -349,6 +360,7 @@ flowchart LR
 | `function` | `export function computeNextVersion( current: string, command: BumpCommand, preTagOverride?: string, options:`                                                   | `src/semver.ts`             | 現在バージョンとコマンドから次の SemVer バージョンを算出する                                                                 |
 | `function` | `export function assertSafeGitRef(ref: string, label = "Git 参照"): string`                                                                                      | `src/semver.ts`             | Git 参照名（タグ・ブランチ・コミットハッシュ等）がオプション注入や不正構文を含まないことを検証する                           |
 | `function` | `export function resolveSafeRepoPath( cwd: string, relPath: string, label = "パス", ): string`                                                                   | `src/semver.ts`             | リポジトリルート配下に収まる安全な相対パスであることを検証し、解決済み絶対パスを返す                                         |
+| `function` | `export async function buildSvelteLibraryExports( config: SvelteLibraryExportsConfig, options: BuildSvelteExportsOptions =`                                      | `src/svelteExports.ts`      | Svelte 5 / TS ライブラリ `src/` から公開用 `dist/` を一時領域で生成・検証し、成功時のみアトミック差し替えする                |
 | `function` | `export function createTempDirTracker(): TempDirTracker`                                                                                                         | `src/testing.ts`            | 作成した一時ディレクトリを一括で削除できるトラッカーを生成する                                                               |
 | `function` | `export async function withTempDir<T>( prefix: string, fn: (dir: string) => T \| Promise<T>, ): Promise<T>`                                                      | `src/testing.ts`            | 一時ディレクトリを作成してコールバックを実行し、完了／例外時に必ず削除する                                                   |
 | `function` | `export function createProxyTrapMock<T extends object>(target: T): T`                                                                                            | `src/testing.ts`            | Svelte 5 の `$state` Proxy と同様に、`structuredClone()` 実行時に `DataCloneError` を送出する                                |
@@ -364,6 +376,7 @@ flowchart LR
 | `function` | `export function resolveCargoLockPath( cwd: string, cargoDir: string \| null, ): string \| null`                                                                 | `src/versionFiles.ts`       | Cargo.lock の場所を解決する（`cargoDir/Cargo.lock` 優先、無ければ Cargo Workspace ルート `cwd/Cargo.lock` へフォールバック） |
 | `function` | `export function extractAppMeta( packageJson: Record<string, unknown>, overrides: Partial<AppMeta> =`                                                            | `src/vite.ts`               | `package.json` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する                                                      |
 | `function` | `export function createAppDefines( options: CreateAppDefinesOptions, ): Record<string, string>`                                                                  | `src/vite.ts`               | Vite の `define` オプションへそのまま展開できる `__APP_*__` 定数マップを生成する                                             |
+| `function` | `export function readmeAssetsPlugin( options: string \| ReadmeAssetsPluginOptions =`                                                                             | `src/vite.ts`               | `README/img/` 配下の画像アセットを開発・プレビューサーバー配信およびビルド出力へ同梱する Vite プラグイン                     |
 
 ## 5. 品質メトリクス
 
