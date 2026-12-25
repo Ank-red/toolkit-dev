@@ -87,6 +87,69 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "oxc",
         "import",
       ]);
+      const overrides = lintCfg.overrides as Array<{
+        files: string[];
+        rules: Record<string, unknown>;
+      }>;
+      const testOverride = overrides.find((o) =>
+        o.files.includes("tests/**/*.ts"),
+      );
+      expect(testOverride?.rules["typescript/no-base-to-string"]).toBe("off");
+      expect(testOverride?.rules["unicorn/no-useless-spread"]).toBe("off");
+    });
+  });
+
+  test("runCheck が Astro プロジェクトで astro-check と既定の svelteCompilerWarnings を適用する", async () => {
+    await withTempDir("ank-check-astro-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      writeFileSync(path.join(dir, "AGENTS.md"), "# AGENTS\n", "utf8");
+      writeFileSync(path.join(dir, "README.md"), "# Demo\n", "utf8");
+      writeFileSync(
+        path.join(dir, "LICENSE"),
+        "GNU GENERAL PUBLIC LICENSE\n",
+        "utf8",
+      );
+      writeFileSync(path.join(dir, "tsconfig.json"), "{}\n", "utf8");
+      writeFileSync(
+        path.join(dir, "package.json"),
+        JSON.stringify({
+          name: "demo-astro-app",
+          version: "1.0.0",
+          license: "GPL-3.0-only",
+          scripts: { check: "ank-check" },
+          devDependencies: {
+            "@astrojs/check": "^0.9.12",
+            "svelte-check": "^4.8.0",
+          },
+        }),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src", "index.ts"),
+        "/** 値 */\nexport const v = 1;\n",
+        "utf8",
+      );
+
+      const recordedCmds: string[][] = [];
+      const runner = (cmd: string[]) => {
+        recordedCmds.push(cmd);
+        return { exitCode: 0, stdout: "", stderr: "" };
+      };
+
+      const res = runCheck({ dir, runCommand: runner });
+      expect(res.executedSteps).toEqual([
+        "astro-check",
+        "svelte-check",
+        "bun-check",
+        "bun-lint",
+        "bun-fmt-check",
+        "ank-verify",
+      ]);
+      expect(recordedCmds[0]).toEqual(["bun", "--bun", "astro", "check"]);
+      expect(recordedCmds[1]).toContain("--compiler-warnings");
+      expect(recordedCmds[1]).toContain(
+        "class_directive_deprecated:ignore,const_tag_deprecated:ignore",
+      );
     });
   });
 

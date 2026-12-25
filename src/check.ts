@@ -121,15 +121,22 @@ function getPackageScript(
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
 }
 
+const DEFAULT_SVELTE_COMPILER_WARNINGS =
+  "class_directive_deprecated:ignore,const_tag_deprecated:ignore";
+
 function extractCompilerWarningsFromCheckScript(
   pkg: Record<string, unknown> | null,
 ): string | undefined {
-  const checkScript = getPackageScript(pkg, "check");
-  if (!checkScript) return undefined;
-  const match = /--compiler-warnings\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(
-    checkScript,
-  );
-  return match?.[1] ?? match?.[2] ?? match?.[3];
+  for (const scriptName of ["check", "check:svelte"]) {
+    const script = getPackageScript(pkg, scriptName);
+    if (!script) continue;
+    const match = /--compiler-warnings\s+(?:"([^"]+)"|'([^']+)'|(\S+))/.exec(
+      script,
+    );
+    const value = match?.[1] ?? match?.[2] ?? match?.[3];
+    if (value !== undefined) return value;
+  }
+  return undefined;
 }
 
 function hasLintableJsTsFiles(rootDir: string, currentDir = rootDir): boolean {
@@ -191,6 +198,16 @@ function runSvelteAndTsChecks(
   checkCfg: ReturnType<typeof loadToolkitDevConfig>["check"],
 ): void {
   const { runner, rootDir, pkg, executedSteps } = ctx;
+  if (hasPackageDependency(pkg, "@astrojs/check")) {
+    executedSteps.push("astro-check");
+    executeStepCommand(runner, rootDir, "astro-check", [
+      "bun",
+      "--bun",
+      "astro",
+      "check",
+    ]);
+  }
+
   if (hasPackageDependency(pkg, "svelte-check")) {
     rmSync(path.join(rootDir, ".svelte-check"), {
       recursive: true,
@@ -200,7 +217,8 @@ function runSvelteAndTsChecks(
       checkCfg?.tsgo ?? hasPackageDependency(pkg, "@typescript/native");
     const warnings =
       checkCfg?.svelteCompilerWarnings ??
-      extractCompilerWarningsFromCheckScript(pkg);
+      extractCompilerWarningsFromCheckScript(pkg) ??
+      DEFAULT_SVELTE_COMPILER_WARNINGS;
     const args = [
       "bun",
       "--bun",
@@ -210,7 +228,7 @@ function runSvelteAndTsChecks(
     ];
     if (useTsgo) args.push("--tsgo");
     args.push("--fail-on-warnings");
-    if (warnings) {
+    if (warnings.length > 0) {
       args.push("--compiler-warnings", warnings);
     }
     executedSteps.push("svelte-check");

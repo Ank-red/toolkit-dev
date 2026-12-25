@@ -184,6 +184,8 @@ export function buildBunLintConfig(
           complexity: "off",
           "max-depth": ["error", { max: Math.max(5, maxDepth + 1) }],
           "typescript/max-params": "off",
+          "typescript/no-base-to-string": "off",
+          "unicorn/no-useless-spread": "off",
         },
       },
     ],
