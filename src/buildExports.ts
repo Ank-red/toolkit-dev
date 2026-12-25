@@ -9,6 +9,7 @@
  */
 
 import {
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -449,9 +450,8 @@ export async function buildNodeCompatibleExports(
   const shouldWrite = options.write ?? true;
   const shouldFormat = options.format ?? true;
 
-  const targetDir = shouldWrite
-    ? path.resolve(root, "dist")
-    : mkdtempSync(path.join(tmpdir(), "toolkit-dev-exports-"));
+  // ルート bunfig.toml の dist*/** 除外を受けないよう、常に一時領域で生成・整形し、成功時のみ dist/ へ反映する
+  const targetDir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-exports-"));
 
   try {
     mkdirSync(targetDir, { recursive: true });
@@ -528,11 +528,16 @@ export async function buildNodeCompatibleExports(
         "utf8",
       ).replace(/\r\n/g, "\n");
     }
+
+    if (shouldWrite) {
+      const distDir = path.resolve(root, "dist");
+      rmSync(distDir, { recursive: true, force: true });
+      cpSync(targetDir, distDir, { recursive: true });
+    }
+
     return outputs;
   } finally {
-    if (!shouldWrite) {
-      rmSync(targetDir, { recursive: true, force: true });
-    }
+    rmSync(targetDir, { recursive: true, force: true });
   }
 }
 

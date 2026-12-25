@@ -1,0 +1,2 @@
+[fmt]
+ignorePatterns = ["node_modules/**", "dist*/**", "README/CHANGELOG.md"]

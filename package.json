@@ -91,7 +91,7 @@
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
-    "check": "bun run build:exports && bun check --no-script && bun fmt",
+    "check": "bun run build:exports && bun check --no-script && bunx knip && bun fmt",
     "test": "bun test",
     "changelog": "bun run ./src/changelog.ts",
     "release": "bun run ./src/release.ts"
@@ -102,6 +102,7 @@
     }
   },
   "devDependencies": {
-    "@types/bun": "^1.5.0"
+    "@types/bun": "^1.5.0",
+    "knip": "^6.58.0"
   }
 }
