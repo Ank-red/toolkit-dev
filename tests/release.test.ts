@@ -464,11 +464,11 @@ describe("release: Git 統合回帰テスト", () => {
   });
 });
 
-describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
-  test("bun fmt コマンド生成に --no-script が含まれない（check 無し／有り両対応）", () => {
+describe("release: buildPostBumpSteps (--no-script 強制検証)", () => {
+  test("scripts.fmt 定義時の誤再帰を防ぐため bun fmt に --no-script を付与する", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-postbump-"));
     try {
-      // 1. check が無い場合: bun fmt のみ実行され --no-script が付かない
+      // 1. check が無い場合: bun fmt --no-script のみ実行される
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify({ name: "no-check-ci", version: "1.0.0" }, null, 2),
@@ -483,13 +483,17 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
       );
 
       expect(stepsWithoutCheckCi.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "--", "package.json", "README/CHANGELOG.md"],
+        [
+          "bun",
+          "fmt",
+          "--no-script",
+          "--",
+          "package.json",
+          "README/CHANGELOG.md",
+        ],
       ]);
-      for (const step of stepsWithoutCheckCi) {
-        expect(step.cmd).not.toContain("--no-script");
-      }
 
-      // 2. skipCheck: true の場合は bun fmt のみ実行され --no-script が付かない
+      // 2. skipCheck: true の場合は bun fmt --no-script のみ実行される
       const stepsSkipCheck = buildPostBumpSteps(
         dir,
         targets,
@@ -497,18 +501,17 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
         true,
       );
       expect(stepsSkipCheck.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "--", "package.json"],
+        ["bun", "fmt", "--no-script", "--", "package.json"],
       ]);
-      expect(stepsSkipCheck[0]?.cmd).not.toContain("--no-script");
 
-      // 3. check がある場合は bun fmt 後に bun run check が生成され --no-script が付かない
+      // 3. check がある場合は bun fmt --no-script 後に bun run check が生成される
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify(
           {
             name: "with-check-ci",
             version: "1.0.0",
-            scripts: { check: "bun check --no-script && bun fmt" },
+            scripts: { fmt: "ank-fmt", check: "ank-check" },
           },
           null,
           2,
@@ -522,12 +525,9 @@ describe("release: buildPostBumpSteps (--no-script 不包含検証)", () => {
         false,
       );
       expect(stepsWithCheckCi.map((s) => s.cmd)).toEqual([
-        ["bun", "fmt", "--", "package.json"],
+        ["bun", "fmt", "--no-script", "--", "package.json"],
         ["bun", "run", "check"],
       ]);
-      for (const step of stepsWithCheckCi) {
-        expect(step.cmd).not.toContain("--no-script");
-      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

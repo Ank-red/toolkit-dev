@@ -211,11 +211,14 @@ export async function buildSvelteLibraryExports(
 
     const emittedFiles = collectAllFilesRecursive(outDir);
     if (shouldFormat && emittedFiles.length > 0) {
-      const fmtProc = Bun.spawnSync(["bun", "fmt", "--", ...emittedFiles], {
-        cwd: outDir,
-        stdout: "pipe",
-        stderr: "pipe",
-      });
+      const fmtProc = Bun.spawnSync(
+        ["bun", "fmt", "--no-script", "--", ...emittedFiles],
+        {
+          cwd: outDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
       if (fmtProc.exitCode !== 0) {
         const stderr = new TextDecoder().decode(fmtProc.stderr).trim();
         throw new Error(

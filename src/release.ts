@@ -208,7 +208,7 @@ export function buildPostBumpSteps(
   );
   if (fmtTargets.length > 0) {
     steps.push({
-      cmd: ["bun", "fmt", "--", ...fmtTargets],
+      cmd: ["bun", "fmt", "--no-script", "--", ...fmtTargets],
       cwd,
       description: `更新ファイルのフォーマットを整形しています (${fmtTargets.join(", ")})...`,
     });

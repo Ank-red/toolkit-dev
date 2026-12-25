@@ -860,7 +860,7 @@ export async function buildNodeCompatibleExports(
 
     if (shouldFormat) {
       const fmtProc = Bun.spawnSync(
-        ["bun", "fmt", "--", ...EXPORT_ARTIFACT_FILES],
+        ["bun", "fmt", "--no-script", "--", ...EXPORT_ARTIFACT_FILES],
         {
           cwd: targetDir,
           stdout: "pipe",
