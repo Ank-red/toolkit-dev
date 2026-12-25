@@ -154,7 +154,7 @@ function parseIpv6Groups(rawAddress) {
   if (!head || !tail || head.length + tail.length > 7) {
     return null;
   }
-  const zeros = new Array(8 - head.length - tail.length).fill(0);
+  const zeros = Array.from({ length: 8 - head.length - tail.length }, () => 0);
   return [...head, ...zeros, ...tail];
 }
 function isDisallowedIpv6(address) {

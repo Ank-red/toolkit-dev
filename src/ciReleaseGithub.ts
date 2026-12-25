@@ -5,7 +5,8 @@
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { runCheckedCommand, type CommandRunner } from "./processRunner.ts";
+import type { CommandRunner } from "./processRunner.ts";
+import { runCheckedCommand } from "./processRunner.ts";
 
 /** GitHub 操作共通パラメータ */
 export interface GithubActionContext {
@@ -155,7 +156,10 @@ function fixUpdaterLatestJson(params: FixUpdaterJsonParams): void {
   const targetAsset = Array.isArray(assets)
     ? assets.find((a) => a && a.name === "latest.json")
     : undefined;
-  if (!targetAsset || targetAsset.id == null) {
+  if (
+    !targetAsset ||
+    (typeof targetAsset.id !== "number" && typeof targetAsset.id !== "string")
+  ) {
     throw new Error(
       `latest.json が下書きリリース (release_id=${params.releaseId}) に見つかりません`,
     );

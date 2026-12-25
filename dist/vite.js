@@ -677,6 +677,164 @@ function findInlineClosingDelimiter(text, startIdx, delim) {
 function isWordChar(ch) {
   return Boolean(ch && /[0-9A-Za-z_]/.test(ch));
 }
+function renderInlineCodeSpan(text, startIdx) {
+  let tickEnd = startIdx;
+  while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
+  const ticks = text.slice(startIdx, tickEnd);
+  let searchFrom = tickEnd;
+  let closeIdx = -1;
+  while (searchFrom < text.length) {
+    const candidate = text.indexOf(ticks, searchFrom);
+    if (candidate === -1) break;
+    const beforeOk = candidate === 0 || text[candidate - 1] !== "`";
+    const afterOk =
+      candidate + ticks.length >= text.length ||
+      text[candidate + ticks.length] !== "`";
+    if (beforeOk && afterOk) {
+      closeIdx = candidate;
+      break;
+    }
+    searchFrom = candidate + 1;
+  }
+  if (closeIdx === -1) {
+    return { html: escapeHtml(ticks), nextIdx: tickEnd };
+  }
+  let code = text.slice(tickEnd, closeIdx);
+  if (
+    code.length >= 2 &&
+    code.startsWith(" ") &&
+    code.endsWith(" ") &&
+    code.trim().length > 0
+  ) {
+    code = code.slice(1, -1);
+  }
+  return {
+    html: `<code>${escapeHtml(code)}</code>`,
+    nextIdx: closeIdx + ticks.length,
+  };
+}
+function tryRenderInlineImage(text, startIdx, options) {
+  if (text[startIdx] !== "!" || text[startIdx + 1] !== "[") return null;
+  const closeBracket = findMatchingBracket(text, startIdx + 1);
+  if (closeBracket === -1 || text[closeBracket + 1] !== "(") return null;
+  const dest = parseLinkDestination(text, closeBracket + 1);
+  if (!dest) return null;
+  const alt = text.slice(startIdx + 2, closeBracket);
+  const safeSrc = sanitizeReadmeUrl(dest.url, {
+    allowRelative: true,
+    imageBaseUrl: options.imageBaseUrl,
+  });
+  if (safeSrc === null) {
+    return {
+      html: `<span class="readme-blocked-image">${escapeHtml(alt)}</span>`,
+      nextIdx: dest.endIdx + 1,
+    };
+  }
+  const titleAttr = dest.title ? ` title="${escapeHtml(dest.title)}"` : "";
+  return {
+    html: `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy"${titleAttr} />`,
+    nextIdx: dest.endIdx + 1,
+  };
+}
+function tryRenderInlineLink(text, startIdx, options, depth) {
+  if (text[startIdx] === "[") {
+    const closeBracket = findMatchingBracket(text, startIdx);
+    if (closeBracket === -1 || text[closeBracket + 1] !== "(") return null;
+    const dest = parseLinkDestination(text, closeBracket + 1);
+    if (!dest) return null;
+    const label = text.slice(startIdx + 1, closeBracket);
+    const renderedLabel = renderInline(label, options, depth + 1);
+    const safeHref = sanitizeReadmeUrl(dest.url, {
+      allowRelative: true,
+      ...(options.linkBaseUrl !== undefined
+        ? { imageBaseUrl: options.linkBaseUrl }
+        : {}),
+    });
+    if (safeHref === null) {
+      return {
+        html: `<span class="readme-blocked-link">${renderedLabel}</span>`,
+        nextIdx: dest.endIdx + 1,
+      };
+    }
+    const isExternal = /^https?:\/\//i.test(safeHref);
+    const relAttrs = isExternal
+      ? ' target="_blank" rel="noopener noreferrer"'
+      : "";
+    const titleAttr = dest.title ? ` title="${escapeHtml(dest.title)}"` : "";
+    return {
+      html: `<a href="${escapeHtml(safeHref)}"${relAttrs}${titleAttr}>${renderedLabel}</a>`,
+      nextIdx: dest.endIdx + 1,
+    };
+  }
+  if (text[startIdx] === "<") {
+    const closeAngle = text.indexOf(">", startIdx + 1);
+    if (closeAngle === -1) return null;
+    const candidate = text.slice(startIdx + 1, closeAngle);
+    if (!/^https?:\/\/[^\s<>]+$/i.test(candidate)) return null;
+    const safeHref = sanitizeReadmeUrl(candidate, { allowRelative: false });
+    if (!safeHref) return null;
+    return {
+      html: `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeHref)}</a>`,
+      nextIdx: closeAngle + 1,
+    };
+  }
+  return null;
+}
+function tryRenderInlineDecoration(text, startIdx, options, depth) {
+  const ch = text[startIdx] ?? "";
+  if (text.startsWith("~~", startIdx) && !/\s/.test(text[startIdx + 2] ?? "")) {
+    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, "~~");
+    if (closeIdx !== -1) {
+      return {
+        html: `<del>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</del>`,
+        nextIdx: closeIdx + 2,
+      };
+    }
+  }
+  if (
+    text.startsWith("***", startIdx) &&
+    !/\s/.test(text[startIdx + 3] ?? "")
+  ) {
+    const closeIdx = findInlineClosingDelimiter(text, startIdx + 3, "***");
+    if (closeIdx !== -1) {
+      return {
+        html: `<strong><em>${renderInline(text.slice(startIdx + 3, closeIdx), options, depth + 1)}</em></strong>`,
+        nextIdx: closeIdx + 3,
+      };
+    }
+  }
+  if (
+    (text.startsWith("**", startIdx) ||
+      (text.startsWith("__", startIdx) && !isWordChar(text[startIdx - 1]))) &&
+    !/\s/.test(text[startIdx + 2] ?? "")
+  ) {
+    const delim = text.slice(startIdx, startIdx + 2);
+    const closeIdx = findInlineClosingDelimiter(text, startIdx + 2, delim);
+    if (
+      closeIdx !== -1 &&
+      (delim === "**" || !isWordChar(text[closeIdx + 2]))
+    ) {
+      return {
+        html: `<strong>${renderInline(text.slice(startIdx + 2, closeIdx), options, depth + 1)}</strong>`,
+        nextIdx: closeIdx + 2,
+      };
+    }
+  }
+  if (
+    (ch === "*" || (ch === "_" && !isWordChar(text[startIdx - 1]))) &&
+    text[startIdx + 1] !== ch &&
+    !/\s/.test(text[startIdx + 1] ?? "")
+  ) {
+    const closeIdx = findInlineClosingDelimiter(text, startIdx + 1, ch);
+    if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
+      return {
+        html: `<em>${renderInline(text.slice(startIdx + 1, closeIdx), options, depth + 1)}</em>`,
+        nextIdx: closeIdx + 1,
+      };
+    }
+  }
+  return null;
+}
 function renderInline(text, options, depth = 0) {
   if (depth > MAX_INLINE_DEPTH) {
     return escapeHtml(text);
@@ -694,154 +852,28 @@ function renderInline(text, options, depth = 0) {
       }
     }
     if (ch === "`") {
-      let tickEnd = i;
-      while (tickEnd < text.length && text[tickEnd] === "`") tickEnd++;
-      const ticks = text.slice(i, tickEnd);
-      let searchFrom = tickEnd;
-      let closeIdx = -1;
-      while (searchFrom < text.length) {
-        const candidate = text.indexOf(ticks, searchFrom);
-        if (candidate === -1) break;
-        const beforeOk = candidate === 0 || text[candidate - 1] !== "`";
-        const afterOk =
-          candidate + ticks.length >= text.length ||
-          text[candidate + ticks.length] !== "`";
-        if (beforeOk && afterOk) {
-          closeIdx = candidate;
-          break;
-        }
-        searchFrom = candidate + 1;
-      }
-      if (closeIdx !== -1) {
-        let code = text.slice(tickEnd, closeIdx);
-        if (
-          code.length >= 2 &&
-          code.startsWith(" ") &&
-          code.endsWith(" ") &&
-          code.trim().length > 0
-        ) {
-          code = code.slice(1, -1);
-        }
-        out += `<code>${escapeHtml(code)}</code>`;
-        i = closeIdx + ticks.length;
-        continue;
-      }
-      out += escapeHtml(ticks);
-      i = tickEnd;
+      const codeRes = renderInlineCodeSpan(text, i);
+      out += codeRes.html;
+      i = codeRes.nextIdx;
       continue;
     }
-    if (ch === "!" && text[i + 1] === "[") {
-      const closeBracket = findMatchingBracket(text, i + 1);
-      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
-        const dest = parseLinkDestination(text, closeBracket + 1);
-        if (dest) {
-          const alt = text.slice(i + 2, closeBracket);
-          const safeSrc = sanitizeReadmeUrl(dest.url, {
-            allowRelative: true,
-            imageBaseUrl: options.imageBaseUrl,
-          });
-          if (safeSrc === null) {
-            out += `<span class="readme-blocked-image">${escapeHtml(alt)}</span>`;
-          } else {
-            const titleAttr = dest.title
-              ? ` title="${escapeHtml(dest.title)}"`
-              : "";
-            out += `<img src="${escapeHtml(safeSrc)}" alt="${escapeHtml(alt)}" loading="lazy"${titleAttr} />`;
-          }
-          i = dest.endIdx + 1;
-          continue;
-        }
-      }
+    const imgRes = tryRenderInlineImage(text, i, options);
+    if (imgRes) {
+      out += imgRes.html;
+      i = imgRes.nextIdx;
+      continue;
     }
-    if (ch === "[") {
-      const closeBracket = findMatchingBracket(text, i);
-      if (closeBracket !== -1 && text[closeBracket + 1] === "(") {
-        const dest = parseLinkDestination(text, closeBracket + 1);
-        if (dest) {
-          const label = text.slice(i + 1, closeBracket);
-          const renderedLabel = renderInline(label, options, depth + 1);
-          const safeHref = sanitizeReadmeUrl(dest.url, {
-            allowRelative: true,
-            ...(options.linkBaseUrl !== undefined
-              ? { imageBaseUrl: options.linkBaseUrl }
-              : {}),
-          });
-          if (safeHref === null) {
-            out += `<span class="readme-blocked-link">${renderedLabel}</span>`;
-          } else {
-            const isExternal = /^https?:\/\//i.test(safeHref);
-            const relAttrs = isExternal
-              ? ' target="_blank" rel="noopener noreferrer"'
-              : "";
-            const titleAttr = dest.title
-              ? ` title="${escapeHtml(dest.title)}"`
-              : "";
-            out += `<a href="${escapeHtml(safeHref)}"${relAttrs}${titleAttr}>${renderedLabel}</a>`;
-          }
-          i = dest.endIdx + 1;
-          continue;
-        }
-      }
+    const linkRes = tryRenderInlineLink(text, i, options, depth);
+    if (linkRes) {
+      out += linkRes.html;
+      i = linkRes.nextIdx;
+      continue;
     }
-    if (ch === "<") {
-      const closeAngle = text.indexOf(">", i + 1);
-      if (closeAngle !== -1) {
-        const candidate = text.slice(i + 1, closeAngle);
-        if (/^https?:\/\/[^\s<>]+$/i.test(candidate)) {
-          const safeHref = sanitizeReadmeUrl(candidate, {
-            allowRelative: false,
-          });
-          if (safeHref) {
-            out += `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer">${escapeHtml(safeHref)}</a>`;
-            i = closeAngle + 1;
-            continue;
-          }
-        }
-      }
-    }
-    if (text.startsWith("~~", i) && !/\s/.test(text[i + 2] ?? "")) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 2, "~~");
-      if (closeIdx !== -1) {
-        out += `<del>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</del>`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-    if (text.startsWith("***", i) && !/\s/.test(text[i + 3] ?? "")) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 3, "***");
-      if (closeIdx !== -1) {
-        out += `<strong><em>${renderInline(text.slice(i + 3, closeIdx), options, depth + 1)}</em></strong>`;
-        i = closeIdx + 3;
-        continue;
-      }
-    }
-    if (
-      (text.startsWith("**", i) ||
-        (text.startsWith("__", i) && !isWordChar(text[i - 1]))) &&
-      !/\s/.test(text[i + 2] ?? "")
-    ) {
-      const delim = text.slice(i, i + 2);
-      const closeIdx = findInlineClosingDelimiter(text, i + 2, delim);
-      if (
-        closeIdx !== -1 &&
-        (delim === "**" || !isWordChar(text[closeIdx + 2]))
-      ) {
-        out += `<strong>${renderInline(text.slice(i + 2, closeIdx), options, depth + 1)}</strong>`;
-        i = closeIdx + 2;
-        continue;
-      }
-    }
-    if (
-      (ch === "*" || (ch === "_" && !isWordChar(text[i - 1]))) &&
-      text[i + 1] !== ch &&
-      !/\s/.test(text[i + 1] ?? "")
-    ) {
-      const closeIdx = findInlineClosingDelimiter(text, i + 1, ch);
-      if (closeIdx !== -1 && (ch === "*" || !isWordChar(text[closeIdx + 1]))) {
-        out += `<em>${renderInline(text.slice(i + 1, closeIdx), options, depth + 1)}</em>`;
-        i = closeIdx + 1;
-        continue;
-      }
+    const decRes = tryRenderInlineDecoration(text, i, options, depth);
+    if (decRes) {
+      out += decRes.html;
+      i = decRes.nextIdx;
+      continue;
     }
     out += escapeHtml(ch);
     i++;
@@ -1058,6 +1090,90 @@ ${items.join(`
     nextIdx: i,
   };
 }
+function renderQuoteOrAlertBlock(lines, startIdx, ctx) {
+  const quoteLines = [];
+  let i = startIdx;
+  while (i < lines.length) {
+    const cur = lines[i] ?? "";
+    const qm = /^ {0,3}>\s?(.*)$/.exec(cur);
+    if (!qm) break;
+    quoteLines.push(qm[1] ?? "");
+    i++;
+  }
+  const firstQuoteLine = (quoteLines[0] ?? "").trim();
+  const alertMatch = ALERT_HEADER_RE.exec(firstQuoteLine);
+  if (alertMatch?.[1]) {
+    const alertType = alertMatch[1].toUpperCase();
+    const alertClass = alertType.toLowerCase();
+    const bodyHtml = renderBlocks(quoteLines.slice(1), {
+      ...ctx,
+      collectToc: false,
+      depth: ctx.depth + 1,
+    });
+    return {
+      html: `<div class="markdown-alert markdown-alert-${alertClass}" data-alert="${alertType}">
+<p class="markdown-alert-title">${alertType}</p>${
+        bodyHtml
+          ? `
+${bodyHtml}`
+          : ""
+      }
+</div>`,
+      nextIdx: i,
+    };
+  }
+  const innerHtml = renderBlocks(quoteLines, {
+    ...ctx,
+    collectToc: false,
+    depth: ctx.depth + 1,
+  });
+  return {
+    html: `<blockquote>
+${innerHtml}
+</blockquote>`,
+    nextIdx: i,
+  };
+}
+function renderTableBlock(lines, startIdx, alignments, ctx) {
+  const headerCells = splitTableRow(lines[startIdx] ?? "");
+  const colCount = Math.max(headerCells.length, alignments.length);
+  const renderCell = (tag, content, colIdx) => {
+    const align = alignments[colIdx] ?? null;
+    const styleAttr = align ? ` style="text-align:${align}"` : "";
+    return `<${tag}${styleAttr}>${renderInline(content, ctx.options)}</${tag}>`;
+  };
+  const headerHtml = Array.from({ length: colCount }, (_, idx) =>
+    renderCell("th", headerCells[idx] ?? "", idx),
+  ).join("");
+  let i = startIdx + 2;
+  const bodyRows = [];
+  while (i < lines.length) {
+    const rowLine = lines[i] ?? "";
+    if (!rowLine.trim() || !rowLine.includes("|")) break;
+    const rowCells = splitTableRow(rowLine);
+    const rowHtml = Array.from({ length: colCount }, (_, idx) =>
+      renderCell("td", rowCells[idx] ?? "", idx),
+    ).join("");
+    bodyRows.push(`<tr>${rowHtml}</tr>`);
+    i++;
+  }
+  const tbodyHtml =
+    bodyRows.length > 0
+      ? `
+<tbody>
+${bodyRows.join(`
+`)}
+</tbody>`
+      : "";
+  return {
+    html: `<table>
+<thead>
+<tr>${headerHtml}</tr>
+</thead>${tbodyHtml}
+</table>`,
+    nextIdx: i,
+  };
+}
 function renderBlocks(lines, ctx) {
   if (ctx.depth > MAX_BLOCK_DEPTH) {
     return `<p>${escapeHtml(
@@ -1128,82 +1244,17 @@ function renderBlocks(lines, ctx) {
       continue;
     }
     if (/^ {0,3}>\s?/.test(line)) {
-      const quoteLines = [];
-      while (i < lines.length) {
-        const cur = lines[i] ?? "";
-        const qm = /^ {0,3}>\s?(.*)$/.exec(cur);
-        if (!qm) break;
-        quoteLines.push(qm[1] ?? "");
-        i++;
-      }
-      const firstQuoteLine = (quoteLines[0] ?? "").trim();
-      const alertMatch = ALERT_HEADER_RE.exec(firstQuoteLine);
-      if (alertMatch?.[1]) {
-        const alertType = alertMatch[1].toUpperCase();
-        const alertClass = alertType.toLowerCase();
-        const bodyHtml = renderBlocks(quoteLines.slice(1), {
-          ...ctx,
-          collectToc: false,
-          depth: ctx.depth + 1,
-        });
-        blocks.push(`<div class="markdown-alert markdown-alert-${alertClass}" data-alert="${alertType}">
-<p class="markdown-alert-title">${alertType}</p>${
-          bodyHtml
-            ? `
-${bodyHtml}`
-            : ""
-        }
-</div>`);
-      } else {
-        const innerHtml = renderBlocks(quoteLines, {
-          ...ctx,
-          collectToc: false,
-          depth: ctx.depth + 1,
-        });
-        blocks.push(`<blockquote>
-${innerHtml}
-</blockquote>`);
-      }
+      const renderedQuote = renderQuoteOrAlertBlock(lines, i, ctx);
+      blocks.push(renderedQuote.html);
+      i = renderedQuote.nextIdx;
       continue;
     }
     if (i + 1 < lines.length && line.includes("|")) {
       const alignments = parseTableDelimiterRow(lines[i + 1] ?? "");
       if (alignments) {
-        const headerCells = splitTableRow(line);
-        const colCount = Math.max(headerCells.length, alignments.length);
-        const renderCell = (tag, content, colIdx) => {
-          const align = alignments[colIdx] ?? null;
-          const styleAttr = align ? ` style="text-align:${align}"` : "";
-          return `<${tag}${styleAttr}>${renderInline(content, ctx.options)}</${tag}>`;
-        };
-        const headerHtml = Array.from({ length: colCount }, (_, idx) =>
-          renderCell("th", headerCells[idx] ?? "", idx),
-        ).join("");
-        i += 2;
-        const bodyRows = [];
-        while (i < lines.length) {
-          const rowLine = lines[i] ?? "";
-          if (!rowLine.trim() || !rowLine.includes("|")) break;
-          const rowCells = splitTableRow(rowLine);
-          const rowHtml = Array.from({ length: colCount }, (_, idx) =>
-            renderCell("td", rowCells[idx] ?? "", idx),
-          ).join("");
-          bodyRows.push(`<tr>${rowHtml}</tr>`);
-          i++;
-        }
-        const tbodyHtml =
-          bodyRows.length > 0
-            ? `
-<tbody>
-${bodyRows.join(`
-`)}
-</tbody>`
-            : "";
-        blocks.push(`<table>
-<thead>
-<tr>${headerHtml}</tr>
-</thead>${tbodyHtml}
-</table>`);
+        const renderedTable = renderTableBlock(lines, i, alignments, ctx);
+        blocks.push(renderedTable.html);
+        i = renderedTable.nextIdx;
         continue;
       }
     }

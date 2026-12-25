@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { buildNodeCompatibleExports } from "../src/buildExports.ts";
@@ -9,7 +9,11 @@ import {
   renderSafeReadmeMarkdown,
   sanitizeReadmeUrl,
 } from "../src/readme.ts";
-import { createAppDefines, extractAppMeta } from "../src/vite.ts";
+import {
+  createAppDefines,
+  extractAppMeta,
+  readmeAssetsPlugin,
+} from "../src/vite.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
 
@@ -359,6 +363,130 @@ describe("vite: リポジトリ URL 正規化・includeReadme / includeChangelog
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test("renderSafeReadmeMarkdown と createAppDefines が相対リンクを GitHub 絶対 URL へ変換する", () => {
+    const rendered = renderSafeReadmeMarkdown(
+      "[開発ガイド](./README/DEVELOPMENT.md) / [目次](#intro) / [危険](javascript:alert(1))",
+      {
+        linkBaseUrl: "https://github.com/Ank-red/demo-app/blob/prime",
+      },
+    );
+    expect(rendered.html).toContain(
+      'href="https://github.com/Ank-red/demo-app/blob/prime/README/DEVELOPMENT.md" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(rendered.html).toContain('href="#intro"');
+    expect(rendered.html).not.toContain("javascript:");
+
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-readme-link-"));
+    try {
+      writeFileSync(
+        path.join(dir, "README.md"),
+        "詳細は [ライセンス](./LICENSE) を参照してください。\n",
+        "utf8",
+      );
+      const defines = createAppDefines({
+        packageJson: {
+          name: "demo-app",
+          repository: "https://github.com/Ank-red/demo-app",
+        },
+        cwd: dir,
+        includeReadme: true,
+        rewriteReadmeRelativeLinks: true,
+      });
+      const html = JSON.parse(defines.__APP_README_HTML__ ?? '""') as string;
+      expect(html).toContain(
+        'href="https://github.com/Ank-red/demo-app/blob/prime/LICENSE" target="_blank" rel="noopener noreferrer"',
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("readmeAssetsPlugin が不正エンコード URL・ディレクトリトラバーサルを安全に流し正規画像のみ配信する", () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "toolkit-dev-assets-"));
+    try {
+      const imgDir = path.join(dir, "README", "img");
+      mkdirSync(imgDir, { recursive: true });
+      writeFileSync(path.join(imgDir, "sample.svg"), "<svg/>", "utf8");
+      writeFileSync(path.join(dir, "secret.txt"), "secret", "utf8");
+
+      const plugin = readmeAssetsPlugin({ rootDir: dir });
+      let middleware:
+        | ((
+            req: { url?: string },
+            res: {
+              statusCode: number;
+              setHeader: (k: string, v: string) => void;
+              end: (body: Uint8Array) => void;
+            },
+            next: () => void,
+          ) => void)
+        | undefined;
+      plugin.configureServer?.({
+        middlewares: {
+          use(handler) {
+            middleware = handler;
+          },
+        },
+      });
+      expect(middleware).toBeDefined();
+
+      let nextCalled = false;
+      middleware?.(
+        { url: "/README/img/%E0%A4%A" },
+        { statusCode: 0, setHeader() {}, end() {} },
+        () => {
+          nextCalled = true;
+        },
+      );
+      expect(nextCalled).toBe(true);
+
+      nextCalled = false;
+      middleware?.(
+        { url: "/README/img/..%2F..%2Fsecret.txt" },
+        { statusCode: 0, setHeader() {}, end() {} },
+        () => {
+          nextCalled = true;
+        },
+      );
+      expect(nextCalled).toBe(true);
+
+      let status = 0;
+      let contentType = "";
+      let body = "";
+      nextCalled = false;
+      middleware?.(
+        { url: "/README/img/sample.svg" },
+        {
+          statusCode: 0,
+          setHeader(k, v) {
+            if (k === "Content-Type") contentType = v;
+          },
+          end(buf) {
+            status = this.statusCode;
+            body = new TextDecoder().decode(buf);
+          },
+        },
+        () => {
+          nextCalled = true;
+        },
+      );
+      expect(nextCalled).toBe(false);
+      expect(status).toBe(200);
+      expect(contentType).toContain("image/svg+xml");
+      expect(body).toBe("<svg/>");
+
+      const emitted: Array<{ fileName: string }> = [];
+      plugin.generateBundle?.call({
+        emitFile(file) {
+          emitted.push({ fileName: file.fileName });
+        },
+      });
+      expect(emitted).toEqual([{ fileName: "README/img/sample.svg" }]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検証", () => {
@@ -375,9 +503,11 @@ describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検
     });
     expect(verified.files).toContain("env.d.ts");
     expect(verified.runtimeFiles).toEqual([
+      "contract.js",
       "crypto.js",
       "readme.js",
       "sanitizeCss.js",
+      "schema.js",
       "security.js",
       "vite.js",
     ]);

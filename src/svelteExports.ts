@@ -173,15 +173,15 @@ export async function buildSvelteLibraryExports(
       }
     }
 
-    emitDeclarationFiles(
-      root,
+    emitDeclarationFiles({
+      rootDir: root,
       srcDir,
-      tsFiles,
+      tsRelPaths: tsFiles,
       stageDir,
       outDir,
       config,
       propsSourceModule,
-    );
+    });
     assertSingleSourceComponentProps(
       outDir,
       propsSourceModule,
@@ -339,6 +339,22 @@ function transpileTypeScriptToJs(source: string, fileName: string): string {
   }
 }
 
+function formatSvelteCompileError(err: unknown): string {
+  const baseMsg =
+    err instanceof Error
+      ? err.message
+      : typeof err === "string"
+        ? err
+        : JSON.stringify(err);
+  if (err && typeof err === "object" && "frame" in err) {
+    const frame = (err as { frame?: unknown }).frame;
+    if (typeof frame === "string" && frame.length > 0) {
+      return `${baseMsg}\n${frame}`;
+    }
+  }
+  return baseMsg;
+}
+
 function stripTsFromSvelteComponent(
   source: string,
   fileName: string,
@@ -365,14 +381,8 @@ function stripTsFromSvelteComponent(
       generate: "client",
     });
   } catch (err) {
-    const detail =
-      err && typeof err === "object" && "frame" in err
-        ? `${err instanceof Error ? err.message : String(err)}\n${String((err as { frame?: unknown }).frame ?? "")}`
-        : err instanceof Error
-          ? err.message
-          : String(err);
     throw new Error(
-      `${fileName} の Svelte コンパイルに失敗しました:\n${detail}`,
+      `${fileName} の Svelte コンパイルに失敗しました:\n${formatSvelteCompileError(err)}`,
     );
   }
 
@@ -425,15 +435,24 @@ function collectAllFilesRecursive(
   return results.sort();
 }
 
-function emitDeclarationFiles(
-  rootDir: string,
-  srcDir: string,
-  tsRelPaths: readonly string[],
-  stageDir: string,
-  outDir: string,
-  config: SvelteLibraryExportsConfig,
-  propsSourceModule: string,
-): void {
+function emitDeclarationFiles(params: {
+  rootDir: string;
+  srcDir: string;
+  tsRelPaths: readonly string[];
+  stageDir: string;
+  outDir: string;
+  config: SvelteLibraryExportsConfig;
+  propsSourceModule: string;
+}): void {
+  const {
+    rootDir,
+    srcDir,
+    tsRelPaths,
+    stageDir,
+    outDir,
+    config,
+    propsSourceModule,
+  } = params;
   const dtsSrcDir = path.join(stageDir, "src-dts");
   const dtsOutDir = path.join(stageDir, "dts-out");
   mkdirSync(dtsSrcDir, { recursive: true });

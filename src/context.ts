@@ -6,12 +6,12 @@
  *   ank-context [--out <file>] [--max-kb <n>] [--ignore <pattern>] [--ignore-basename <name>] [--cwd <dir>]
  */
 
+import type { Stats } from "node:fs";
 import {
   lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
-  type Stats,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
@@ -266,6 +266,80 @@ export function filterTargetFiles(
     .sort();
 }
 
+function readSafeContextSection(params: {
+  cwd: string;
+  realCwd: string;
+  relPath: string;
+  maxBytes: number;
+  maxFileSizeKb: number;
+  extLangMap: Readonly<Record<string, string>>;
+}):
+  { kind: "section"; section: string } | { kind: "skip"; recordSkip: boolean } {
+  const { cwd, realCwd, relPath, maxBytes, maxFileSizeKb, extLangMap } = params;
+  const absPath = path.resolve(cwd, relPath);
+  const lexRel = path.relative(cwd, absPath);
+  if (isOutsideRootPath(lexRel)) {
+    console.warn(`⚠️ スキップ (リポジトリ外パス): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+
+  let stat: Stats;
+  try {
+    stat = lstatSync(absPath);
+  } catch {
+    return { kind: "skip", recordSkip: false };
+  }
+
+  if (stat.isSymbolicLink()) {
+    console.warn(`⚠️ スキップ (シンボリックリンク): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+  if (!stat.isFile()) {
+    return { kind: "skip", recordSkip: false };
+  }
+
+  let realPath: string;
+  try {
+    realPath = realpathSync(absPath);
+  } catch {
+    return { kind: "skip", recordSkip: false };
+  }
+
+  const realRel = path.relative(realCwd, realPath);
+  if (isOutsideRootPath(realRel)) {
+    console.warn(`⚠️ スキップ (リポジトリ外実体パス): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+  if (isForbiddenSecretPath(realRel)) {
+    console.warn(`⚠️ スキップ (機密実体パス): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+  if (stat.size > maxBytes) {
+    console.warn(
+      `⚠️ スキップ (サイズ超過 ${(stat.size / 1024).toFixed(1)}KB > ${maxFileSizeKb}KB): ${relPath}`,
+    );
+    return { kind: "skip", recordSkip: true };
+  }
+
+  const content = readFileSync(realPath, "utf8");
+  if (content.includes("\u0000")) {
+    console.warn(`⚠️ スキップ (バイナリコンテンツ検出): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+  if (containsSecretContent(content)) {
+    console.warn(`⚠️ スキップ (秘密鍵コンテンツ検出): ${relPath}`);
+    return { kind: "skip", recordSkip: true };
+  }
+
+  const ext = path.extname(relPath).toLowerCase();
+  const lang = extLangMap[ext] ?? "";
+  const fence = buildMarkdownFence(content);
+  return {
+    kind: "section",
+    section: `## ${relPath}\n\n${fence}${lang}\n${content.trimEnd()}\n${fence}\n\n`,
+  };
+}
+
 /**
  * リポジトリ内の対象ファイルを 1 つの Markdown ファイルへ結合して出力する
  */
@@ -355,75 +429,20 @@ export async function generateContextMarkdown(
   const skippedFiles: string[] = [];
 
   for (const relPath of matchedFiles) {
-    const absPath = path.resolve(cwd, relPath);
-    const lexRel = path.relative(cwd, absPath);
-    if (isOutsideRootPath(lexRel)) {
-      console.warn(`⚠️ スキップ (リポジトリ外パス): ${relPath}`);
-      skippedFiles.push(relPath);
+    const entry = readSafeContextSection({
+      cwd,
+      realCwd,
+      relPath,
+      maxBytes,
+      maxFileSizeKb,
+      extLangMap,
+    });
+    if (entry.kind === "skip") {
+      if (entry.recordSkip) skippedFiles.push(relPath);
       continue;
     }
 
-    let stat: Stats;
-    try {
-      stat = lstatSync(absPath);
-    } catch {
-      continue;
-    }
-
-    if (stat.isSymbolicLink()) {
-      console.warn(`⚠️ スキップ (シンボリックリンク): ${relPath}`);
-      skippedFiles.push(relPath);
-      continue;
-    }
-    if (!stat.isFile()) {
-      continue;
-    }
-
-    let realPath: string;
-    try {
-      realPath = realpathSync(absPath);
-    } catch {
-      continue;
-    }
-
-    const realRel = path.relative(realCwd, realPath);
-    if (isOutsideRootPath(realRel)) {
-      console.warn(`⚠️ スキップ (リポジトリ外実体パス): ${relPath}`);
-      skippedFiles.push(relPath);
-      continue;
-    }
-    if (isForbiddenSecretPath(realRel)) {
-      console.warn(`⚠️ スキップ (機密実体パス): ${relPath}`);
-      skippedFiles.push(relPath);
-      continue;
-    }
-
-    if (stat.size > maxBytes) {
-      console.warn(
-        `⚠️ スキップ (サイズ超過 ${(stat.size / 1024).toFixed(1)}KB > ${maxFileSizeKb}KB): ${relPath}`,
-      );
-      skippedFiles.push(relPath);
-      continue;
-    }
-
-    const content = readFileSync(realPath, "utf8");
-    if (content.includes("\u0000")) {
-      console.warn(`⚠️ スキップ (バイナリコンテンツ検出): ${relPath}`);
-      skippedFiles.push(relPath);
-      continue;
-    }
-    if (containsSecretContent(content)) {
-      console.warn(`⚠️ スキップ (秘密鍵コンテンツ検出): ${relPath}`);
-      skippedFiles.push(relPath);
-      continue;
-    }
-
-    const ext = path.extname(relPath).toLowerCase();
-    const lang = extLangMap[ext] ?? "";
-    const fence = buildMarkdownFence(content);
-    const section = `## ${relPath}\n\n${fence}${lang}\n${content.trimEnd()}\n${fence}\n\n`;
-    const sectionBytes = Buffer.byteLength(section, "utf8");
-
+    const sectionBytes = Buffer.byteLength(entry.section, "utf8");
     if (totalBytes + sectionBytes > maxTotalBytes) {
       console.warn(
         `⚠️ スキップ (総出力サイズ上限超過 ${((totalBytes + sectionBytes) / 1024).toFixed(1)}KB > ${maxTotalSizeKb}KB): ${relPath}`,
@@ -432,7 +451,7 @@ export async function generateContextMarkdown(
       continue;
     }
 
-    output += section;
+    output += entry.section;
     totalBytes += sectionBytes;
     fileCount++;
   }

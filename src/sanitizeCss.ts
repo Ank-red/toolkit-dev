@@ -214,6 +214,47 @@ function isSafeCssUrl(
   return false;
 }
 
+function findAtRuleEndIndex(input: string, startIdx: number): number {
+  let idx = startIdx;
+  let quote: '"' | "'" | null = null;
+  let parenDepth = 0;
+  let braceDepth = 0;
+
+  while (idx < input.length) {
+    const ch = input[idx];
+    if (quote) {
+      if (ch === "\\" && idx + 1 < input.length) {
+        idx += 2;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      idx += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      idx += 1;
+      continue;
+    }
+    if (ch === "(") {
+      parenDepth += 1;
+    } else if (ch === ")" && parenDepth > 0) {
+      parenDepth -= 1;
+    } else if (ch === "{") {
+      braceDepth += 1;
+    } else if (ch === "}") {
+      if (braceDepth === 0) break;
+      braceDepth -= 1;
+      if (braceDepth === 0 && parenDepth === 0) return idx + 1;
+    } else if (ch === ";" && parenDepth === 0 && braceDepth === 0) {
+      return idx + 1;
+    }
+    idx += 1;
+  }
+
+  return idx;
+}
+
 /** 引用符・括弧ネスト・改行分断を考慮して禁止 `@import` / `@charset` / `@namespace` を除去する */
 function stripDangerousAtRules(
   input: string,
@@ -231,50 +272,7 @@ function stripDangerousAtRules(
     reasons.add(`禁止アットルールを除去: ${ruleName}`);
     result += input.slice(cursor, match.index);
 
-    let idx = pattern.lastIndex;
-    let quote: '"' | "'" | null = null;
-    let parenDepth = 0;
-    let braceDepth = 0;
-
-    while (idx < input.length) {
-      const ch = input[idx];
-      if (quote) {
-        if (ch === "\\" && idx + 1 < input.length) {
-          idx += 2;
-          continue;
-        }
-        if (ch === quote) quote = null;
-        idx += 1;
-        continue;
-      }
-      if (ch === '"' || ch === "'") {
-        quote = ch;
-        idx += 1;
-        continue;
-      }
-      if (ch === "(") {
-        parenDepth += 1;
-      } else if (ch === ")" && parenDepth > 0) {
-        parenDepth -= 1;
-      } else if (ch === "{") {
-        braceDepth += 1;
-      } else if (ch === "}") {
-        if (braceDepth > 0) {
-          braceDepth -= 1;
-          if (braceDepth === 0 && parenDepth === 0) {
-            idx += 1;
-            break;
-          }
-        } else {
-          break;
-        }
-      } else if (ch === ";" && parenDepth === 0 && braceDepth === 0) {
-        idx += 1;
-        break;
-      }
-      idx += 1;
-    }
-
+    const idx = findAtRuleEndIndex(input, pattern.lastIndex);
     cursor = idx;
     pattern.lastIndex = idx;
     match = pattern.exec(input);

@@ -2,12 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { CommandRunner, RegistryFetcher } from "../src/ciRelease.ts";
 import {
   assertStableVersion,
-  type CommandRunner,
   isCratesVersionPublished,
   isNpmVersionPublished,
-  type RegistryFetcher,
   runAssertStableCli,
   runCiRelease,
 } from "../src/ciRelease.ts";

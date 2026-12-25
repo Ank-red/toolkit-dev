@@ -3,11 +3,8 @@
  */
 
 import { readFileSync } from "node:fs";
-import {
-  runCheckedCommand,
-  type CommandRunner,
-  type RegistryFetcher,
-} from "./processRunner.ts";
+import type { CommandRunner, RegistryFetcher } from "./processRunner.ts";
+import { runCheckedCommand } from "./processRunner.ts";
 import { parseSemver } from "./semver.ts";
 import type { DetectedVersionTargets } from "./versionFiles.ts";
 
