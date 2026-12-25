@@ -90,7 +90,7 @@ const AMBIGUOUS_COMPONENT_RE =
   /^(?:Common|Misc|Util|Helper)[A-Z][A-Za-z0-9_]*\.svelte$/;
 
 const RELATIVE_REEXPORT_GLOBAL_RE =
-  /(?:^|\n)\s*export\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[\s\S]*?\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
+  /(?:^|\n)\s*export\s+(type\s+)?(?:\*(?:\s+as\s+[A-Za-z_$][A-Za-z0-9_$]*)?|\{[^{};]*\})\s+from\s+["'](\.\.?\/[^"']+)["']/g;
 
 const STALE_AGENTS_DOC_PATH_RE =
   /(?:\.\.\/)?ankred-handler-one\/(?:COMMON_AGENTS\.md|standards\/)|(?:^|[\s`(/])COMMON_AGENTS\.md\b/m;

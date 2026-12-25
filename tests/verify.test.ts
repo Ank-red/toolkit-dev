@@ -336,4 +336,31 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
       ).toBe(true);
     });
   });
+
+  test("テンプレート文字列内の export {} と後続の import ... from './...' をバレル再エクスポートと誤検知しない", async () => {
+    await withTempDir("ank-verify-non-barrel-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "src/core/peer.ts": "/** 補助値 */\nexport const PEER = 1;\n",
+          "src/core/templateGen.ts": [
+            "/** テンプレート生成 */",
+            'import { PEER } from "./peer.ts";',
+            "export function renderDts(): string {",
+            "  return `declare global { interface Window { x?: number } }\\nexport {};\\n${PEER}`;",
+            "}",
+            "function buildImportLine(): string {",
+            '  return `import { app } from "./app.ts";`;',
+            "}",
+            "export const SAMPLE = buildImportLine();",
+          ].join("\n"),
+        }),
+      );
+
+      const res = verifyRepository({ dir });
+      expect(
+        res.violations.filter((v) => v.rule === "no-internal-barrel"),
+      ).toEqual([]);
+    });
+  });
 });
