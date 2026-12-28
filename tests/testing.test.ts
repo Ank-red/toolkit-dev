@@ -150,8 +150,9 @@ describe("testing: 共通テスト支援ヘルパー", () => {
     registerSvelteRunesTestLoader(compiler);
     registerSvelteRunesTestLoader(compiler);
     expect(
-      (globalThis as Record<string, unknown>)
-        .__ankredSvelteRunesTestLoaderRegistered,
+      (globalThis as Record<string, unknown>)[
+        "__ankredSvelteRunesTestLoaderRegistered"
+      ],
     ).toBe(true);
   });
 });

@@ -1,7 +1,5 @@
 #!/usr/bin/env bun
-/**
- * 統合フォーマッタ・公開成果物・設計書同期 CLI (`ank-fmt`)
- */
+/** 統合フォーマッタ・公開成果物・設計書同期 CLI (`ank-fmt`) */
 
 import { runFmtCli } from "./check.ts";
 

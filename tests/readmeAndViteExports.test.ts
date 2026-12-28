@@ -337,12 +337,12 @@ describe("vite: リポジトリ URL 正規化・includeReadme / includeChangelog
         includeReadme: true,
       });
 
-      const html = JSON.parse(defines.__APP_README_HTML__ ?? '""') as string;
-      const toc = JSON.parse(defines.__APP_README_TOC__ ?? "[]") as {
+      const html = JSON.parse(defines["__APP_README_HTML__"] ?? '""') as string;
+      const toc = JSON.parse(defines["__APP_README_TOC__"] ?? "[]") as {
         id: string;
         text: string;
       }[];
-      const changelog = JSON.parse(defines.__APP_CHANGELOG__ ?? "[]") as {
+      const changelog = JSON.parse(defines["__APP_CHANGELOG__"] ?? "[]") as {
         commits: { summary: string }[];
       }[];
 
@@ -357,8 +357,8 @@ describe("vite: リポジトリ URL 正規化・includeReadme / includeChangelog
         includeReadme: true,
         readmeFile: "../escape.md",
       });
-      expect(fallbackDefines.__APP_README_HTML__).toBe('""');
-      expect(fallbackDefines.__APP_README_TOC__).toBe("[]");
+      expect(fallbackDefines["__APP_README_HTML__"]).toBe('""');
+      expect(fallbackDefines["__APP_README_TOC__"]).toBe("[]");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -393,7 +393,7 @@ describe("vite: リポジトリ URL 正規化・includeReadme / includeChangelog
         includeReadme: true,
         rewriteReadmeRelativeLinks: true,
       });
-      const html = JSON.parse(defines.__APP_README_HTML__ ?? '""') as string;
+      const html = JSON.parse(defines["__APP_README_HTML__"] ?? '""') as string;
       expect(html).toContain(
         'href="https://github.com/Ank-red/demo-app/blob/prime/LICENSE" target="_blank" rel="noopener noreferrer"',
       );

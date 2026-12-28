@@ -45,9 +45,7 @@ export type RegistryFetcher = (
 /** 既定のタイムアウト時間（ミリ秒） */
 const DEFAULT_REGISTRY_TIMEOUT_MS = 15_000;
 
-/**
- * Bun.spawnSync を用いた既定の外部コマンド実行関数
- */
+/** Bun.spawnSync を用いた既定の外部コマンド実行関数 */
 export function defaultRunCommand(
   cmd: string[],
   options: CommandRunOptions,
@@ -65,9 +63,7 @@ export function defaultRunCommand(
   };
 }
 
-/**
- * タイムアウト付き `fetch` を用いた既定のレジストリ照会関数
- */
+/** タイムアウト付き `fetch` を用いた既定のレジストリ照会関数 */
 export async function defaultFetchRegistry(
   url: string,
   init?: { headers?: Record<string, string> },
@@ -82,9 +78,7 @@ export async function defaultFetchRegistry(
   };
 }
 
-/**
- * 外部コマンドを実行し、終了コードが非ゼロの場合は詳細付き例外を送出する
- */
+/** 外部コマンドを実行し、終了コードが非ゼロの場合は詳細付き例外を送出する */
 export function runCheckedCommand(
   runner: CommandRunner,
   cmd: string[],

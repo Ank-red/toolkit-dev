@@ -3,12 +3,13 @@
  * ANKRED 共通バージョン履歴・CHANGELOG 生成ツール (`ank-changelog`)
  *
  * 単一の Git コミット履歴パーサーから以下を生成する（外部バイナリ依存ゼロ）：
- *   - リポジトリ内 `README/CHANGELOG.md`
- *   - アプリ内変更履歴 (`__APP_CHANGELOG__`) 用構造化データ
- *   - リリースノート (`ank-release-notes`) と共通の 5 種コミット分類
  *
- * 使い方:
- *   ank-changelog [--out <file>] [--repo-url <url>] [--limit <n>] [--no-pre] [--no-unreleased] [--json] [--cwd <dir>]
+ * - リポジトリ内 `README/CHANGELOG.md`
+ * - アプリ内変更履歴 (`__APP_CHANGELOG__`) 用構造化データ
+ * - リリースノート (`ank-release-notes`) と共通の 5 種コミット分類
+ *
+ * 使い方: ank-changelog [--out <file>] [--repo-url <url>] [--limit <n>] [--no-pre]
+ * [--no-unreleased] [--json] [--cwd <dir>]
  */
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -87,9 +88,7 @@ export const CATEGORY_TITLES: readonly [ChangelogCategory, string][] = [
   ["other", "### 📝 その他"],
 ];
 
-/**
- * リリース履歴配列を `README/CHANGELOG.md` 形式の Markdown へ整形する
- */
+/** リリース履歴配列を `README/CHANGELOG.md` 形式の Markdown へ整形する */
 export function formatChangelogMarkdown(
   releases: readonly ChangelogRelease[],
   options: FormatChangelogOptions = {},
@@ -179,9 +178,7 @@ function detectRepoUrlFromPackageJson(cwd: string): string | undefined {
   }
 }
 
-/**
- * `Cargo.toml` テキストの `[package]` セクション内 `repository` から正規化済みリポジトリ URL を抽出する
- */
+/** `Cargo.toml` テキストの `[package]` セクション内 `repository` から正規化済みリポジトリ URL を抽出する */
 export function parseRepoUrlFromCargoToml(
   cargoTomlContent: string,
 ): string | undefined {
@@ -206,9 +203,7 @@ export function parseRepoUrlFromCargoToml(
   return undefined;
 }
 
-/**
- * 指定ディレクトリの `Cargo.toml`（Pure Rust クレート等）からリポジトリ URL を検出する
- */
+/** 指定ディレクトリの `Cargo.toml`（Pure Rust クレート等）からリポジトリ URL を検出する */
 export function detectRepoUrlFromCargoToml(cwd: string): string | undefined {
   const cargoPath = path.resolve(cwd, "Cargo.toml");
   if (!existsSync(cargoPath)) return undefined;
@@ -219,9 +214,7 @@ export function detectRepoUrlFromCargoToml(cwd: string): string | undefined {
   }
 }
 
-/**
- * Git 履歴から `README/CHANGELOG.md` ファイルを生成・書き出す
- */
+/** Git 履歴から `README/CHANGELOG.md` ファイルを生成・書き出す */
 export function generateChangelogFile(
   options: GenerateChangelogFileOptions,
 ): GenerateChangelogFileResult {
@@ -260,9 +253,7 @@ export function generateChangelogFile(
   };
 }
 
-/**
- * CLI 引数をパースして CHANGELOG 生成または JSON 出力を実行する
- */
+/** CLI 引数をパースして CHANGELOG 生成または JSON 出力を実行する */
 export function runChangelogCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--no-pre", "--no-unreleased", "--json", "--help", "-h"],

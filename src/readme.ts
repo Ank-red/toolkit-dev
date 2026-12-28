@@ -1,9 +1,8 @@
 /**
  * ルート `README.md` の安全 HTML 変換・目次抽出ヘルパー (`@ankred/toolkit-dev/readme`)
  *
- * 外部ランタイム依存を持たず、Node.js / Bun の双方でそのまま動作する。
- * 生 HTML タグや危険な URL スキームを確実に無害化し、アプリ内ヘルプ／ガイド表示用の
- * HTML 断片と目次（TOC）配列を生成する。
+ * 外部ランタイム依存を持たず、Node.js / Bun の双方でそのまま動作する。 生 HTML タグや危険な URL
+ * スキームを確実に無害化し、アプリ内ヘルプ／ガイド表示用の HTML 断片と目次（TOC）配列を生成する。
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
@@ -500,9 +499,7 @@ function renderBlocks(
   return blocks.join("\n");
 }
 
-/**
- * Markdown 文字列を XSS 遮断付きの安全な HTML 断片と目次（TOC）へ変換する
- */
+/** Markdown 文字列を XSS 遮断付きの安全な HTML 断片と目次（TOC）へ変換する */
 export function renderSafeReadmeMarkdown(
   markdown: string,
   options: RenderReadmeOptions = {},

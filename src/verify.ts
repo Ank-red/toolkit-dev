@@ -2,12 +2,11 @@
 /**
  * リポジトリ規約・構造・品質の機械検証 CLI (`ank-verify` / `ank-dev verify`)
  *
- * ANKRED 共通規約（ドキュメント配置・ライセンス整合・パッケージ公開整合・
- * ファイル衛生・アーキテクチャメトリクス・4 層単方向依存・Web エントリ・
- * 外部フォント CDN 禁止・Svelte アクセシビリティ衛生）を機械検査する。
+ * ANKRED 共通規約（ドキュメント配置・ライセンス整合・パッケージ公開整合・ ファイル衛生・アーキテクチャメトリクス・4 層単方向依存・Web
+ * エントリ・ 外部フォント CDN 禁止・Svelte アクセシビリティ衛生）を機械検査する。
  *
- * 使い方:
- *   ank-verify [dir] [--dir <path>] [--json] [--skip-architecture] [--help|-h]
+ * 使い方: ank-verify [dir] [--dir <path>] [--json] [--skip-architecture]
+ * [--help|-h]
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -227,7 +226,7 @@ function checkLicenseTextAndPrivacy(
   violations: VerifyViolation[],
 ): void {
   if (primaryLicense === "UNLICENSED") {
-    if (pkg && pkg.private !== true) {
+    if (pkg && pkg["private"] !== true) {
       violations.push({
         rule: "license-consistency",
         file: "package.json",
@@ -275,8 +274,8 @@ function checkTauriCargoConsistency(
   pkgLicense: string | null,
   violations: VerifyViolation[],
 ): void {
-  const pkgVersion =
-    typeof pkg.version === "string" ? pkg.version.trim() : null;
+  const rawVersion = pkg["version"];
+  const pkgVersion = typeof rawVersion === "string" ? rawVersion.trim() : null;
   const tauriVersion = readCargoPackageField(tauriCargoPath, "version");
   if (pkgVersion && tauriVersion && pkgVersion !== tauriVersion) {
     violations.push({
@@ -308,8 +307,8 @@ function checkLicenseConsistency(
     ? readFileSync(licensePath, "utf8")
     : "";
 
-  const pkgLicense =
-    pkg && typeof pkg.license === "string" ? pkg.license.trim() : null;
+  const rawLicense = pkg?.["license"];
+  const pkgLicense = typeof rawLicense === "string" ? rawLicense.trim() : null;
   const rootCargoLicense = readCargoPackageField(rootCargoPath, "license");
   const primaryLicense = pkgLicense ?? rootCargoLicense;
 
@@ -344,9 +343,9 @@ function checkPackageFiles(
 ): void {
   if (!pkg) return;
   const hasTargetField =
-    pkg.exports !== undefined ||
-    pkg.files !== undefined ||
-    pkg.bin !== undefined;
+    pkg["exports"] !== undefined ||
+    pkg["files"] !== undefined ||
+    pkg["bin"] !== undefined;
   if (!hasTargetField) return;
   try {
     verifyPackageJsonFiles({ rootDir });
@@ -777,10 +776,12 @@ function checkNoExternalFontCdn(
     }
   }
 
-  const pkgName = typeof pkg?.name === "string" ? pkg.name : "";
+  const rawPkgName = pkg?.["name"];
+  const pkgName = typeof rawPkgName === "string" ? rawPkgName : "";
+  const rawDeps = pkg?.["dependencies"];
   const deps =
-    pkg?.dependencies && typeof pkg.dependencies === "object"
-      ? (pkg.dependencies as Record<string, unknown>)
+    rawDeps && typeof rawDeps === "object"
+      ? (rawDeps as Record<string, unknown>)
       : null;
   const viteConfigPath = path.join(rootDir, "vite.config.ts");
   if (
@@ -909,9 +910,7 @@ function checkSvelteA11yHygiene(
   }
 }
 
-/**
- * 指定リポジトリに対して ANKRED 共通規約の機械検証を実行する
- */
+/** 指定リポジトリに対して ANKRED 共通規約の機械検証を実行する */
 export function verifyRepository(
   options: VerifyRepoOptions = {},
 ): VerifyRepoResult {
@@ -992,9 +991,7 @@ export function verifyRepository(
   };
 }
 
-/**
- * `ank-verify` / `ank-dev verify` CLI エントリポイント
- */
+/** `ank-verify` / `ank-dev verify` CLI エントリポイント */
 export function runVerifyCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--json", "--skip-architecture", "--help", "-h"],

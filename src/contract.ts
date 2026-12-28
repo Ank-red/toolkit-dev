@@ -1,9 +1,9 @@
 /**
  * 構造化エラー契約・全件蓄積型 Result・公称 Branded 型基盤 (`@ankred/toolkit-dev/contract`)
  *
- * 例外送出（プログラム不変条件違反）と業務・検証エラーを明確に分離し、
- * `<層>_<DOMAIN>_<原因>` の固定形式エラーコードと複数エラーの一括返却を型安全に扱う。
- * 外部ランタイム依存および `Bun.` グローバル非依存（Node.js / Bun / ブラウザ共通利用可能）。
+ * 例外送出（プログラム不変条件違反）と業務・検証エラーを明確に分離し、 `<層>_<DOMAIN>_<原因>`
+ * の固定形式エラーコードと複数エラーの一括返却を型安全に扱う。 外部ランタイム依存および `Bun.` グローバル非依存（Node.js / Bun /
+ * ブラウザ共通利用可能）。
  */
 
 declare const BRAND_SYMBOL: unique symbol;
@@ -13,7 +13,10 @@ export type Brand<T, TLabel extends string> = T & {
   readonly [BRAND_SYMBOL]: TLabel;
 };
 
-/** エラー発生層の 1 文字識別子（F: UI/View, S: State, C: Core, I: IO/IPC/Storage, W: Worker/Backend） */
+/**
+ * エラー発生層の 1 文字識別子（F: UI/View, S: State, C: Core, I: IO/IPC/Storage, W:
+ * Worker/Backend）
+ */
 export type AnkErrorLayer = "F" | "S" | "C" | "I" | "W";
 
 /** エラー原因の標準分類コード */
@@ -74,16 +77,12 @@ const FALLBACK_ISSUE: AnkIssue<never> = {
   message: "不明なエラーが発生しました。",
 };
 
-/**
- * 検証済みの値へ公称 Branded 型ラベルを付与する
- */
+/** 検証済みの値へ公称 Branded 型ラベルを付与する */
 export function brand<T, TLabel extends string>(value: T): Brand<T, TLabel> {
   return value as Brand<T, TLabel>;
 }
 
-/**
- * 発生層・ドメイン・原因分類から正規化された `AnkErrorCode` を組み立てる
- */
+/** 発生層・ドメイン・原因分類から正規化された `AnkErrorCode` を組み立てる */
 export function buildErrorCode<TDomain extends string>(
   options: BuildErrorCodeOptions<TDomain>,
 ): AnkErrorCode<TDomain> {
@@ -97,9 +96,7 @@ export function buildErrorCode<TDomain extends string>(
   return `${layer}_${normalizedDomain}_${options.reason}` as AnkErrorCode<TDomain>;
 }
 
-/**
- * 単一の `AnkIssue` オブジェクトを生成する
- */
+/** 単一の `AnkIssue` オブジェクトを生成する */
 export function createIssue<TField extends string = string>(
   issue: AnkIssue<TField>,
 ): AnkIssue<TField> {
@@ -108,9 +105,7 @@ export function createIssue<TField extends string = string>(
     : { code: issue.code, message: issue.message };
 }
 
-/**
- * 成功結果（`AnkOk<T>`）を生成する
- */
+/** 成功結果（`AnkOk<T>`）を生成する */
 export function ok<T>(value: T): AnkOk<T> {
   return { ok: true, value };
 }
@@ -136,9 +131,7 @@ export function err<TField extends string = string>(
   return { ok: false, issues: [createIssue<TField>(first), ...rest] };
 }
 
-/**
- * 成功時のみ値を変換し、失敗時は保持しているエラー一覧をそのまま伝播する
- */
+/** 成功時のみ値を変換し、失敗時は保持しているエラー一覧をそのまま伝播する */
 export function mapResult<T, U, TField extends string = string>(
   result: AnkResult<T, TField>,
   mapper: (value: T) => U,
@@ -149,9 +142,7 @@ export function mapResult<T, U, TField extends string = string>(
   return ok(mapper(result.value));
 }
 
-/**
- * 成功時は内部値を返し、失敗時は指定したフォールバック値を返す
- */
+/** 成功時は内部値を返し、失敗時は指定したフォールバック値を返す */
 export function unwrapOr<T, TField extends string = string>(
   result: AnkResult<T, TField>,
   fallback: T,
@@ -159,9 +150,7 @@ export function unwrapOr<T, TField extends string = string>(
   return result.ok ? result.value : fallback;
 }
 
-/**
- * 複数項目のバリデーション指摘を途中で打ち切らず全件蓄積して `AnkResult` へ変換するコレクター
- */
+/** 複数項目のバリデーション指摘を途中で打ち切らず全件蓄積して `AnkResult` へ変換するコレクター */
 export class IssueCollector<TField extends string = string> {
   readonly #issues: AnkIssue<TField>[] = [];
 
@@ -189,9 +178,7 @@ export class IssueCollector<TField extends string = string> {
     return this;
   }
 
-  /**
-   * 別の `AnkResult` を取り込み、成功時はその値を返し、失敗時はエラーを蓄積して `undefined` を返す
-   */
+  /** 別の `AnkResult` を取り込み、成功時はその値を返し、失敗時はエラーを蓄積して `undefined` を返す */
   absorb<T>(result: AnkResult<T, TField>): T | undefined {
     if (result.ok) {
       return result.value;
@@ -200,9 +187,7 @@ export class IssueCollector<TField extends string = string> {
     return undefined;
   }
 
-  /**
-   * エラーが 0 件なら `buildValue()` で成功結果を生成し、1 件以上あれば全エラーを含む失敗結果を返す
-   */
+  /** エラーが 0 件なら `buildValue()` で成功結果を生成し、1 件以上あれば全エラーを含む失敗結果を返す */
   toResult<T>(buildValue: () => T): AnkResult<T, TField> {
     if (this.#issues.length > 0) {
       return err(this.#issues);

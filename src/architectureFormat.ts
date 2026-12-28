@@ -1,8 +1,8 @@
 /**
  * `ank-architecture` 向けの Markdown 整形・エスケープ・Mermaid 生成ヘルパー
  *
- * `src/architecture.ts` から一方向に参照され、doc コメント整形・テーブルセル安全なエスケープ・
- * Mermaid グラフ構築・手動記述ブロック抽出・`bun fmt` による決定論的フォーマットを担う。
+ * `src/architecture.ts` から一方向に参照され、doc コメント整形・テーブルセル安全なエスケープ・ Mermaid
+ * グラフ構築・手動記述ブロック抽出・`bun fmt` による決定論的フォーマットを担う。
  */
 
 /** 手動記述保護ブロック開始マーカー */
@@ -25,7 +25,7 @@ export interface MermaidModuleNode {
 }
 
 /**
- * doc コメントの 1 行を Markdown テーブル掲載向けに正規化する
+ * Doc コメントの 1 行を Markdown テーブル掲載向けに正規化する
  *
  * - コメント記号（`/**`, `*`, `//`, `//!`）および閉じ記号を除去する
  * - エスケープ済みバッククォート（`` \` ``）を `` ` `` に正規化する
@@ -49,16 +49,12 @@ export function cleanDocLine(raw: string): string {
   return normalized.replace(/\s+/g, " ").trim();
 }
 
-/**
- * 任意の文字列を Mermaid ノード ID として安全な識別子へ変換する
- */
+/** 任意の文字列を Mermaid ノード ID として安全な識別子へ変換する */
 function sanitizeMermaidId(raw: string): string {
   return `n_${raw.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 
-/**
- * Markdown テーブルセル内に安全に埋め込めるよう `|` と改行をエスケープする
- */
+/** Markdown テーブルセル内に安全に埋め込めるよう `|` と改行をエスケープする */
 export function escapeMarkdownCell(text: string): string {
   return text.replace(/\|/g, "\\|").replace(/\r?\n/g, " ").trim();
 }
@@ -118,9 +114,7 @@ export function buildMermaidGraph(
   return lines.join("\n");
 }
 
-/**
- * 既存の Markdown 本文から手動記述保護ブロック（`manual:start` 〜 `manual:end`）を抽出する
- */
+/** 既存の Markdown 本文から手動記述保護ブロック（`manual:start` 〜 `manual:end`）を抽出する */
 export function extractManualBlock(existingContent: string): string | null {
   const startMatch = /^<!-- manual:start -->[ \t]*$/m.exec(existingContent);
   if (!startMatch || startMatch.index === undefined) {
@@ -137,8 +131,8 @@ export function extractManualBlock(existingContent: string): string | null {
 /**
  * `bun fmt --no-script --stdin-filepath` を用いて Markdown 全文を整形し、LF 正規化済み文字列を返す
  *
- * `bun fmt` 自体が 1 パス目で不動点に達しない記号組み合わせ（テーブル内の未クォート `__APP_*__` 等）でも
- * 生成結果と `bun fmt --no-script --check` が完全一致するよう、最大 `MAX_BUN_FMT_PASSES` 回まで収束させる。
+ * `bun fmt` 自体が 1 パス目で不動点に達しない記号組み合わせ（テーブル内の未クォート `__APP_*__` 等）でも 生成結果と `bun
+ * fmt --no-script --check` が完全一致するよう、最大 `MAX_BUN_FMT_PASSES` 回まで収束させる。
  */
 export function formatMarkdownWithBunFmt(
   rawMarkdown: string,

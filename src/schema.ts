@@ -2,8 +2,8 @@
  * 外部依存ゼロの宣言的データスキーマ・正規化・全件蓄積バリデーション基盤 (`@ankred/toolkit-dev/schema`)
  *
  * 1 つのスキーマ定義から「静的な TypeScript 型 (`InferSchema`)」「実行時型ガード (`is`)」
- * 「範囲クランプ等の正規化」「プロトタイプ汚染防御付き全件エラー収集 (`parse` → `AnkResult`)」を導出する。
- * `Bun.` グローバル非依存（Node.js / Bun / ブラウザ共通利用可能）。
+ * 「範囲クランプ等の正規化」「プロトタイプ汚染防御付き全件エラー収集 (`parse` → `AnkResult`)」を導出する。 `Bun.`
+ * グローバル非依存（Node.js / Bun / ブラウザ共通利用可能）。
  */
 
 import type {
@@ -172,9 +172,7 @@ function formatTargetLabel(
   return label ?? ctx.path ?? "値";
 }
 
-/**
- * 検証関数から共通メソッド（`parse` / `parseOrThrow` / `is`）を備えた `Schema<T>` を構築する
- */
+/** 検証関数から共通メソッド（`parse` / `parseOrThrow` / `is`）を備えた `Schema<T>` を構築する */
 export function createSchema<T>(
   runner: (input: unknown, ctx: SchemaContext) => AnkResult<T>,
 ): Schema<T> {

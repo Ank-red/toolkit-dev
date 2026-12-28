@@ -1,6 +1,4 @@
-/**
- * CI リリース向け GitHub API / GitHub Release 操作ヘルパー
- */
+/** CI リリース向け GitHub API / GitHub Release 操作ヘルパー */
 
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -58,9 +56,7 @@ export interface FinalizeReleaseParams extends GithubActionContext {
   dryRun: boolean;
 }
 
-/**
- * GitHub Actions の `GITHUB_OUTPUT` 形式で行を追記する
- */
+/** GitHub Actions の `GITHUB_OUTPUT` 形式で行を追記する */
 export function writeGithubOutputs(
   outputPath: string | undefined,
   entries: Record<string, string | boolean>,
@@ -72,9 +68,7 @@ export function writeGithubOutputs(
   appendFileSync(outputPath, `${lines.join("\n")}\n`, "utf8");
 }
 
-/**
- * Release ID / Asset ID が安全な数値文字列であることを検証する
- */
+/** Release ID / Asset ID が安全な数値文字列であることを検証する */
 export function assertValidReleaseId(raw: string | undefined): string {
   const trimmed = (raw ?? "").trim();
   if (!/^\d+$/.test(trimmed)) {
@@ -83,13 +77,11 @@ export function assertValidReleaseId(raw: string | undefined): string {
   return trimmed;
 }
 
-/**
- * `GITHUB_REPOSITORY` 環境変数から `owner/repo` を検証して返す
- */
+/** `GITHUB_REPOSITORY` 環境変数から `owner/repo` を検証して返す */
 function resolveGithubRepository(
   env: Record<string, string | undefined>,
 ): string {
-  const repo = (env.GITHUB_REPOSITORY ?? "").trim();
+  const repo = (env["GITHUB_REPOSITORY"] ?? "").trim();
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
     throw new Error(
       `GITHUB_REPOSITORY が未設定または不正です: ${repo || "(空)"}`,
@@ -98,9 +90,7 @@ function resolveGithubRepository(
   return repo;
 }
 
-/**
- * リポジトリが Private であることを Fail-Closed で検証する
- */
+/** リポジトリが Private であることを Fail-Closed で検証する */
 export function assertPrivateRepository(ctx: GithubActionContext): void {
   const repo = resolveGithubRepository(ctx.env);
   const res = runCheckedCommand(
@@ -117,9 +107,7 @@ export function assertPrivateRepository(ctx: GithubActionContext): void {
   console.log(`[ci-release] Private リポジトリ検証 OK: ${repo}`);
 }
 
-/**
- * リリースタイトルを接頭辞付きで整形する
- */
+/** リリースタイトルを接頭辞付きで整形する */
 export function formatReleaseTitle(
   tagName: string,
   titlePrefix: string | undefined,
@@ -128,9 +116,7 @@ export function formatReleaseTitle(
   return prefix.length > 0 ? `${prefix} ${tagName}` : tagName;
 }
 
-/**
- * Draft Release に添付された `latest.json` のダウンロード URL を該当タグ配下へ書き換える
- */
+/** Draft Release に添付された `latest.json` のダウンロード URL を該当タグ配下へ書き換える */
 function fixUpdaterLatestJson(params: FixUpdaterJsonParams): void {
   if (params.dryRun) {
     console.log(
@@ -245,9 +231,7 @@ function fixUpdaterLatestJson(params: FixUpdaterJsonParams): void {
   }
 }
 
-/**
- * 単一 Draft Release を作成または更新して `release_id` を返す
- */
+/** 単一 Draft Release を作成または更新して `release_id` を返す */
 export function createOrUpdateDraftRelease(params: ReleasePublishParams): {
   releaseId: string;
   updated: boolean;
@@ -290,9 +274,9 @@ export function createOrUpdateDraftRelease(params: ReleasePublishParams): {
       draft: true,
       prerelease: params.isPrerelease,
     };
-    const targetSha = (params.env.GITHUB_SHA ?? "").trim();
+    const targetSha = (params.env["GITHUB_SHA"] ?? "").trim();
     if (targetSha.length > 0) {
-      payload.target_commitish = targetSha;
+      payload["target_commitish"] = targetSha;
     }
     writeFileSync(payloadPath, JSON.stringify(payload), "utf8");
 
@@ -344,9 +328,7 @@ export function createOrUpdateDraftRelease(params: ReleasePublishParams): {
   }
 }
 
-/**
- * Draft Release をアトミックに公開する
- */
+/** Draft Release をアトミックに公開する */
 export function finalizeDraftRelease(params: FinalizeReleaseParams): boolean {
   const releaseId = assertValidReleaseId(params.releaseId);
   const repo = resolveGithubRepository(params.env);
@@ -392,9 +374,7 @@ export function finalizeDraftRelease(params: FinalizeReleaseParams): boolean {
   return true;
 }
 
-/**
- * 通常の GitHub Release を作成または更新する
- */
+/** 通常の GitHub Release を作成または更新する */
 export function createOrEditRelease(params: ReleasePublishParams): boolean {
   if (params.dryRun) {
     console.log(

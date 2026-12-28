@@ -1,5 +1,6 @@
 /**
- * バージョン管理ファイル（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` / `Cargo.lock`）の検出・整合検証・置換
+ * バージョン管理ファイル（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` /
+ * `Cargo.lock`）の検出・整合検証・置換
  *
  * インデント・改行コード・TOML 複数行文字列・コメントを壊さずにバージョンのみを安全に更新する。
  */
@@ -104,9 +105,7 @@ function isTomlPackageSectionHeader(trimmed: string): boolean {
   return /^\[package\](?:\s*#.*)?$/.test(trimmed);
 }
 
-/**
- * Cargo.toml の `[package]` セクションから指定キー（`name` / `version`）を読み取る
- */
+/** Cargo.toml の `[package]` セクションから指定キー（`name` / `version`）を読み取る */
 export function readCargoPackageField(
   cargoTomlContent: string,
   field: "name" | "version",
@@ -138,8 +137,7 @@ export function readCargoPackageField(
 /**
  * Cargo.toml の `[package]` セクション内 `version` 行を書き換えた文字列を返す
  *
- * 元のインデント・引用符（`"` / `'`）・末尾インラインコメントを保持し、
- * 複数行文字列リテラル内の擬似セクション／擬似キーを誤置換しない。
+ * 元のインデント・引用符（`"` / `'`）・末尾インラインコメントを保持し、 複数行文字列リテラル内の擬似セクション／擬似キーを誤置換しない。
  */
 export function replaceCargoTomlVersion(
   cargoTomlContent: string,
@@ -227,10 +225,7 @@ function tryReplaceTopLevelVersionProperty(
   );
 }
 
-/**
- * JSON テキスト内のトップレベル `"version"` 文字列値のみを、
- * 既存のインデント・改行コード・配列フォーマットを崩さずに置換する
- */
+/** JSON テキスト内のトップレベル `"version"` 文字列値のみを、 既存のインデント・改行コード・配列フォーマットを崩さずに置換する */
 export function replaceJsonTopLevelVersion(
   jsonContent: string,
   nextVersion: string,
@@ -274,9 +269,7 @@ export function replaceJsonTopLevelVersion(
   throw new Error('JSON のトップレベル "version" フィールドが見つかりません');
 }
 
-/**
- * 対象ディレクトリ内のバージョン管理ファイルを自動検出する
- */
+/** 対象ディレクトリ内のバージョン管理ファイルを自動検出する */
 export function detectVersionTargets(
   cwd: string,
   config?: ReleaseConfig,
@@ -320,9 +313,7 @@ export function detectVersionTargets(
   };
 }
 
-/**
- * 存在するすべてのバージョンファイル間でバージョン文字列が一致していることを検証する
- */
+/** 存在するすべてのバージョンファイル間でバージョン文字列が一致していることを検証する */
 export function assertConsistentVersions(
   targets: DetectedVersionTargets,
 ): string {
@@ -385,9 +376,7 @@ export function assertConsistentVersions(
   return expected.version;
 }
 
-/**
- * 検出済みターゲットから現在の基準バージョンを読み取る（`package.json` 優先、無ければ `Cargo.toml`）
- */
+/** 検出済みターゲットから現在の基準バージョンを読み取る（`package.json` 優先、無ければ `Cargo.toml`） */
 export function readCurrentVersion(targets: DetectedVersionTargets): string {
   if (targets.packageJsonPath) {
     const pkg = JSON.parse(readFileSync(targets.packageJsonPath, "utf8")) as {
@@ -410,7 +399,8 @@ export function readCurrentVersion(targets: DetectedVersionTargets): string {
 }
 
 /**
- * Cargo.lock の場所を解決する（`cargoDir/Cargo.lock` 優先、無ければ Cargo Workspace ルート `cwd/Cargo.lock` へフォールバック）
+ * Cargo.lock の場所を解決する（`cargoDir/Cargo.lock` 優先、無ければ Cargo Workspace ルート
+ * `cwd/Cargo.lock` へフォールバック）
  */
 export function resolveCargoLockPath(
   cwd: string,

@@ -2,11 +2,10 @@
 /**
  * リポジトリ構成・公開 API 仕様書自動生成 CLI (`ank-architecture` / `ank-dev architecture`)
  *
- * 指定リポジトリを走査し、`README/ARCHITECTURE.md` を決定論的に生成する。
- * 既存の `<!-- manual:start -->` 〜 `<!-- manual:end -->` ブロックはそのまま保持する。
+ * 指定リポジトリを走査し、`README/ARCHITECTURE.md` を決定論的に生成する。 既存の `<!-- manual:start -->`
+ * 〜 `<!-- manual:end -->` ブロックはそのまま保持する。
  *
- * 使い方:
- *   ank-architecture [dir] [--dir <path>] [--output <path>] [--check]
+ * 使い方: ank-architecture [dir] [--dir <path>] [--output <path>] [--check]
  */
 
 import {
@@ -127,7 +126,7 @@ export interface ArchitectureMetrics {
   totalLines: number;
   /** 800 行超ファイルの相対パス一覧 */
   oversizedFiles: Array<{ relPath: string; lines: number }>;
-  /** doc 未記載の公開型／関数一覧 */
+  /** Doc 未記載の公開型／関数一覧 */
   undocumentedExports: Array<{ file: string; kind: string; name: string }>;
 }
 
@@ -653,9 +652,7 @@ function renderArchitectureSections(params: {
   return `${sections.join("\n")}\n`;
 }
 
-/**
- * 指定リポジトリを走査し、`README/ARCHITECTURE.md` の内容を生成・出力・検証する
- */
+/** 指定リポジトリを走査し、`README/ARCHITECTURE.md` の内容を生成・出力・検証する */
 export function generateArchitectureMarkdown(
   options: GenerateArchitectureOptions = {},
 ): GenerateArchitectureResult {
@@ -746,9 +743,7 @@ export function generateArchitectureMarkdown(
   };
 }
 
-/**
- * `ank-architecture` / `ank-dev architecture` CLI エントリポイント
- */
+/** `ank-architecture` / `ank-dev architecture` CLI エントリポイント */
 export function runArchitectureCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--check", "--help", "-h"],

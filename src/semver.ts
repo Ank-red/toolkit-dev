@@ -1,7 +1,8 @@
 /**
  * SemVer パース・比較・プレリリース識別子検証・安全な Git 参照／パス検証ユーティリティ
  *
- * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` / `commitHistory.ts` から一方向に参照されるコア層。
+ * `release.ts` / `changelog.ts` / `releaseNotes.ts` / `context.ts` /
+ * `commitHistory.ts` から一方向に参照されるコア層。
  */
 
 import type { Stats } from "node:fs";
@@ -20,9 +21,7 @@ export interface ParsedVersion {
 /** プレリリース識別子（`pre` / `alpha` / `beta` / `rc` 等）の許可形式 */
 export const PRE_TAG_PATTERN = /^[a-zA-Z][a-zA-Z0-9-]*$/;
 
-/**
- * プレリリース識別子の形式を検証し、不正な場合は例外を送出する
- */
+/** プレリリース識別子の形式を検証し、不正な場合は例外を送出する */
 export function assertValidPreTag(preTag: string): string {
   const trimmed = preTag.trim();
   if (!PRE_TAG_PATTERN.test(trimmed)) {
@@ -33,9 +32,7 @@ export function assertValidPreTag(preTag: string): string {
   return trimmed;
 }
 
-/**
- * SemVer 文字列をパースする（`MAJOR.MINOR.PATCH` または `MAJOR.MINOR.PATCH-<tag>.<num>`）
- */
+/** SemVer 文字列をパースする（`MAJOR.MINOR.PATCH` または `MAJOR.MINOR.PATCH-<tag>.<num>`） */
 export function parseSemver(version: string): ParsedVersion {
   const match =
     /^(\d+)\.(\d+)\.(\d+)(?:-([a-zA-Z][a-zA-Z0-9-]*)\.(\d+))?$/.exec(
@@ -91,8 +88,8 @@ export type BumpCommand = "major" | "minor" | "patch" | "pre" | "release";
  * - `pre`: プレリリース中かつ同タグなら番号を +1、別タグ指定なら `<tag>.1` へ切替、安定版なら次パッチの `-<tag>.1`
  * - `release`: バージョンを変更せず現在値を返す
  * - `startPrerelease` 指定時（CLI の `--pre`）: `major` / `minor` / `patch` の繰り上げ先を
- *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` → `1.0.0-pre.1`）。
- *   識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
+ *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` →
+ *   `1.0.0-pre.1`）。 識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
  */
 function computeStartedPrereleaseVersion(
   current: string,
@@ -167,9 +164,7 @@ export function computeNextVersion(
 /** Git 参照として危険・不正な文字パターン（空白・制御文字・範囲/グロブ/リビジョン演算子） */
 const UNSAFE_GIT_REF_CHARS_RE = /[\s\u0000-\u001f\u007f~^:\\?*[]/;
 
-/**
- * Git 参照名（タグ・ブランチ・コミットハッシュ等）がオプション注入や不正構文を含まないことを検証する
- */
+/** Git 参照名（タグ・ブランチ・コミットハッシュ等）がオプション注入や不正構文を含まないことを検証する */
 export function assertSafeGitRef(ref: string, label = "Git 参照"): string {
   if (
     ref.length === 0 ||

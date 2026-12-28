@@ -1,12 +1,16 @@
 /**
- * Svelte 5 / TypeScript ライブラリ向け共通 `dist/` パッケージビルダー (`@ankred/toolkit-dev/svelteExports`)
+ * Svelte 5 / TypeScript ライブラリ向け共通 `dist/` パッケージビルダー
+ * (`@ankred/toolkit-dev/svelteExports`)
  *
- * 外部ランタイム依存ゼロを維持するため `svelte/compiler` は直接 import せず、
- * 呼び出し側パッケージから `compile` / `compileModule` を注入する。
- *   1. `.ts` -> `.js` + `.d.ts`（`Bun.Transpiler` + `tsc --emitDeclarationOnly`）
- *   2. `.svelte.ts` -> 純粋 JS + Runes の `.svelte.js` + `.svelte.d.ts`（`compileModule()` 検証付き）
- *   3. `.svelte` -> `<script>` から TS 除去済みの `.svelte` + `.svelte.d.ts` + `.d.svelte.ts`（`compile()` 検証付き）
- *   4. `svelte.d.ts` -> `.svelte` 解決非依存の純粋 TypeScript 型定義
+ * 外部ランタイム依存ゼロを維持するため `svelte/compiler` は直接 import せず、 呼び出し側パッケージから `compile` /
+ * `compileModule` を注入する。
+ *
+ * 1. `.ts` -> `.js` + `.d.ts`（`Bun.Transpiler` + `tsc --emitDeclarationOnly`）
+ * 2. `.svelte.ts` -> 純粋 JS + Runes の `.svelte.js` +
+ *    `.svelte.d.ts`（`compileModule()` 検証付き）
+ * 3. `.svelte` -> `<script>` から TS 除去済みの `.svelte` + `.svelte.d.ts` +
+ *    `.d.svelte.ts`（`compile()` 検証付き）
+ * 4. `svelte.d.ts` -> `.svelte` 解決非依存の純粋 TypeScript 型定義
  */
 
 import {
@@ -72,7 +76,10 @@ export interface SvelteLibraryExportsConfig {
   readonly compiler: SvelteCompilerLike;
   /** 公開 Svelte コンポーネント定義一覧 */
   readonly componentSpecs: readonly SvelteComponentExportSpec[];
-  /** 公開 Props 型を単一正本として置く `src/` 相対モジュールパス（拡張子なし、既定: `"core/svelteComponentProps"`） */
+  /**
+   * 公開 Props 型を単一正本として置く `src/` 相対モジュールパス（拡張子なし、既定:
+   * `"core/svelteComponentProps"`）
+   */
   readonly propsSourceModule?: string;
   /** `dist/svelte.d.ts` 先頭で `./core/types.js` から追加 import する型名一覧 */
   readonly svelteEntryExtraTypeImports?: readonly string[];
@@ -98,9 +105,7 @@ const tsTranspiler = new Bun.Transpiler({
   loader: "ts",
 });
 
-/**
- * Svelte 5 / TS ライブラリ `src/` から公開用 `dist/` を一時領域で生成・検証し、成功時のみアトミック差し替えする
- */
+/** Svelte 5 / TS ライブラリ `src/` から公開用 `dist/` を一時領域で生成・検証し、成功時のみアトミック差し替えする */
 export async function buildSvelteLibraryExports(
   config: SvelteLibraryExportsConfig,
   options: BuildSvelteExportsOptions = {},

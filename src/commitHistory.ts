@@ -1,8 +1,8 @@
 /**
  * コミット履歴の分類とタグ単位の範囲収集（`changelog.ts` / `vite.ts` 共通のコア層）
  *
- * `Bun.` グローバル API に依存せず、`node:child_process` の `spawnSync` のみで完結する。
- * そのため Node.js 互換サブパス（`@ankred/toolkit-dev/vite`）からも安全に利用できる。
+ * `Bun.` グローバル API に依存せず、`node:child_process` の `spawnSync` のみで完結する。 そのため
+ * Node.js 互換サブパス（`@ankred/toolkit-dev/vite`）からも安全に利用できる。
  */
 
 import { spawnSync } from "node:child_process";
@@ -49,9 +49,7 @@ export const CATEGORY_RULES: readonly {
   { key: "remove", prefixes: ["remove", "del", "delete", "clean"] },
 ];
 
-/**
- * コミット 1 行目サブジェクトを ANKRED 5 種規約で分類する（非掲載対象なら `null`）
- */
+/** コミット 1 行目サブジェクトを ANKRED 5 種規約で分類する（非掲載対象なら `null`） */
 export function classifyCommitSubject(
   subject: string,
 ): ClassifiedCommit | null {
@@ -79,9 +77,7 @@ export function classifyCommitSubject(
   return { category, summary, rawSubject: subj };
 }
 
-/**
- * SemVer として比較し、比較できない場合は安定版優先・文字列順で比較する
- */
+/** SemVer として比較し、比較できない場合は安定版優先・文字列順で比較する */
 export function compareTagSafely(a: string, b: string): number {
   try {
     return compareSemver(a, b);
@@ -95,9 +91,7 @@ export function compareTagSafely(a: string, b: string): number {
 
 const SEMVER_TAG_NAME_RE = /^(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
-/**
- * タグ名（`v1.2.3` / `app-v1.2.3` / `1.2.3`）を `v` 付きバージョンへ正規化する（対象外は `null`）
- */
+/** タグ名（`v1.2.3` / `app-v1.2.3` / `1.2.3`）を `v` 付きバージョンへ正規化する（対象外は `null`） */
 export function normalizeSemverTagName(
   tagName: string,
   includePrereleaseTags: boolean,
@@ -109,9 +103,7 @@ export function normalizeSemverTagName(
   return `v${raw}`;
 }
 
-/**
- * `git log --format=%D` のデコレーション文字列から最も高い SemVer タグを抽出する
- */
+/** `git log --format=%D` のデコレーション文字列から最も高い SemVer タグを抽出する */
 export function extractSemverTag(
   refs: string,
   includePrereleaseTags: boolean,
@@ -189,8 +181,8 @@ function collectSortedSemverTags(
 /**
  * HEAD から到達できる SemVer タグごとに「直前のタグ..タグ」の範囲でコミットを収集する
  *
- * タグの付いたコミット自身を `--no-merges` で除外しても範囲の境界として機能するため、
- * `prime` マージ時に CI がマージコミットへ付けるプレリリースタグも正しく区切りになる。
+ * タグの付いたコミット自身を `--no-merges` で除外しても範囲の境界として機能するため、 `prime` マージ時に CI
+ * がマージコミットへ付けるプレリリースタグも正しく区切りになる。
  *
  * - 同じコミットに複数のタグがある場合は最も高いバージョン（安定版優先）を採用する
  * - 戻り値は新しい順（先頭が未タグの HEAD 側）
@@ -309,8 +301,8 @@ export interface CollectGitChangelogOptions {
   /** `pendingReleaseTag` 指定時に見出しへ記載する日付（YYYY-MM-DD、既定: 当日） */
   pendingReleaseDate?: string;
   /**
-   * 非 Git ディレクトリや Git 実行失敗時に例外を送出するか（既定: `true`）
-   * `false` を指定すると Vite ビルド注入向けに空配列へ安全フォールバックする
+   * 非 Git ディレクトリや Git 実行失敗時に例外を送出するか（既定: `true`） `false` を指定すると Vite
+   * ビルド注入向けに空配列へ安全フォールバックする
    */
   strict?: boolean;
 }
@@ -454,9 +446,7 @@ function collectClassifiedRangeCommits(
   return commits;
 }
 
-/**
- * Git ログからタグ単位でグルーピングされた変更履歴配列を構築する（Node.js / Bun 両対応）
- */
+/** Git ログからタグ単位でグルーピングされた変更履歴配列を構築する（Node.js / Bun 両対応） */
 export function collectGitChangelog(
   options: CollectGitChangelogOptions = {},
 ): ChangelogRelease[] {
@@ -512,9 +502,7 @@ export function collectGitChangelog(
   return releases;
 }
 
-/**
- * タグ単位のリリース履歴配列をフラットなコミット配列へ変換する
- */
+/** タグ単位のリリース履歴配列をフラットなコミット配列へ変換する */
 export function toFlatChangelogEntries(
   releases: readonly ChangelogRelease[],
 ): FlatCommitEntry[] {

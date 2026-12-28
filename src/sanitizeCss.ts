@@ -1,11 +1,11 @@
 /**
  * カスタム CSS サニタイザ・トークン検証・HTML 埋込 JSON エスケープ (`@ankred/toolkit-dev/sanitizeCss`)
  *
- * ユーザー提供のカスタム CSS から NULL / 制御文字・未閉じを含むコメント除去・
- * 行継続および 16 進/単文字エスケープ復号・不動点反復サニタイズを行い、
- * `@import` / `@charset` / `@namespace`・`expression()`・`image-set()`・`src()`・
- * `-moz-binding:`・`behavior:`・HTML タグ・危険な `url(...)` 参照を多層遮断する。
- * 外部ランタイム依存および `Bun.` グローバル非依存。
+ * ユーザー提供のカスタム CSS から NULL / 制御文字・未閉じを含むコメント除去・ 行継続および 16
+ * 進/単文字エスケープ復号・不動点反復サニタイズを行い、 `@import` / `@charset` /
+ * `@namespace`・`expression()`・`image-set()`・`src()`・
+ * `-moz-binding:`・`behavior:`・HTML タグ・危険な `url(...)` 参照を多層遮断する。 外部ランタイム依存および
+ * `Bun.` グローバル非依存。
  */
 
 /** カスタム CSS の最大許容長（文字数） */
@@ -51,9 +51,7 @@ const DANGEROUS_DATA_SCHEME_RE =
 const DANGEROUS_DECODED_PROBE_RE =
   /@(?:import|charset|namespace)\b|(?<![a-zA-Z0-9_-])(?:expression|url|(?:-webkit-)?image-set|src)\s*\(|(?<![a-zA-Z0-9_-])(?:-moz-binding|behavior)\s*:|(?:javascript|vbscript|data)\s*:|<\/?\s*(?:style|script|link|meta|iframe|object|embed)\b|<|\/\*|<!--|-->/i;
 
-/**
- * CSS コメント（未閉じコメント含む）を反復除去する
- */
+/** CSS コメント（未閉じコメント含む）を反復除去する */
 export function stripCssComments(css: string): string {
   let current = css;
   for (let pass = 0; pass < 8; pass += 1) {
@@ -66,9 +64,7 @@ export function stripCssComments(css: string): string {
   return current;
 }
 
-/**
- * CSS エスケープシーケンス（行継続・`\xx...` 16 進エスケープ・`\c` 単文字エスケープ）を復号する
- */
+/** CSS エスケープシーケンス（行継続・`\xx...` 16 進エスケープ・`\c` 単文字エスケープ）を復号する */
 export function decodeCssEscapes(css: string): string {
   return css.replace(
     CSS_ESCAPE_TOKEN_RE,
@@ -93,16 +89,12 @@ export function decodeCssEscapes(css: string): string {
   );
 }
 
-/**
- * CSS カスタムプロパティ名が安全な形式（`--[a-zA-Z0-9_-]{1,64}`）か検証する
- */
+/** CSS カスタムプロパティ名が安全な形式（`--[a-zA-Z0-9_-]{1,64}`）か検証する */
 export function isValidCssTokenName(name: string): boolean {
   return CSS_TOKEN_NAME_RE.test(name);
 }
 
-/**
- * CSS カスタムプロパティ値からインジェクション構文（`;` / `{` / `}` / `url(` / 制御文字等）を遮断して検証する
- */
+/** CSS カスタムプロパティ値からインジェクション構文（`;` / `{` / `}` / `url(` / 制御文字等）を遮断して検証する */
 export function sanitizeCssTokenValue(
   rawValue: string | undefined,
 ): string | null {
@@ -155,7 +147,8 @@ export function sanitizeCssTokenValue(
 }
 
 /**
- * HTML `<script>` 要素内へ埋め込む JSON 文字列の `<` / `>` / `&` / `\u2028` / `\u2029` を安全にエスケープする
+ * HTML `<script>` 要素内へ埋め込む JSON 文字列の `<` / `>` / `&` / `\u2028` / `\u2029`
+ * を安全にエスケープする
  */
 export function serializeJsonForHtmlScript(value: unknown): string {
   const serialized = JSON.stringify(value);
@@ -563,9 +556,7 @@ function stripCssCommentsAndTagsPass(
   return working;
 }
 
-/**
- * カスタム CSS をサニタイズし、結果と遮断理由の詳細レポートを返す
- */
+/** カスタム CSS をサニタイズし、結果と遮断理由の詳細レポートを返す */
 export function inspectCustomCss(
   rawCss: string,
   options: SanitizeCssOptions = {},
@@ -652,9 +643,7 @@ export function inspectCustomCss(
   };
 }
 
-/**
- * カスタム CSS をサニタイズし、安全な CSS 文字列のみを返す
- */
+/** カスタム CSS をサニタイズし、安全な CSS 文字列のみを返す */
 export function sanitizeCustomCss(
   rawCss: string,
   options: SanitizeCssOptions = {},

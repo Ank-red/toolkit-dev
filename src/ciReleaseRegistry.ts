@@ -1,6 +1,4 @@
-/**
- * CI リリース向け外部レジストリ（npm / crates.io）検証・公開ハンドラ
- */
+/** CI リリース向け外部レジストリ（npm / crates.io）検証・公開ハンドラ */
 
 import { readFileSync } from "node:fs";
 import type { CommandRunner, RegistryFetcher } from "./processRunner.ts";
@@ -8,7 +6,7 @@ import { runCheckedCommand } from "./processRunner.ts";
 import { parseSemver } from "./semver.ts";
 import type { DetectedVersionTargets } from "./versionFiles.ts";
 
-/** crates.io API 照会時に送信する User-Agent */
+/** Crates.io API 照会時に送信する User-Agent */
 const CRATES_USER_AGENT =
   "ankred-toolkit-dev-ci-release (+https://github.com/Ank-red/toolkit-dev)";
 
@@ -68,9 +66,7 @@ export function assertStableVersion(version: string): string {
   return `${parsed.major}.${parsed.minor}.${parsed.patch}`;
 }
 
-/**
- * npm レジストリに指定パッケージの指定バージョンが公開済みかを照会する
- */
+/** Npm レジストリに指定パッケージの指定バージョンが公開済みかを照会する */
 export async function isNpmVersionPublished(
   packageName: string,
   version: string,
@@ -98,9 +94,7 @@ export async function isNpmVersionPublished(
   );
 }
 
-/**
- * crates.io レジストリに指定クレートの指定バージョンが公開済みかを照会する
- */
+/** Crates.io レジストリに指定クレートの指定バージョンが公開済みかを照会する */
 export async function isCratesVersionPublished(
   crateName: string,
   version: string,
@@ -140,7 +134,7 @@ function readPackageJsonMeta(packageJsonPath: string): {
   };
 }
 
-/** npm レジストリ公開ハンドラ */
+/** Npm レジストリ公開ハンドラ */
 const npmPublisher: RegistryPublisher = {
   id: "npm",
   isPublished: isNpmVersionPublished,
@@ -189,7 +183,7 @@ const npmPublisher: RegistryPublisher = {
   },
 };
 
-/** crates.io レジストリ公開ハンドラ */
+/** Crates.io レジストリ公開ハンドラ */
 const cratesPublisher: RegistryPublisher = {
   id: "crates",
   isPublished: isCratesVersionPublished,
@@ -215,7 +209,7 @@ const cratesPublisher: RegistryPublisher = {
       );
       return { published: false, shouldPublishExternally: false };
     }
-    if (ctx.env.CARGO_REGISTRY_TOKEN) {
+    if (ctx.env["CARGO_REGISTRY_TOKEN"]) {
       if (ctx.dryRun) {
         console.log(
           `[ci-release][dry-run] cargo publish (${ctx.targets.crateName} v${stableVersion})`,
@@ -249,9 +243,7 @@ export const REGISTRY_PUBLISHERS: Readonly<
   crates: cratesPublisher,
 };
 
-/**
- * crates.io 専用公開ステップ（OIDC トークン発行直後の呼び出し用）を実行する
- */
+/** Crates.io 専用公開ステップ（OIDC トークン発行直後の呼び出し用）を実行する */
 export async function executePublishCratesOnly(
   ctx: RegistryPublishContext,
 ): Promise<{ skipped: boolean; reason?: string; published: boolean }> {
