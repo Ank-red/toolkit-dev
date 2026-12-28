@@ -1,6 +1,4 @@
-/**
- * 途中失敗時のロールバック用ファイルスナップショット取得・復元モジュール
- */
+/** 途中失敗時のロールバック用ファイルスナップショット取得・復元モジュール */
 
 import {
   existsSync,
@@ -34,9 +32,7 @@ function collectMissingParentDirs(filePath: string): string[] {
   return missing;
 }
 
-/**
- * 書き換え・新規生成される可能性があるファイル群の実行前状態をメモリへ保存する
- */
+/** 書き換え・新規生成される可能性があるファイル群の実行前状態をメモリへ保存する */
 export function captureFileSnapshots(
   filePaths: readonly (string | null | undefined)[],
 ): FileSnapshot[] {
@@ -61,9 +57,7 @@ export function captureFileSnapshots(
   return snapshots;
 }
 
-/**
- * 保存したスナップショットから全対象ファイルを元状態へ復元（または新規ファイルを削除）する
- */
+/** 保存したスナップショットから全対象ファイルを元状態へ復元（または新規ファイルを削除）する */
 export function restoreFileSnapshots(snapshots: readonly FileSnapshot[]): void {
   const errors: Error[] = [];
   const dirsToCleanup: string[] = [];

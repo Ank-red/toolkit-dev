@@ -25,16 +25,12 @@ export interface BumpCompletionParams {
   noPush: boolean;
 }
 
-/**
- * パス区切りを POSIX `/` 形式へ正規化する
- */
+/** パス区切りを POSIX `/` 形式へ正規化する */
 export function normalizePosixPath(filePath: string): string {
   return filePath.replace(/\\/g, "/");
 }
 
-/**
- * 外部コマンドを同期実行し、非ゼロ終了時は例外を送出する
- */
+/** 外部コマンドを同期実行し、非ゼロ終了時は例外を送出する */
 export function runCmd(cmd: string[], options: ReleaseCmdOptions): string {
   const proc = Bun.spawnSync(cmd, {
     cwd: options.cwd,
@@ -86,9 +82,7 @@ export function parsePorcelainStatusZ(output: string): string[] {
   return Array.from(dirty).sort();
 }
 
-/**
- * 作業ツリーに存在する未コミット変更・未追跡ファイル一覧（POSIX 正規化済み）を返す
- */
+/** 作業ツリーに存在する未コミット変更・未追跡ファイル一覧（POSIX 正規化済み）を返す */
 export function listDirtyWorkingTreePaths(cwd: string): string[] {
   const proc = Bun.spawnSync(
     ["git", "status", "--porcelain=v1", "--untracked-files=all", "-z"],
@@ -108,9 +102,7 @@ export function listDirtyWorkingTreePaths(cwd: string): string[] {
   return parsePorcelainStatusZ(stdout);
 }
 
-/**
- * 作業ツリーがクリーンであることを検証し、差分があれば変更一覧を含めて例外を送出する
- */
+/** 作業ツリーがクリーンであることを検証し、差分があれば変更一覧を含めて例外を送出する */
 export function ensureCleanWorkingTree(cwd: string): void {
   const dirtyPaths = listDirtyWorkingTreePaths(cwd);
   if (dirtyPaths.length > 0) {
@@ -121,9 +113,7 @@ export function ensureCleanWorkingTree(cwd: string): void {
   }
 }
 
-/**
- * HEAD がブランチにアタッチされていることを検証し、現在ブランチ名を返す
- */
+/** HEAD がブランチにアタッチされていることを検証し、現在ブランチ名を返す */
 export function ensureAttachedBranch(cwd: string): string {
   const proc = Bun.spawnSync(["git", "symbolic-ref", "--short", "-q", "HEAD"], {
     cwd,
@@ -139,9 +129,7 @@ export function ensureAttachedBranch(cwd: string): string {
   return branch;
 }
 
-/**
- * 現在のブランチ名を取得する（detached HEAD 等で取得できない場合は `null` を返す）
- */
+/** 現在のブランチ名を取得する（detached HEAD 等で取得できない場合は `null` を返す） */
 export function readCurrentBranchOrNull(cwd: string): string | null {
   const proc = Bun.spawnSync(["git", "symbolic-ref", "--short", "-q", "HEAD"], {
     cwd,
@@ -153,9 +141,7 @@ export function readCurrentBranchOrNull(cwd: string): string | null {
   return branch || null;
 }
 
-/**
- * ローカルリポジトリに同名タグが存在しないことを検証する
- */
+/** ローカルリポジトリに同名タグが存在しないことを検証する */
 export function ensureNoLocalTag(cwd: string, tag: string): void {
   const existingTag = runCmd(["git", "tag", "-l", "--", tag], {
     cwd,
@@ -168,9 +154,7 @@ export function ensureNoLocalTag(cwd: string, tag: string): void {
   }
 }
 
-/**
- * リモート `origin` に同名タグが存在しないことを検証する
- */
+/** リモート `origin` に同名タグが存在しないことを検証する */
 export function ensureNoRemoteTag(cwd: string, tag: string): void {
   const hasOrigin = Bun.spawnSync(["git", "remote", "get-url", "origin"], {
     cwd,
@@ -202,9 +186,7 @@ export function ensureNoRemoteTag(cwd: string, tag: string): void {
   }
 }
 
-/**
- * 指定ファイルが Git 追跡対象かどうかを判定する
- */
+/** 指定ファイルが Git 追跡対象かどうかを判定する */
 export function isGitTracked(cwd: string, relPath: string): boolean {
   const proc = Bun.spawnSync(
     ["git", "ls-files", "--error-unmatch", "--", relPath],
@@ -217,9 +199,7 @@ export function isGitTracked(cwd: string, relPath: string): boolean {
   return proc.exitCode === 0;
 }
 
-/**
- * ステージング済みの指定ファイルを静かにアンステージする
- */
+/** ステージング済みの指定ファイルを静かにアンステージする */
 export function unstageFilesQuietly(
   cwd: string,
   relPaths: readonly string[],
@@ -241,30 +221,22 @@ export function unstageFilesQuietly(
   });
 }
 
-/**
- * 注釈付きタグ（`Release <tag>`）を作成する
- */
+/** 注釈付きタグ（`Release <tag>`）を作成する */
 export function createAnnotatedTag(cwd: string, tag: string): void {
   runCmd(["git", "tag", "-a", tag, "-m", `Release ${tag}`], { cwd });
 }
 
-/**
- * 現在ブランチの `HEAD` のみを `origin` へ push する
- */
+/** 現在ブランチの `HEAD` のみを `origin` へ push する */
 export function pushHead(cwd: string): void {
   runCmd(["git", "push", "origin", "HEAD"], { cwd });
 }
 
-/**
- * `HEAD` と指定タグを `git push --atomic` の単一コマンドで `origin` へ原子的に push する
- */
+/** `HEAD` と指定タグを `git push --atomic` の単一コマンドで `origin` へ原子的に push する */
 export function pushHeadAndTagAtomically(cwd: string, tag: string): void {
   runCmd(["git", "push", "--atomic", "origin", "HEAD", tag], { cwd });
 }
 
-/**
- * バージョン更新完了時の案内メッセージを `--tag`・`--no-push`・現在ブランチに応じて組み立てる
- */
+/** バージョン更新完了時の案内メッセージを `--tag`・`--no-push`・現在ブランチに応じて組み立てる */
 export function formatBumpCompletionMessages(
   params: BumpCompletionParams,
 ): string[] {

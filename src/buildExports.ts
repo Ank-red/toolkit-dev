@@ -4,8 +4,8 @@
  *
  * Node.js 環境（Vite 設定ローダー・VS Code 拡張・GitHub Actions 等）から
  * `node_modules/@ankred/toolkit-dev` 配下を直接読み込む際の
- * `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` を防ぐため、
- * `src/vite.ts` および `src/readme.ts` を純粋 ESM `.js` + 型定義 `.d.ts` へ生成する。
+ * `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING` を防ぐため、 `src/vite.ts` および
+ * `src/readme.ts` を純粋 ESM `.js` + 型定義 `.d.ts` へ生成する。
  */
 
 import {
@@ -136,9 +136,37 @@ export interface ReadmeAssetsPluginOptions {
   urlPrefix?: string;
 }
 
+/** Lightning CSS 互換ブラウザターゲット定義（16bit シフト済み SemVer 整数） */
+export interface LightningCssBrowserTargets {
+  chrome?: number;
+  edge?: number;
+  firefox?: number;
+  safari?: number;
+  ios_saf?: number;
+  android?: number;
+}
+
+/** \`createStandardCssConfig\` / \`ankredCssPlugin\` の設定オプション */
+export interface StandardCssConfigOptions {
+  /** 個別に上書きするブラウザターゲット（未指定時は \`ANKRED_LIGHTNINGCSS_TARGETS\`） */
+  targets?: LightningCssBrowserTargets;
+  /** 非標準ベンダー構文混在時にエラー回復を有効にするか */
+  errorRecovery?: boolean;
+}
+
+/** Vite \`css\` 設定へそのまま渡せる Lightning CSS 標準設定 */
+export interface StandardCssConfig {
+  transformer: "lightningcss";
+  lightningcss: {
+    targets: LightningCssBrowserTargets;
+    errorRecovery?: boolean;
+  };
+}
+
 /** Vite プラグインとの構造的互換型（\`vite\` へのランタイム依存を回避） */
 export interface ViteCompatiblePlugin {
   name: string;
+  config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
   configureServer?: (server: {
     middlewares: {
       use: (
@@ -211,6 +239,26 @@ export declare function escapeHtmlText(value: string): string;
 /** \`index.html\` 内の \`{APP_*}\` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン */
 export declare function appHtmlPlaceholdersPlugin(
   options: AppHtmlPlaceholdersOptions,
+): ViteCompatiblePlugin;
+
+/** メジャー・マイナー・パッチ番号を Lightning CSS \`targets\` 形式の 24bit 整数へ変換する */
+export declare function encodeLightningCssVersion(
+  major: number,
+  minor?: number,
+  patch?: number,
+): number;
+
+/** ANKRED 標準の Lightning CSS ブラウザターゲット（WebView2 / Linux WebKitGTK / Safari PWA / 最新ブラウザ） */
+export declare const ANKRED_LIGHTNINGCSS_TARGETS: Readonly<LightningCssBrowserTargets>;
+
+/** Vite 8 標準組み込みの Lightning CSS による自動ベンダープレフィックス付与・構文降格設定を生成する */
+export declare function createStandardCssConfig(
+  options?: StandardCssConfigOptions,
+): StandardCssConfig;
+
+/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮を既定注入するプラグイン */
+export declare function ankredCssPlugin(
+  options?: StandardCssConfigOptions,
 ): ViteCompatiblePlugin;
 `;
 
@@ -783,9 +831,7 @@ function assertNodeSafeBundle(fileName: string, content: string): void {
   }
 }
 
-/**
- * `src/vite.ts` と `src/readme.ts` から Node/Bun 互換の ESM `.js` + `.d.ts` を生成する
- */
+/** `src/vite.ts` と `src/readme.ts` から Node/Bun 互換の ESM `.js` + `.d.ts` を生成する */
 export async function buildNodeCompatibleExports(
   rootDir: string = path.resolve(import.meta.dir, ".."),
   options: BuildExportsOptions = {},

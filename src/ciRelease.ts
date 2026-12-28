@@ -1,10 +1,12 @@
 #!/usr/bin/env bun
 /**
  * ANKRED 共通 CI リリース・外部レジストリ公開エンジン (`ank-ci-release` / `ank-dev ci-release`)
- *
- * 使い方:
- *   ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--draft] [--finalize --release-id <id>] [--tag <tag>] [--title-prefix <prefix>] [--require-private] [--fix-updater-json] [--deploy-target <auto|preview|production>] [--prerelease <auto|true|false>] [--dry-run] [--cwd <dir>] [--output <path>]
- *   ank-dev assert-stable [version] [--cwd <dir>]
+ * 使い方: ank-dev ci-release [--npm] [--crates] [--publish-crates-only] [--draft]
+ * [--finalize --release-id <id>] [--tag <tag>] [--title-prefix <prefix>]
+ * [--require-private] [--fix-updater-json] [--deploy-target
+ * <auto|preview|production>] [--prerelease <auto|true|false>] [--dry-run]
+ * [--cwd <dir>] [--output <path>] ank-dev assert-stable [version] [--cwd
+ * <dir>]
  */
 
 import path from "node:path";
@@ -117,17 +119,15 @@ export interface CiReleaseResult {
   releaseId: string | null;
   /** 解決されたデプロイ先 */
   deployTarget: ResolvedDeployTarget;
-  /** npm への公開を実行したか */
+  /** Npm への公開を実行したか */
   npmPublished: boolean;
-  /** crates.io への公開を実行したか */
+  /** Crates.io への公開を実行したか */
   cratesPublished: boolean;
   /** 後続ステップ（OIDC）での crates.io 公開が必要か */
   shouldPublishCrates: boolean;
 }
 
-/**
- * npm レジストリに指定パッケージの指定バージョンが公開済みかを照会する
- */
+/** Npm レジストリに指定パッケージの指定バージョンが公開済みかを照会する */
 export async function isNpmVersionPublished(
   packageName: string,
   version: string,
@@ -136,9 +136,7 @@ export async function isNpmVersionPublished(
   return queryNpmVersionPublished(packageName, version, fetchRegistry);
 }
 
-/**
- * crates.io レジストリに指定クレートの指定バージョンが公開済みかを照会する
- */
+/** Crates.io レジストリに指定クレートの指定バージョンが公開済みかを照会する */
 export async function isCratesVersionPublished(
   crateName: string,
   version: string,
@@ -606,9 +604,7 @@ async function runPublishCratesOnlyStep(params: {
   };
 }
 
-/**
- * 統合 CI リリース処理（タグ作成・GitHub Release 更新・npm / crates.io 公開判定および実行）
- */
+/** 統合 CI リリース処理（タグ作成・GitHub Release 更新・npm / crates.io 公開判定および実行） */
 export async function runCiRelease(
   options: CiReleaseOptions = {},
 ): Promise<CiReleaseResult> {
@@ -617,7 +613,7 @@ export async function runCiRelease(
   const runner = options.runCommand ?? defaultRunCommand;
   const fetchRegistry = options.fetchRegistry ?? defaultFetchRegistry;
   const dryRun = options.dryRun === true;
-  const outputPath = options.outputPath ?? env.GITHUB_OUTPUT;
+  const outputPath = options.outputPath ?? env["GITHUB_OUTPUT"];
   const prereleaseMode = normalizePrereleaseMode(options.prerelease);
   const deployTargetMode = normalizeDeployTargetMode(options.deployTarget);
 
@@ -645,9 +641,9 @@ export async function runCiRelease(
   }
 
   const eventName =
-    env.GITHUB_EVENT_NAME ?? env.EVENT_NAME ?? "workflow_dispatch";
-  const githubRef = env.GITHUB_REF ?? "";
-  const refName = env.GITHUB_REF_NAME ?? env.REF_NAME ?? "";
+    env["GITHUB_EVENT_NAME"] ?? env["EVENT_NAME"] ?? "workflow_dispatch";
+  const githubRef = env["GITHUB_REF"] ?? "";
+  const refName = env["GITHUB_REF_NAME"] ?? env["REF_NAME"] ?? "";
 
   if (options.finalize) {
     return executeFinalizeStep({
@@ -751,9 +747,7 @@ export async function runCiRelease(
   };
 }
 
-/**
- * `ank-dev assert-stable` CLI エントリポイント
- */
+/** `ank-dev assert-stable` CLI エントリポイント */
 export function runAssertStableCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--help", "-h"],
@@ -787,9 +781,7 @@ export function runAssertStableCli(argv: string[]): void {
   console.log(`[assert-stable] 安定版バージョンを確認しました: ${stable}`);
 }
 
-/**
- * `ank-dev ci-release` / `ank-ci-release` CLI エントリポイント
- */
+/** `ank-dev ci-release` / `ank-ci-release` CLI エントリポイント */
 export async function runCiReleaseCli(argv: string[]): Promise<void> {
   const parsed = parseCliArgs(argv, {
     booleanFlags: [

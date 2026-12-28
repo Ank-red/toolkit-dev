@@ -1,28 +1,38 @@
 {
   "name": "@ankred/toolkit-dev",
-  "appTitle": "ANKRED Toolkit Dev",
+  "version": "1.5.2-pre.1",
   "private": false,
-  "publishConfig": {
-    "access": "public"
-  },
-  "version": "1.5.1",
-  "type": "module",
   "description": "ANKRED 共通開発ツールキット（SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・AI コンテキスト出力）",
-  "main": "./index.ts",
-  "types": "./index.ts",
+  "homepage": "https://github.com/Ank-red/toolkit-dev",
+  "bugs": {
+    "url": "https://github.com/Ank-red/toolkit-dev/issues"
+  },
+  "license": "MPL-2.0",
+  "author": {
+    "name": "ANKRED",
+    "url": "https://ank.red",
+    "social": {
+      "x": "https://x.com/_ankred",
+      "misskey": "https://misskey.io/@Ankred"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Ank-red/toolkit-dev.git"
+  },
   "bin": {
-    "toolkit-dev": "cli.ts",
-    "ank-dev": "cli.ts",
-    "ank-check": "src/check.ts",
-    "ank-fmt": "src/fmt.ts",
-    "ank-files": "src/files.ts",
-    "ank-release": "src/release.ts",
-    "ank-context": "src/context.ts",
-    "ank-release-notes": "src/releaseNotes.ts",
-    "ank-changelog": "src/changelog.ts",
-    "ank-ci-release": "src/ciRelease.ts",
     "ank-architecture": "src/architecture.ts",
-    "ank-verify": "src/verify.ts"
+    "ank-changelog": "src/changelog.ts",
+    "ank-check": "src/check.ts",
+    "ank-ci-release": "src/ciRelease.ts",
+    "ank-context": "src/context.ts",
+    "ank-dev": "cli.ts",
+    "ank-files": "src/files.ts",
+    "ank-fmt": "src/fmt.ts",
+    "ank-release": "src/release.ts",
+    "ank-release-notes": "src/releaseNotes.ts",
+    "ank-verify": "src/verify.ts",
+    "toolkit-dev": "cli.ts"
   },
   "files": [
     "cli.ts",
@@ -32,6 +42,9 @@
     "LICENSE",
     "README.md"
   ],
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
   "exports": {
     ".": "./index.ts",
     "./semver": "./src/semver.ts",
@@ -53,6 +66,8 @@
     "./testing": "./src/testing.ts",
     "./packageVerify": "./src/packageVerify.ts",
     "./svelteExports": "./src/svelteExports.ts",
+    "./cssSort": "./src/cssSort.ts",
+    "./configSort": "./src/configSort.ts",
     "./contract": {
       "types": "./dist/contract.d.ts",
       "default": "./dist/contract.js"
@@ -87,23 +102,9 @@
     },
     "./env.d.ts": "./dist/env.d.ts"
   },
-  "author": {
-    "name": "ANKRED",
-    "url": "https://ank.red",
-    "social": {
-      "x": "https://x.com/_ankred",
-      "misskey": "https://misskey.io/@Ankred"
-    }
+  "publishConfig": {
+    "access": "public"
   },
-  "homepage": "https://github.com/Ank-red/toolkit-dev",
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/Ank-red/toolkit-dev.git"
-  },
-  "bugs": {
-    "url": "https://github.com/Ank-red/toolkit-dev/issues"
-  },
-  "license": "MPL-2.0",
   "scripts": {
     "build:exports": "bun run ./src/buildExports.ts",
     "prepublishOnly": "bun run build:exports && bun run ./cli.ts assert-stable",
@@ -113,13 +114,14 @@
     "changelog": "bun run ./src/changelog.ts",
     "release": "bun run ./src/release.ts"
   },
+  "devDependencies": {
+    "@types/bun": "^1.5.0",
+    "knip": "^6.58.0"
+  },
+  "appTitle": "ANKRED Toolkit Dev",
   "toolkitDev": {
     "release": {
       "changelogFile": "README/CHANGELOG.md"
     }
-  },
-  "devDependencies": {
-    "@types/bun": "^1.5.0",
-    "knip": "^6.58.0"
   }
 }

@@ -153,9 +153,7 @@ function isAllowedHttpUrl(cleaned: string): boolean {
   }
 }
 
-/**
- * README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す
- */
+/** README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す */
 export function sanitizeReadmeUrl(
   rawUrl: string,
   options: SanitizeReadmeUrlOptions = {},
@@ -259,9 +257,7 @@ function stripLineHtmlComments(
   return { text: result, inComment };
 }
 
-/**
- * コードフェンス外の HTML コメント（`<!-- ... -->`）を安全に除去する
- */
+/** コードフェンス外の HTML コメント（`<!-- ... -->`）を安全に除去する */
 export function stripHtmlCommentsOutsideFences(markdown: string): string {
   const lines = markdown.split("\n");
   const out: string[] = [];

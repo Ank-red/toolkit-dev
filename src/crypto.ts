@@ -1,8 +1,8 @@
 /**
  * Web Crypto / 標準 API ベース暗号・エンコードヘルパー (`@ankred/toolkit-dev/crypto`)
  *
- * Base64 / Base64URL 変換、定数時間比較、PBKDF2-HMAC-SHA-256 鍵導出、
- * AES-256-GCM 暗号化・復号を提供する。`Bun.` 非依存で Node.js / Workers / ブラウザ互換。
+ * Base64 / Base64URL 変換、定数時間比較、PBKDF2-HMAC-SHA-256 鍵導出、 AES-256-GCM
+ * 暗号化・復号を提供する。`Bun.` 非依存で Node.js / Workers / ブラウザ互換。
  */
 
 /** PBKDF2-HMAC-SHA-256 の既定反復回数 */
@@ -98,9 +98,7 @@ export function base64UrlToBytes(base64Url: string): Uint8Array {
   return base64ToBytes(`${normalized}${"=".repeat(paddingLen)}`);
 }
 
-/**
- * 2 つの文字列またはバイト列を定数時間（タイミング攻撃耐性）で比較する
- */
+/** 2 つの文字列またはバイト列を定数時間（タイミング攻撃耐性）で比較する */
 export function constantTimeEqual(
   a: string | Uint8Array,
   b: string | Uint8Array,
@@ -115,9 +113,7 @@ export function constantTimeEqual(
   return diff === 0;
 }
 
-/**
- * PBKDF2-HMAC-SHA-256 を用いてパスワードとソルトから AES-GCM 用の `CryptoKey` を導出する
- */
+/** PBKDF2-HMAC-SHA-256 を用いてパスワードとソルトから AES-GCM 用の `CryptoKey` を導出する */
 export async function derivePbkdf2Key(
   password: string,
   salt: Uint8Array,
@@ -158,9 +154,7 @@ export async function derivePbkdf2Key(
   );
 }
 
-/**
- * PBKDF2-HMAC-SHA-256 を用いてパスワードから生のバイト列を導出する
- */
+/** PBKDF2-HMAC-SHA-256 を用いてパスワードから生のバイト列を導出する */
 export async function derivePbkdf2Bytes(
   password: string,
   salt: Uint8Array,
@@ -262,9 +256,7 @@ export async function encryptAesGcm(
   return payload;
 }
 
-/**
- * AES-256-GCM ペイロードを復号してバイト列を返す
- */
+/** AES-256-GCM ペイロードを復号してバイト列を返す */
 export async function decryptAesGcmBytes(
   payload: AesGcmEncryptedPayload,
   keyOrPassword: CryptoKey | string,
@@ -314,9 +306,7 @@ export async function decryptAesGcmBytes(
   return new Uint8Array(decrypted);
 }
 
-/**
- * AES-256-GCM ペイロードを復号して UTF-8 文字列を返す
- */
+/** AES-256-GCM ペイロードを復号して UTF-8 文字列を返す */
 export async function decryptAesGcmText(
   payload: AesGcmEncryptedPayload,
   keyOrPassword: CryptoKey | string,

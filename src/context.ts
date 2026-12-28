@@ -2,8 +2,8 @@
 /**
  * ANKRED 共通 AI コンテキスト用 Markdown 集約ツール (`ank-context`)
  *
- * 使い方:
- *   ank-context [--out <file>] [--max-kb <n>] [--ignore <pattern>] [--ignore-basename <name>] [--cwd <dir>]
+ * 使い方: ank-context [--out <file>] [--max-kb <n>] [--ignore <pattern>]
+ * [--ignore-basename <name>] [--cwd <dir>]
  */
 
 import type { Stats } from "node:fs";
@@ -68,9 +68,7 @@ export const DEFAULT_IGNORE_BASENAMES: ReadonlySet<string> = new Set([
   "yarn.lock",
 ]);
 
-/**
- * 本文内の最長連続バッククォート数 + 1（最低 3）の安全なコードフェンス文字列を生成する
- */
+/** 本文内の最長連続バッククォート数 + 1（最低 3）の安全なコードフェンス文字列を生成する */
 export function buildMarkdownFence(content: string): string {
   let maxRun = 0;
   for (const match of content.matchAll(/`+/g)) {
@@ -145,9 +143,7 @@ function containsSecretContent(content: string): boolean {
   return SECRET_CONTENT_PATTERNS.some((pattern) => pattern.test(content));
 }
 
-/**
- * 機密ファイル（`.env` / `.dev.vars` / 秘密鍵 / 機密ディレクトリ等）に該当するか判定する
- */
+/** 機密ファイル（`.env` / `.dev.vars` / 秘密鍵 / 機密ディレクトリ等）に該当するか判定する */
 export function isForbiddenSecretPath(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
   const segments = normalized
@@ -228,9 +224,7 @@ function isOutsideRootPath(relativePath: string): boolean {
   );
 }
 
-/**
- * Git 管理下および未追跡（`.gitignore` 除外済み）のファイル一覧から対象パスを絞り込む
- */
+/** Git 管理下および未追跡（`.gitignore` 除外済み）のファイル一覧から対象パスを絞り込む */
 export function filterTargetFiles(
   filePaths: readonly string[],
   options: {
@@ -405,9 +399,7 @@ function buildContextFilterSpec(
   };
 }
 
-/**
- * リポジトリ内の対象ファイルを 1 つの Markdown ファイルへ結合して出力する
- */
+/** リポジトリ内の対象ファイルを 1 つの Markdown ファイルへ結合して出力する */
 export async function generateContextMarkdown(
   options: GenerateContextOptions,
 ): Promise<GenerateContextResult> {
@@ -485,9 +477,7 @@ export async function generateContextMarkdown(
   return { outputPath, fileCount, skippedFiles };
 }
 
-/**
- * CLI 引数をパースして `generateContextMarkdown` を実行する
- */
+/** CLI 引数をパースして `generateContextMarkdown` を実行する */
 export async function runContextCli(argv: string[]): Promise<void> {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--help", "-h"],

@@ -29,9 +29,7 @@ export interface ParsedCliArgs {
   positionals: string[];
 }
 
-/**
- * `--` より前に `--help` / `-h` フラグが含まれているかを安全に判定する
- */
+/** `--` より前に `--help` / `-h` フラグが含まれているかを安全に判定する */
 export function hasHelpFlag(
   argv: readonly string[],
   spec?: CliArgSpec,
@@ -105,9 +103,7 @@ function findEarlyHelpFlag(
   return null;
 }
 
-/**
- * CLI 引数配列を厳格にパースする
- */
+/** CLI 引数配列を厳格にパースする */
 export function parseCliArgs(
   argv: readonly string[],
   spec: CliArgSpec,
@@ -178,9 +174,7 @@ export function parseCliArgs(
   return { flags, values, multiValues, positionals };
 }
 
-/**
- * 0 以上の数値オプション文字列を厳格にパースする（`0` を有効値として扱う）
- */
+/** 0 以上の数値オプション文字列を厳格にパースする（`0` を有効値として扱う） */
 export function parseNonNegativeNumberOption(
   raw: string | undefined,
   flagName: string,
@@ -199,9 +193,7 @@ export function parseNonNegativeNumberOption(
   return num;
 }
 
-/**
- * 0 以上の整数オプション文字列を厳格にパースする（`0` を有効値として扱い、小数・負数・非数値は拒否する）
- */
+/** 0 以上の整数オプション文字列を厳格にパースする（`0` を有効値として扱い、小数・負数・非数値は拒否する） */
 export function parseNonNegativeIntegerOption(
   raw: string | undefined,
   flagName: string,

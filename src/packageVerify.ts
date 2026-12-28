@@ -1,10 +1,13 @@
 /**
- * パッケージ公開物・`dist/` 同期・`package.json` 整合検証ヘルパー (`@ankred/toolkit-dev/packageVerify`)
+ * パッケージ公開物・`dist/` 同期・`package.json` 整合検証ヘルパー
+ * (`@ankred/toolkit-dev/packageVerify`)
  *
  * 外部ランタイム依存を持たず、`node:fs` と `node:path` のみで以下を検証する。
+ *
  * - `dist/` 成果物と最新ビルド結果の完全一致
  * - ランタイム成果物への `.ts` import・`import type`・`<script lang="ts">`・`Bun.` 残留の遮断
- * - `package.json` の `main` / `module` / `types` / `bin` / `exports` / `files` のリンク切れ・収録漏れ検証
+ * - `package.json` の `main` / `module` / `types` / `bin` / `exports` / `files`
+ *   のリンク切れ・収録漏れ検証
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -89,9 +92,7 @@ function assertInsideRoot(
   return absTarget;
 }
 
-/**
- * 指定ディレクトリ配下の全ファイルを POSIX `/` 相対パスの昇順配列で列挙する
- */
+/** 指定ディレクトリ配下の全ファイルを POSIX `/` 相対パスの昇順配列で列挙する */
 export function listFilesRecursive(dir: string, root: string = dir): string[] {
   const absDir = path.resolve(dir);
   const absRoot = path.resolve(root);
@@ -155,9 +156,7 @@ function assertCleanRuntimeDistFile(
   }
 }
 
-/**
- * `dist/` 配下の公開成果物が最新ビルド結果と一致し、型構文や `.ts` 参照が残留していないことを検証する
- */
+/** `dist/` 配下の公開成果物が最新ビルド結果と一致し、型構文や `.ts` 参照が残留していないことを検証する */
 export function verifyDistExportsSync(
   options: VerifyDistExportsSyncOptions,
 ): VerifyDistExportsSyncResult {
@@ -330,7 +329,8 @@ function collectPackageBinTargets(
 }
 
 /**
- * `package.json` の `main` / `module` / `types` / `bin` / `exports` / `files` のリンク切れと公開収録漏れを検証する
+ * `package.json` の `main` / `module` / `types` / `bin` / `exports` / `files`
+ * のリンク切れと公開収録漏れを検証する
  */
 export function verifyPackageJsonFiles(
   options: VerifyPackageJsonFilesOptions,
@@ -349,9 +349,10 @@ export function verifyPackageJsonFiles(
     unknown
   >;
 
-  const hasFilesField = Array.isArray(pkg.files);
+  const filesField = pkg["files"];
+  const hasFilesField = Array.isArray(filesField);
   const checkedFilesEntries = hasFilesField
-    ? collectVerifiedFilesFieldEntries(rootDir, pkg.files as unknown[])
+    ? collectVerifiedFilesFieldEntries(rootDir, filesField as unknown[])
     : [];
 
   const targets: CollectedTarget[] = [];
@@ -361,10 +362,13 @@ export function verifyPackageJsonFiles(
       targets.push({ label: `package.json#${field}`, rawPath: val.trim() });
     }
   }
-  targets.push(...collectPackageBinTargets(pkg.bin, requireNormalizedBinPaths));
+  targets.push(
+    ...collectPackageBinTargets(pkg["bin"], requireNormalizedBinPaths),
+  );
 
-  if (pkg.exports !== undefined) {
-    collectExportTargets(pkg.exports, "package.json#exports", targets);
+  const exportsField = pkg["exports"];
+  if (exportsField !== undefined) {
+    collectExportTargets(exportsField, "package.json#exports", targets);
   }
 
   const checkedTargetSet = new Set<string>();

@@ -2,14 +2,16 @@
 /**
  * ANKRED 共通 SemVer リリース自動化ツール (`ank-release`)
  *
- * 使い方:
- *   ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>] [--tag] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
+ * 使い方: ank-release <major|minor|patch|pre|release> [--pre] [--pre-tag <tag>]
+ * [--tag] [--dry-run] [--skip-check] [--no-push] [--cwd <dir>]
  *
  * 機能:
- *   1. 未コミット変更の巻き込みを防ぐクリーンツリー検査（事前検証後・事後整形後の Fail-Closed 検証含む）
- *   2. プロジェクト構成（Bun / Tauri / Pure Rust）に応じた事前検証ゲート自動実行
- *   3. package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml / Cargo.toml / Cargo.lock の一括同期
- *   4. 既存タグ重複チェック・Tauri Updater pubkey 未設定警告・注釈付きタグ作成＆原子的 push
+ *
+ * 1. 未コミット変更の巻き込みを防ぐクリーンツリー検査（事前検証後・事後整形後の Fail-Closed 検証含む）
+ * 2. プロジェクト構成（Bun / Tauri / Pure Rust）に応じた事前検証ゲート自動実行
+ * 3. Package.json / src-tauri/tauri.conf.json / src-tauri/Cargo.toml / Cargo.toml
+ *    / Cargo.lock の一括同期
+ * 4. 既存タグ重複チェック・Tauri Updater pubkey 未設定警告・注釈付きタグ作成＆原子的 push
  */
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,7 +19,9 @@ import path from "node:path";
 import { generateChangelogFile } from "./changelog.ts";
 import { hasHelpFlag, parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import type { ReleaseConfig } from "./config.ts";
 import { captureFileSnapshots, restoreFileSnapshots } from "./fileSnapshot.ts";
+import type { FileSnapshot } from "./fileSnapshot.ts";
 import {
   createAnnotatedTag,
   ensureAttachedBranch,
@@ -40,6 +44,7 @@ import {
   parseSemver,
   resolveSafeRepoPath,
 } from "./semver.ts";
+import type { BumpCommand, ParsedVersion } from "./semver.ts";
 import {
   assertConsistentVersions,
   detectVersionTargets,
@@ -49,9 +54,6 @@ import {
   replaceJsonTopLevelVersion,
   resolveCargoLockPath,
 } from "./versionFiles.ts";
-import type { ReleaseConfig } from "./config.ts";
-import type { FileSnapshot } from "./fileSnapshot.ts";
-import type { BumpCommand, ParsedVersion } from "./semver.ts";
 import type { DetectedVersionTargets } from "./versionFiles.ts";
 
 export {
@@ -81,7 +83,7 @@ export interface ReleaseOptions {
   cwd: string;
   /** プレリリース識別子（`pre` / `alpha` / `beta` / `rc` 等） */
   preTag?: string;
-  /** major / minor / patch の繰り上げ先をプレリリース（`-<tag>.1`）として開始する */
+  /** Major / minor / patch の繰り上げ先をプレリリース（`-<tag>.1`）として開始する */
   startPrerelease?: boolean;
   /** バンプコマンド成功時に注釈付きタグを作成し、push 時はコミットと原子的に送信する */
   tag?: boolean;
@@ -89,7 +91,7 @@ export interface ReleaseOptions {
   dryRun: boolean;
   /** 事前・事後検証ゲートをスキップする */
   skipCheck: boolean;
-  /** origin への push をスキップする */
+  /** Origin への push をスキップする */
   noPush: boolean;
 }
 
@@ -107,9 +109,7 @@ export interface PreflightStep {
   cwd: string;
 }
 
-/**
- * プロジェクト構成に応じた事前検証コマンド一覧を構築する
- */
+/** プロジェクト構成に応じた事前検証コマンド一覧を構築する */
 export function buildPreflightSteps(
   cwd: string,
   targets: DetectedVersionTargets,
@@ -132,10 +132,10 @@ export function buildPreflightSteps(
       scripts?: Record<string, string>;
     };
     const scripts = pkg.scripts ?? {};
-    if (scripts.check) {
+    if (scripts["check"]) {
       steps.push({ cmd: ["bun", "run", "check"], cwd });
     }
-    if (scripts.test) {
+    if (scripts["test"]) {
       steps.push({ cmd: ["bun", "run", "test"], cwd });
     }
   }
@@ -191,9 +191,7 @@ export interface PostBumpStep {
   description: string;
 }
 
-/**
- * バージョン更新・CHANGELOG 生成後に実行するフォーマット・検証コマンド一覧を構築する
- */
+/** バージョン更新・CHANGELOG 生成後に実行するフォーマット・検証コマンド一覧を構築する */
 export function buildPostBumpSteps(
   cwd: string,
   targets: DetectedVersionTargets,
@@ -220,7 +218,7 @@ export function buildPostBumpSteps(
     scripts?: Record<string, string>;
   };
   const scripts = pkg.scripts ?? {};
-  if (scripts.check) {
+  if (scripts["check"]) {
     steps.push({
       cmd: ["bun", "run", "check"],
       cwd,
@@ -244,9 +242,7 @@ function runPostBumpFormatAndCheck(
   }
 }
 
-/**
- * 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止・Symlink 禁止）であることを検証して解決する
- */
+/** 出力ファイルパスが `cwd` 配下の安全な相対パス（`.git` 外・先頭 `-` 禁止・Symlink 禁止）であることを検証して解決する */
 export function resolveSafeOutputPath(
   cwd: string,
   relPath: string,
@@ -522,9 +518,7 @@ function resolveReleaseStagePlan(
   };
 }
 
-/**
- * SemVer バージョン更新またはリリース用タグ作成を実行する
- */
+/** SemVer バージョン更新またはリリース用タグ作成を実行する */
 export function runRelease(options: ReleaseOptions): void {
   if (options.tag && options.command === "release") {
     throw new Error(
@@ -633,9 +627,7 @@ export function runRelease(options: ReleaseOptions): void {
   }
 }
 
-/**
- * CLI 引数をパースして `runRelease` を実行する
- */
+/** CLI 引数をパースして `runRelease` を実行する */
 export function runReleaseCli(argv: string[]): void {
   if (hasHelpFlag(argv)) {
     console.log(

@@ -2,12 +2,11 @@
 /**
  * 安全なリポジトリファイル・モジュール一覧サマリー CLI (`ank-files` / `ank-dev files`)
  *
- * AI エージェントや開発者がシェル独自のファイル列挙ワンライナーを組み立てずに、
- * 機密パス（`.env` / 秘密鍵等）と生成物ディレクトリを自動除外した上で
- * レイヤー・行数・公開シンボル数・先頭 doc 要約を 1 コマンドで把握できるようにする。
+ * AI エージェントや開発者がシェル独自のファイル列挙ワンライナーを組み立てずに、 機密パス（`.env` /
+ * 秘密鍵等）と生成物ディレクトリを自動除外した上で レイヤー・行数・公開シンボル数・先頭 doc 要約を 1 コマンドで把握できるようにする。
  *
- * 使い方:
- *   ank-files [dir] [--dir <path>] [--layer <layer>] [--ext <.ts>] [--json] [--help|-h]
+ * 使い方: ank-files [dir] [--dir <path>] [--layer <layer>] [--ext <.ts>] [--json]
+ * [--help|-h]
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -186,9 +185,7 @@ function normalizeExtFilter(rawExt: string | undefined): string | undefined {
   return rawExt.startsWith(".") ? rawExt : `.${rawExt}`;
 }
 
-/**
- * 指定リポジトリ内の安全なテキスト・ソースファイルを走査し、レイヤー・行数・要約一覧を返す
- */
+/** 指定リポジトリ内の安全なテキスト・ソースファイルを走査し、レイヤー・行数・要約一覧を返す */
 export function listRepositoryFiles(
   options: ListRepoFilesOptions = {},
 ): RepoFileSummary[] {
@@ -235,9 +232,7 @@ export function listRepositoryFiles(
   return summaries;
 }
 
-/**
- * `ank-files` / `ank-dev files` CLI エントリポイント
- */
+/** `ank-files` / `ank-dev files` CLI エントリポイント */
 export function runFilesCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--json", "--help", "-h"],

@@ -2,9 +2,9 @@
 /**
  * ANKRED 共通リリースノート生成ツール (`ank-release-notes`)
  *
- * 使い方:
- *   ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>] [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]
- *   ank-release-notes --check-prerelease <tag>
+ * 使い方: ank-release-notes [--tag <ref>] [--prev-tag <ref>] [--intro <text>]
+ * [--footer <text>] [--limit <n>] [--no-stable-range] [--cwd <dir>]
+ * ank-release-notes --check-prerelease <tag>
  */
 
 import path from "node:path";
@@ -27,7 +27,8 @@ export interface FormatReleaseNotesOptions {
 }
 
 /**
- * タグ名が SemVer プレリリース形式（`[v]MAJOR.MINOR.PATCH-<tag>.<num>`）かを `parseSemver` ベースで判定する
+ * タグ名が SemVer プレリリース形式（`[v]MAJOR.MINOR.PATCH-<tag>.<num>`）かを `parseSemver`
+ * ベースで判定する
  */
 export function isPrereleaseTag(tag: string): boolean {
   const normalized = tag.trim().replace(/^v/, "");
@@ -38,9 +39,7 @@ export function isPrereleaseTag(tag: string): boolean {
   }
 }
 
-/**
- * `hash|subject` 形式の複数行文字列をコミット配列へパースする
- */
+/** `hash|subject` 形式の複数行文字列をコミット配列へパースする */
 export function parseCommitLines(input: string): ReleaseCommit[] {
   const commits: ReleaseCommit[] = [];
   for (const line of input.split(/\r?\n/)) {
@@ -55,9 +54,7 @@ export function parseCommitLines(input: string): ReleaseCommit[] {
   return commits;
 }
 
-/**
- * コミット配列をプレフィックス規約に従って分類し、Markdown 形式のリリースノートを生成する
- */
+/** コミット配列をプレフィックス規約に従って分類し、Markdown 形式のリリースノートを生成する */
 export function formatReleaseNotes(
   commits: readonly ReleaseCommit[],
   options: FormatReleaseNotesOptions = {},
@@ -94,9 +91,7 @@ export function formatReleaseNotes(
   return out.join("\n").trim();
 }
 
-/**
- * 安定版タグ（`vX.Y.Z`）に対して対象タグより古い直前の安定版タグを一覧から解決する
- */
+/** 安定版タグ（`vX.Y.Z`）に対して対象タグより古い直前の安定版タグを一覧から解決する */
 export function resolvePreviousStableTag(
   targetTag: string,
   mergedTagsSortedDesc: readonly string[],
@@ -198,9 +193,7 @@ function resolvePreviousReleaseTag(params: {
   return { prevTag, isFirstStableRelease };
 }
 
-/**
- * Git リポジトリの直前タグとの差分からリリースノート Markdown を生成する
- */
+/** Git リポジトリの直前タグとの差分からリリースノート Markdown を生成する */
 export function generateReleaseNotesFromGit(options: {
   cwd: string;
   tag?: string;
@@ -265,9 +258,7 @@ export function generateReleaseNotesFromGit(options: {
   });
 }
 
-/**
- * CLI 引数をパースしてリリースノート生成またはプレリリース判定を実行する
- */
+/** CLI 引数をパースしてリリースノート生成またはプレリリース判定を実行する */
 export function runReleaseNotesCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: ["--no-stable-range", "--help", "-h"],

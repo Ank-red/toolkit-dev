@@ -1,8 +1,8 @@
 /**
  * 共通ユニットテスト支援ヘルパー (`@ankred/toolkit-dev/testing`)
  *
- * 一時ディレクトリの自動清掃、Svelte 5 `$state` Proxy 相当の `structuredClone` 検出モック、
- * Web `Storage` 準拠のメモリストレージ、外部通信を遮断する順序付き `fetch` モックを提供する。
+ * 一時ディレクトリの自動清掃、Svelte 5 `$state` Proxy 相当の `structuredClone` 検出モック、 Web
+ * `Storage` 準拠のメモリストレージ、外部通信を遮断する順序付き `fetch` モックを提供する。
  */
 
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -19,9 +19,7 @@ export interface TempDirTracker {
   cleanup(): void;
 }
 
-/**
- * 作成した一時ディレクトリを一括で削除できるトラッカーを生成する
- */
+/** 作成した一時ディレクトリを一括で削除できるトラッカーを生成する */
 export function createTempDirTracker(): TempDirTracker {
   const dirs: string[] = [];
   return {
@@ -44,9 +42,7 @@ export function createTempDirTracker(): TempDirTracker {
   };
 }
 
-/**
- * 一時ディレクトリを作成してコールバックを実行し、完了／例外時に必ず削除する
- */
+/** 一時ディレクトリを作成してコールバックを実行し、完了／例外時に必ず削除する */
 export async function withTempDir<T>(
   prefix: string,
   fn: (dir: string) => T | Promise<T>,
@@ -60,11 +56,10 @@ export async function withTempDir<T>(
 }
 
 /**
- * Svelte 5 の `$state` Proxy と同様に、`structuredClone()` 実行時に `DataCloneError` を送出する
- * 再帰的 Proxy モックでオブジェクトをラップする
+ * Svelte 5 の `$state` Proxy と同様に、`structuredClone()` 実行時に `DataCloneError`
+ * を送出する 再帰的 Proxy モックでオブジェクトをラップする
  *
- * ネストしたオブジェクトや配列へのアクセス時も Proxy を返すため、
- * `$state.snapshot()` 変換漏れを単体テストで確実に検出できる。
+ * ネストしたオブジェクトや配列へのアクセス時も Proxy を返すため、 `$state.snapshot()` 変換漏れを単体テストで確実に検出できる。
  */
 export function createProxyTrapMock<T extends object>(target: T): T {
   const cache = new WeakMap<object, object>();
@@ -96,8 +91,7 @@ export function createProxyTrapMock<T extends object>(target: T): T {
 /**
  * 値が `structuredClone()` で安全にクローン可能であることを検証する
  *
- * Proxy や関数等が含まれクローンに失敗した場合は、
- * `$state.snapshot()` の変換漏れを示唆する詳細エラーを送出する。
+ * Proxy や関数等が含まれクローンに失敗した場合は、 `$state.snapshot()` の変換漏れを示唆する詳細エラーを送出する。
  */
 export function assertStructuredCloneable<T>(value: T): T {
   try {
@@ -110,9 +104,7 @@ export function assertStructuredCloneable<T>(value: T): T {
   }
 }
 
-/**
- * Web `Storage` インターフェース準拠のインメモリストレージを生成する
- */
+/** Web `Storage` インターフェース準拠のインメモリストレージを生成する */
 export function createMemoryStorage(): Storage {
   const map = new Map<string, string>();
   return {
@@ -169,9 +161,7 @@ function extractFetchInputUrl(input: string | URL | Request): string {
   return input instanceof URL ? input.toString() : input.url;
 }
 
-/**
- * 外部通信を遮断し、指定した順序でレスポンスを返す `fetch` モックをセットする
- */
+/** 外部通信を遮断し、指定した順序でレスポンスを返す `fetch` モックをセットする */
 export function mockFetchSequence(
   handlers: readonly FetchMockHandler[],
 ): MockFetchController {

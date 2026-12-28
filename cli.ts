@@ -2,8 +2,9 @@
 /**
  * ANKRED 共通開発ツールキット統合 CLI ルーター (`ank-dev`)
  *
- * 使い方:
- *   ank-dev <check|fmt|files|release|release-notes|changelog|context|ci-release|assert-stable|architecture|verify> [引数...]
+ * 使い方: ank-dev
+ * <check|fmt|files|release|release-notes|changelog|context|ci-release|assert-stable|architecture|verify>
+ * [引数...]
  */
 
 import { runArchitectureCli } from "./src/architecture.ts";

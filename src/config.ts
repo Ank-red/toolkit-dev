@@ -93,6 +93,8 @@ export interface CheckConfig {
   skipVerify?: boolean;
   /** `bun fmt --check` 整形検査をスキップするか */
   skipFormat?: boolean;
+  /** 設定ファイルおよび CSS 宣言の順序検査・自動ソートをスキップするか */
+  skipSort?: boolean;
   /** `cargo fmt` / `cargo clippy` 検査をスキップするか */
   skipRust?: boolean;
   /** `svelte-check --compiler-warnings` へ渡すフィルタ文字列 */
@@ -140,22 +142,22 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
   if (existsSync(pkgPath)) {
     try {
       const pkg: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
-      if (isPlainObject(pkg) && isPlainObject(pkg.toolkitDev)) {
-        const td = pkg.toolkitDev;
+      if (isPlainObject(pkg) && isPlainObject(pkg["toolkitDev"])) {
+        const td = pkg["toolkitDev"];
         merged = {
-          release: mergeConfigSection<ReleaseConfig>(undefined, td.release),
-          context: mergeConfigSection<ContextConfig>(undefined, td.context),
+          release: mergeConfigSection<ReleaseConfig>(undefined, td["release"]),
+          context: mergeConfigSection<ContextConfig>(undefined, td["context"]),
           releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
             undefined,
-            td.releaseNotes,
+            td["releaseNotes"],
           ),
           changelog: mergeConfigSection<ChangelogConfig>(
             undefined,
-            td.changelog,
+            td["changelog"],
           ),
-          verify: mergeConfigSection<VerifyConfig>(undefined, td.verify),
-          lint: mergeConfigSection<LintConfig>(undefined, td.lint),
-          check: mergeConfigSection<CheckConfig>(undefined, td.check),
+          verify: mergeConfigSection<VerifyConfig>(undefined, td["verify"]),
+          lint: mergeConfigSection<LintConfig>(undefined, td["lint"]),
+          check: mergeConfigSection<CheckConfig>(undefined, td["check"]),
         };
       }
     } catch {
@@ -172,26 +174,29 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
       merged = {
         release: mergeConfigSection<ReleaseConfig>(
           merged.release,
-          fileConfig.release,
+          fileConfig["release"],
         ),
         context: mergeConfigSection<ContextConfig>(
           merged.context,
-          fileConfig.context,
+          fileConfig["context"],
         ),
         releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
           merged.releaseNotes,
-          fileConfig.releaseNotes,
+          fileConfig["releaseNotes"],
         ),
         changelog: mergeConfigSection<ChangelogConfig>(
           merged.changelog,
-          fileConfig.changelog,
+          fileConfig["changelog"],
         ),
         verify: mergeConfigSection<VerifyConfig>(
           merged.verify,
-          fileConfig.verify,
+          fileConfig["verify"],
         ),
-        lint: mergeConfigSection<LintConfig>(merged.lint, fileConfig.lint),
-        check: mergeConfigSection<CheckConfig>(merged.check, fileConfig.check),
+        lint: mergeConfigSection<LintConfig>(merged.lint, fileConfig["lint"]),
+        check: mergeConfigSection<CheckConfig>(
+          merged.check,
+          fileConfig["check"],
+        ),
       };
     }
   }

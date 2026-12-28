@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import {
+  ANKRED_LIGHTNINGCSS_TARGETS,
+  ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
   createAppDefines,
+  createStandardCssConfig,
+  encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
 } from "../src/vite.ts";
@@ -37,10 +41,10 @@ describe("vite: extractAppMeta / createAppDefines", () => {
       includeChangelog: false,
       overrides: { APP_TITLE: "MoneyKeeper Custom" },
     });
-    expect(defines.__APP_TITLE__).toBe('"MoneyKeeper Custom"');
-    expect(defines.__APP_VERSION__).toBe('"0.1.4"');
-    expect(defines.__APP_REPOSITORY_NAME__).toBe('"money-keeper"');
-    expect(defines.__APP_CHANGELOG__).toBeUndefined();
+    expect(defines["__APP_TITLE__"]).toBe('"MoneyKeeper Custom"');
+    expect(defines["__APP_VERSION__"]).toBe('"0.1.4"');
+    expect(defines["__APP_REPOSITORY_NAME__"]).toBe('"money-keeper"');
+    expect(defines["__APP_CHANGELOG__"]).toBeUndefined();
   });
 
   test("repository.url の末尾スラッシュを除去してリポジトリ名を正しく抽出する", () => {
@@ -62,7 +66,7 @@ describe("vite: extractAppMeta / createAppDefines", () => {
         repository: "git+https://github.com/Ank-red/sample-app.git/",
       },
     });
-    expect(defines.__APP_REPOSITORY_NAME__).toBe('"sample-app"');
+    expect(defines["__APP_REPOSITORY_NAME__"]).toBe('"sample-app"');
   });
 
   test("license 未指定時は private に応じて安全な既定値（UNLICENSED / 空文字）へフォールバックする", () => {
@@ -106,5 +110,38 @@ describe("vite: extractAppMeta / createAppDefines", () => {
     expect(html).toBe(
       '<title>Demo &lt;App&gt; &amp; &quot;Co&quot; v2.1.0</title><meta content="Test &#39;desc&#39;" /><span data-author="ANKRED" data-extra="&lt;beta&gt;">{UNKNOWN_KEY}</span>',
     );
+  });
+
+  test("createStandardCssConfig と ankredCssPlugin が Lightning CSS ターゲットと既定設定を構築する", () => {
+    expect(encodeLightningCssVersion(15, 4, 0)).toBe((15 << 16) | (4 << 8));
+    expect(ANKRED_LIGHTNINGCSS_TARGETS.safari).toBe((15 << 16) | (4 << 8));
+    expect(ANKRED_LIGHTNINGCSS_TARGETS.chrome).toBe(105 << 16);
+
+    const cssCfg = createStandardCssConfig({
+      targets: { chrome: encodeLightningCssVersion(120, 0) },
+      errorRecovery: true,
+    });
+    expect(cssCfg.transformer).toBe("lightningcss");
+    expect(cssCfg.lightningcss.targets.chrome).toBe(120 << 16);
+    expect(cssCfg.lightningcss.targets.safari).toBe((15 << 16) | (4 << 8));
+    expect(cssCfg.lightningcss.errorRecovery).toBe(true);
+
+    const plugin = ankredCssPlugin();
+    expect(plugin.name).toBe("ankred-lightningcss");
+    const injected = plugin.config?.({});
+    expect(injected).toEqual({
+      css: createStandardCssConfig(),
+      build: { cssMinify: "lightningcss" },
+    });
+
+    // 利用者側で明示指定がある場合は上書きしない
+    const preserved = plugin.config?.({
+      css: { transformer: "postcss" },
+      build: { cssMinify: "esbuild" },
+    });
+    expect(preserved).toEqual({
+      css: { lightningcss: createStandardCssConfig().lightningcss },
+      build: {},
+    });
   });
 });
