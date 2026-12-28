@@ -3,11 +3,13 @@ import {
   ANKRED_LIGHTNINGCSS_TARGETS,
   ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
+  beerCssFontSanitizerPlugin,
   createAppDefines,
   createStandardCssConfig,
   encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
+  sanitizeBeerCssFonts,
 } from "../src/vite.ts";
 
 describe("vite: extractAppMeta / createAppDefines", () => {
@@ -143,5 +145,27 @@ describe("vite: extractAppMeta / createAppDefines", () => {
       css: { lightningcss: createStandardCssConfig().lightningcss },
       build: {},
     });
+
+    // ankredCssPlugin / beerCssFontSanitizerPlugin が BeerCSS の未使用フォントと jsDelivr URL を除去する
+    const sampleBeerCss = [
+      "@font-face{font-family:'Material Symbols Rounded';src:url(https://cdn.jsdelivr.net/npm/beercss/rounded.woff2) format('woff2')}",
+      "@font-face{font-family:'Material Symbols Outlined';src:url(material-symbols-outlined.woff2) format('woff2'), url(https://cdn.jsdelivr.net/npm/beercss/outlined.woff2) format('woff2')}",
+    ].join("\n");
+    const sanitizedCss = sanitizeBeerCssFonts(sampleBeerCss);
+    expect(sanitizedCss).not.toContain("Material Symbols Rounded");
+    expect(sanitizedCss).not.toContain("cdn.jsdelivr.net");
+    expect(sanitizedCss).toContain("material-symbols-outlined.woff2");
+
+    const transformed = plugin.transform?.(
+      sampleBeerCss,
+      "/project/node_modules/beercss/dist/cdn/beer.min.css",
+    );
+    expect(transformed?.code).toBe(sanitizedCss);
+    expect(
+      beerCssFontSanitizerPlugin().transform?.(
+        sampleBeerCss,
+        "/project/src/app.css",
+      ),
+    ).toBeNull();
   });
 });

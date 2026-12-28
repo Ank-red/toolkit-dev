@@ -88,6 +88,10 @@
       "types": "./dist/sanitizeCss.d.ts",
       "default": "./dist/sanitizeCss.js"
     },
+    "./markdown": {
+      "types": "./dist/markdown.d.ts",
+      "default": "./dist/markdown.js"
+    },
     "./readme": {
       "types": "./dist/readme.d.ts",
       "default": "./dist/readme.js"

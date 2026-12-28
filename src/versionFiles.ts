@@ -105,10 +105,10 @@ function isTomlPackageSectionHeader(trimmed: string): boolean {
   return /^\[package\](?:\s*#.*)?$/.test(trimmed);
 }
 
-/** Cargo.toml の `[package]` セクションから指定キー（`name` / `version`）を読み取る */
+/** Cargo.toml の `[package]` セクションから指定キー（`name` / `version` / `license`）を読み取る */
 export function readCargoPackageField(
   cargoTomlContent: string,
-  field: "name" | "version",
+  field: "name" | "version" | "license",
 ): string | null {
   const lines = cargoTomlContent.split(/\r?\n/);
   let inPackageSection = false;

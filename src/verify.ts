@@ -11,11 +11,15 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { generateArchitectureMarkdown } from "./architecture.ts";
+import {
+  generateArchitectureMarkdown,
+  isExcludedScanDir,
+} from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { resolvePublicEntrySourceFiles } from "./lintConfig.ts";
 import { verifyPackageJsonFiles } from "./packageVerify.ts";
+import { readCargoPackageField } from "./versionFiles.ts";
 
 /** 単一の規約違反レコード */
 export interface VerifyViolation {
@@ -50,25 +54,6 @@ export interface VerifyRepoResult {
   /** 検出された違反一覧（0 件で合格） */
   violations: VerifyViolation[];
 }
-
-const EXCLUDED_WALK_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  "target",
-  "dist",
-  "dist-astro",
-  "dist-playground",
-  "dist-site",
-  "dist-worker",
-  "resources",
-  "build",
-  ".svelte-kit",
-  ".svelte-check",
-  ".astro",
-  ".wrangler",
-  ".git",
-  ".worktrees",
-  "context",
-]);
 
 const AMBIGUOUS_FILENAMES: ReadonlySet<string> = new Set([
   "utils.ts",
@@ -127,7 +112,7 @@ function walkFiles(rootDir: string, currentDir: string, out: string[]): void {
     (a, b) => a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
-    if (EXCLUDED_WALK_DIRS.has(entry.name)) continue;
+    if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
     const abs = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
       walkFiles(rootDir, abs, out);
@@ -149,27 +134,13 @@ function readJsonRecord(filePath: string): Record<string, unknown> | null {
   }
 }
 
-function readCargoPackageField(
+function readCargoPackageFieldFromFile(
   cargoPath: string,
-  field: string,
+  field: "name" | "version" | "license",
 ): string | null {
   if (!existsSync(cargoPath)) return null;
-  const lines = readFileSync(cargoPath, "utf8").split(/\r?\n/);
-  let inPackage = false;
-  const fieldRe = new RegExp(`^\\s*${field}\\s*=\\s*"([^"]*)"`);
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
-      inPackage = trimmed === "[package]";
-      continue;
-    }
-    if (!inPackage || trimmed.startsWith("#")) continue;
-    const match = fieldRe.exec(line);
-    if (match?.[1] !== undefined) {
-      return match[1].trim();
-    }
-  }
-  return null;
+  const raw = readCargoPackageField(readFileSync(cargoPath, "utf8"), field);
+  return raw ? raw.trim() : null;
 }
 
 function checkRepoDocs(rootDir: string, violations: VerifyViolation[]): void {
@@ -268,28 +239,52 @@ function checkLicenseTextAndPrivacy(
   }
 }
 
-function checkTauriCargoConsistency(
-  tauriCargoPath: string,
+function checkCargoManifestConsistency(
+  cargoPath: string,
+  relLabel: string,
   pkg: Record<string, unknown>,
-  pkgLicense: string | null,
   violations: VerifyViolation[],
 ): void {
   const rawVersion = pkg["version"];
   const pkgVersion = typeof rawVersion === "string" ? rawVersion.trim() : null;
-  const tauriVersion = readCargoPackageField(tauriCargoPath, "version");
-  if (pkgVersion && tauriVersion && pkgVersion !== tauriVersion) {
+  const rawLicense = pkg["license"];
+  const pkgLicense = typeof rawLicense === "string" ? rawLicense.trim() : null;
+
+  const cargoVersion = readCargoPackageFieldFromFile(cargoPath, "version");
+  if (pkgVersion && cargoVersion && pkgVersion !== cargoVersion) {
     violations.push({
       rule: "license-consistency",
-      file: "src-tauri/Cargo.toml",
-      message: `バージョン不一致: package.json (${pkgVersion}) と src-tauri/Cargo.toml (${tauriVersion}) が一致していません`,
+      file: relLabel,
+      message: `バージョン不一致: package.json (${pkgVersion}) と ${relLabel} (${cargoVersion}) が一致していません`,
     });
   }
-  const tauriLicense = readCargoPackageField(tauriCargoPath, "license");
-  if (pkgLicense && tauriLicense && pkgLicense !== tauriLicense) {
+  const cargoLicense = readCargoPackageFieldFromFile(cargoPath, "license");
+  if (pkgLicense && cargoLicense && pkgLicense !== cargoLicense) {
     violations.push({
       rule: "license-consistency",
-      file: "src-tauri/Cargo.toml",
-      message: `ライセンス不一致: package.json (${pkgLicense}) と src-tauri/Cargo.toml (${tauriLicense}) が一致していません`,
+      file: relLabel,
+      message: `ライセンス不一致: package.json (${pkgLicense}) と ${relLabel} (${cargoLicense}) が一致していません`,
+    });
+  }
+}
+
+function checkTauriConfVersionConsistency(
+  tauriConfPath: string,
+  pkg: Record<string, unknown>,
+  violations: VerifyViolation[],
+): void {
+  const rawPkgVersion = pkg["version"];
+  const pkgVersion =
+    typeof rawPkgVersion === "string" ? rawPkgVersion.trim() : null;
+  const conf = readJsonRecord(tauriConfPath);
+  const rawConfVersion = conf?.["version"];
+  const confVersion =
+    typeof rawConfVersion === "string" ? rawConfVersion.trim() : null;
+  if (pkgVersion && confVersion && pkgVersion !== confVersion) {
+    violations.push({
+      rule: "license-consistency",
+      file: "src-tauri/tauri.conf.json",
+      message: `バージョン不一致: package.json (${pkgVersion}) と src-tauri/tauri.conf.json (${confVersion}) が一致していません`,
     });
   }
 }
@@ -302,6 +297,7 @@ function checkLicenseConsistency(
   const allowedLicenses = new Set(["GPL-3.0-only", "MPL-2.0", "UNLICENSED"]);
   const rootCargoPath = path.join(rootDir, "Cargo.toml");
   const tauriCargoPath = path.join(rootDir, "src-tauri", "Cargo.toml");
+  const tauriConfPath = path.join(rootDir, "src-tauri", "tauri.conf.json");
   const licensePath = path.join(rootDir, "LICENSE");
   const licenseText = existsSync(licensePath)
     ? readFileSync(licensePath, "utf8")
@@ -309,7 +305,10 @@ function checkLicenseConsistency(
 
   const rawLicense = pkg?.["license"];
   const pkgLicense = typeof rawLicense === "string" ? rawLicense.trim() : null;
-  const rootCargoLicense = readCargoPackageField(rootCargoPath, "license");
+  const rootCargoLicense = readCargoPackageFieldFromFile(
+    rootCargoPath,
+    "license",
+  );
   const primaryLicense = pkgLicense ?? rootCargoLicense;
 
   if (!primaryLicense) {
@@ -331,8 +330,26 @@ function checkLicenseConsistency(
     checkLicenseTextAndPrivacy(primaryLicense, pkg, licenseText, violations);
   }
 
-  if (pkg && existsSync(tauriCargoPath)) {
-    checkTauriCargoConsistency(tauriCargoPath, pkg, pkgLicense, violations);
+  if (pkg) {
+    if (existsSync(rootCargoPath)) {
+      checkCargoManifestConsistency(
+        rootCargoPath,
+        "Cargo.toml",
+        pkg,
+        violations,
+      );
+    }
+    if (existsSync(tauriCargoPath)) {
+      checkCargoManifestConsistency(
+        tauriCargoPath,
+        "src-tauri/Cargo.toml",
+        pkg,
+        violations,
+      );
+    }
+    if (existsSync(tauriConfPath)) {
+      checkTauriConfVersionConsistency(tauriConfPath, pkg, violations);
+    }
   }
 }
 
@@ -612,6 +629,21 @@ function checkTestHygiene(
       });
     }
   }
+
+  const rustSrcFiles: string[] = [];
+  walkFiles(rootDir, path.join(rootDir, "src"), rustSrcFiles);
+  walkFiles(rootDir, path.join(rootDir, "src-tauri", "src"), rustSrcFiles);
+  for (const rel of rustSrcFiles) {
+    if (isIgnoredPath(rel, ignorePaths) || !rel.endsWith(".rs")) continue;
+    const base = path.posix.basename(rel);
+    if (/^op\d+/i.test(base)) {
+      violations.push({
+        rule: "test-hygiene",
+        file: rel,
+        message: `作業番号付きのテスト／モジュール名 "${base}" は禁止されています（検証対象のドメイン・振る舞い名で表してください）`,
+      });
+    }
+  }
 }
 
 function checkArchitectureMetrics(
@@ -745,6 +777,24 @@ function checkWebEntry(rootDir: string, violations: VerifyViolation[]): void {
   }
 }
 
+function hasBeerCssDependency(pkg: Record<string, unknown> | null): boolean {
+  if (!pkg) return false;
+  for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
+    const bag = pkg[field];
+    if (bag && typeof bag === "object" && "beercss" in bag) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasBeerCssFontSanitizerConfigured(configSource: string): boolean {
+  return (
+    configSource.includes("beerCssFontSanitizerPlugin") ||
+    configSource.includes("ankredCssPlugin")
+  );
+}
+
 function checkNoExternalFontCdn(
   rootDir: string,
   pkg: Record<string, unknown> | null,
@@ -776,28 +826,19 @@ function checkNoExternalFontCdn(
     }
   }
 
-  const rawPkgName = pkg?.["name"];
-  const pkgName = typeof rawPkgName === "string" ? rawPkgName : "";
-  const rawDeps = pkg?.["dependencies"];
-  const deps =
-    rawDeps && typeof rawDeps === "object"
-      ? (rawDeps as Record<string, unknown>)
-      : null;
-  const viteConfigPath = path.join(rootDir, "vite.config.ts");
-  if (
-    pkgName !== "@ankred/toolkit-ui" &&
-    deps &&
-    "beercss" in deps &&
-    existsSync(viteConfigPath)
-  ) {
-    const viteConfig = readFileSync(viteConfigPath, "utf8");
-    if (!viteConfig.includes("beerCssFontSanitizerPlugin")) {
-      violations.push({
-        rule: "no-external-font-cdn",
-        file: "vite.config.ts",
-        message:
-          "beercss 依存アプリでは vite.config.ts に @ankred/toolkit-ui/vite の beerCssFontSanitizerPlugin を組み込んでください",
-      });
+  const isLibraryPackage = pkg?.["exports"] !== undefined;
+  if (!isLibraryPackage && hasBeerCssDependency(pkg)) {
+    for (const configFile of ["vite.config.ts", "astro.config.mjs"]) {
+      const configPath = path.join(rootDir, configFile);
+      if (!existsSync(configPath)) continue;
+      const configContent = readFileSync(configPath, "utf8");
+      if (!hasBeerCssFontSanitizerConfigured(configContent)) {
+        violations.push({
+          rule: "no-external-font-cdn",
+          file: configFile,
+          message: `beercss 依存アプリでは ${configFile} に ankredCssPlugin または beerCssFontSanitizerPlugin を組み込んでください`,
+        });
+      }
     }
   }
 }

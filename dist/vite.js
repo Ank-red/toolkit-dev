@@ -1,9 +1,5 @@
 // src/vite.ts
-import {
-  readdirSync,
-  readFileSync as readFileSync2,
-  statSync as statSync2,
-} from "node:fs";
+import { lstatSync, readdirSync, readFileSync as readFileSync2 } from "node:fs";
 import path3 from "node:path";
 
 // src/commitHistory.ts
@@ -86,6 +82,35 @@ function classifyCommitSubject(subject) {
     if (hit) category = hit.key;
   }
   return { category, summary, rawSubject: subj };
+}
+function normalizeRepositoryUrl(rawRepoUrl) {
+  let normalized = rawRepoUrl.trim();
+  if (!normalized) return "";
+  normalized = normalized.replace(/^git\+/, "");
+  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
+    normalized,
+  );
+  if (ghShort?.[1] && ghShort[2]) {
+    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
+  }
+  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+    normalized,
+  );
+  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
+    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
+  }
+  const protoSsh =
+    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+      normalized,
+    );
+  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
+    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
+  }
+  return normalized
+    .replace(/#.*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
 }
 function compareTagSafely(a, b) {
   try {
@@ -388,6 +413,7 @@ import path2 from "node:path";
 
 // src/readmeInline.ts
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+var HAS_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 var FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
 var MAX_INLINE_DEPTH = 8;
 function escapeHtml(text) {
@@ -413,12 +439,10 @@ function hasUnsafeRelativeSegment(rawPath) {
       decoded === ".." ||
       decoded.includes("/") ||
       decoded.includes("\\") ||
-      CONTROL_CHARS_RE.test(decoded)
+      HAS_CONTROL_CHAR_RE.test(decoded)
     ) {
-      CONTROL_CHARS_RE.lastIndex = 0;
       return true;
     }
-    CONTROL_CHARS_RE.lastIndex = 0;
   }
   return false;
 }
@@ -981,7 +1005,7 @@ function allocateHeadingId(plainText, usedIds) {
   return unique;
 }
 
-// src/readme.ts
+// src/markdown.ts
 var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
 var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 var MAX_BLOCK_DEPTH = 8;
@@ -1265,9 +1289,21 @@ function renderFenceCodeBlock(lines, startIdx, fenceLen, rawMeta) {
     nextIdx: i,
   };
 }
-function renderHeadingBlock(level, rawText, ctx) {
+function resolveHeadingShift(minHeadingLevel) {
+  if (
+    minHeadingLevel === undefined ||
+    !Number.isInteger(minHeadingLevel) ||
+    minHeadingLevel <= 1
+  ) {
+    return 0;
+  }
+  return Math.min(3, minHeadingLevel - 1);
+}
+function renderHeadingBlock(rawLevel, rawText, ctx) {
   const plainText = extractPlainText(rawText);
   const id = allocateHeadingId(plainText, ctx.usedIds);
+  const shift = resolveHeadingShift(ctx.options.minHeadingLevel);
+  const level = Math.min(6, rawLevel + shift);
   if (ctx.collectToc && level <= 4) {
     ctx.toc.push({
       level,
@@ -1275,7 +1311,7 @@ function renderHeadingBlock(level, rawText, ctx) {
       text: plainText,
     });
   }
-  if (!ctx.title && level === 1) {
+  if (!ctx.title && rawLevel === 1) {
     ctx.title = plainText;
   }
   return `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
@@ -1400,13 +1436,13 @@ function renderSafeReadmeMarkdown(markdown, options = {}) {
     toc: ctx.toc,
   };
 }
+
+// src/readme.ts
 function resolveSafeReadmeFile(cwd, readmeFile) {
   const trimmed = readmeFile.trim();
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
-    CONTROL_CHARS_RE.lastIndex = 0;
+  if (!trimmed || HAS_CONTROL_CHAR_RE.test(trimmed)) {
     throw new Error(`不正な README ファイルパスです: ${readmeFile}`);
   }
-  CONTROL_CHARS_RE.lastIndex = 0;
   if (path2.isAbsolute(trimmed)) {
     throw new Error(`README ファイルに絶対パスは指定できません: ${readmeFile}`);
   }
@@ -1461,6 +1497,7 @@ function loadAndRenderAppReadme(options = {}) {
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
     linkBaseUrl: options.linkBaseUrl,
+    minHeadingLevel: options.minHeadingLevel,
   });
 }
 
@@ -1478,35 +1515,6 @@ function asNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : undefined;
-}
-function normalizeRepositoryUrl(rawRepoUrl) {
-  let normalized = rawRepoUrl.trim();
-  if (!normalized) return "";
-  normalized = normalized.replace(/^git\+/, "");
-  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
-    normalized,
-  );
-  if (ghShort?.[1] && ghShort[2]) {
-    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
-  }
-  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
-    normalized,
-  );
-  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
-    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
-  }
-  const protoSsh =
-    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
-      normalized,
-    );
-  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
-    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
-  }
-  return normalized
-    .replace(/#.*$/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "");
 }
 function extractRawRepositoryUrl(rawRepo) {
   if (typeof rawRepo === "string") return rawRepo;
@@ -1664,8 +1672,8 @@ function readmeAssetsPlugin(options = {}) {
         return;
       }
       try {
-        const stat = statSync2(fullPath);
-        if (!stat.isFile()) {
+        const lstat = lstatSync(fullPath);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) {
           next();
           return;
         }
@@ -1698,7 +1706,8 @@ function readmeAssetsPlugin(options = {}) {
       for (const name of entries) {
         const fullPath = path3.join(imgDir, name);
         try {
-          if (!statSync2(fullPath).isFile()) continue;
+          const lstat = lstatSync(fullPath);
+          if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
           this.emitFile({
             type: "asset",
             fileName: `${bundlePrefix}${name}`,
@@ -1710,12 +1719,7 @@ function readmeAssetsPlugin(options = {}) {
   };
 }
 function escapeHtmlText(value) {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+  return escapeHtml(value);
 }
 function appHtmlPlaceholdersPlugin(options) {
   const meta =
@@ -1777,10 +1781,41 @@ function createStandardCssConfig(options = {}) {
     },
   };
 }
+var UNUSED_BEERCSS_FONT_FACE_RE =
+  /@font-face\s*\{[^{}]*font-family\s*:\s*["']?Material Symbols (?:Rounded|Sharp|Subset)["']?\s*;[^{}]*\}/gi;
+var BEERCSS_JSDELIVR_FALLBACK_RE =
+  /,\s*url\(\s*["']?https:\/\/cdn\.jsdelivr\.net\/[^)"']+["']?\s*\)(?:\s*format\(\s*["'][^"']*["']\s*\))?/gi;
+var BEERCSS_CSS_PATH_RE =
+  /\/node_modules\/beercss\/dist\/cdn\/beer(?:\.min)?\.css$/i;
+function sanitizeBeerCssFonts(css) {
+  return css
+    .replace(UNUSED_BEERCSS_FONT_FACE_RE, "")
+    .replace(BEERCSS_JSDELIVR_FALLBACK_RE, "");
+}
+function transformBeerCssModule(code, id) {
+  const normalized = id.replaceAll("\\", "/").split("?")[0] ?? "";
+  if (!BEERCSS_CSS_PATH_RE.test(normalized)) {
+    return null;
+  }
+  const sanitized = sanitizeBeerCssFonts(code);
+  if (sanitized === code) {
+    return null;
+  }
+  return { code: sanitized, map: null };
+}
+function beerCssFontSanitizerPlugin() {
+  return {
+    name: "ankred-beercss-font-sanitizer",
+    enforce: "pre",
+    transform: transformBeerCssModule,
+  };
+}
 function ankredCssPlugin(options = {}) {
   const standardCss = createStandardCssConfig(options);
+  const enableBeerCssSanitizer = options.sanitizeBeerCss !== false;
   return {
     name: "ankred-lightningcss",
+    enforce: "pre",
     config(userConfig) {
       const existingCss =
         userConfig["css"] && typeof userConfig["css"] === "object"
@@ -1806,16 +1841,20 @@ function ankredCssPlugin(options = {}) {
         build: buildPatch,
       };
     },
+    ...(enableBeerCssSanitizer ? { transform: transformBeerCssModule } : {}),
   };
 }
 export {
   ANKRED_LIGHTNINGCSS_TARGETS,
   ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
+  beerCssFontSanitizerPlugin,
   createAppDefines,
   createStandardCssConfig,
   encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
+  normalizeRepositoryUrl,
   readmeAssetsPlugin,
+  sanitizeBeerCssFonts,
 };

@@ -45,8 +45,16 @@ export const EXCLUDED_ARCHITECTURE_DIRS: ReadonlySet<string> = new Set([
   ".git",
   ".worktrees",
   "context",
-  "PHT_Metadata",
 ]);
+
+/** リポジトリ走査から除外すべき生成物・キャッシュディレクトリ名かどうかを判定する */
+export function isExcludedScanDir(dirName: string): boolean {
+  return (
+    EXCLUDED_ARCHITECTURE_DIRS.has(dirName) ||
+    dirName.startsWith("dist-") ||
+    dirName === ".cargo-target"
+  );
+}
 
 /** 1 ファイル超過警告の既定行数しきい値 */
 export const MAX_RECOMMENDED_FILE_LINES = 800;
@@ -186,7 +194,7 @@ function collectSourceFiles(
     (a, b) => a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
-    if (EXCLUDED_ARCHITECTURE_DIRS.has(entry.name)) continue;
+    if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
     const fullPath = path.join(currentDir, entry.name);
     if (entry.isDirectory()) {
       collectSourceFiles(rootDir, fullPath, results);

@@ -4,6 +4,7 @@ import path from "node:path";
 
 // src/readmeInline.ts
 var CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+var HAS_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 var FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
 var MAX_INLINE_DEPTH = 8;
 function escapeHtml(text) {
@@ -29,12 +30,10 @@ function hasUnsafeRelativeSegment(rawPath) {
       decoded === ".." ||
       decoded.includes("/") ||
       decoded.includes("\\") ||
-      CONTROL_CHARS_RE.test(decoded)
+      HAS_CONTROL_CHAR_RE.test(decoded)
     ) {
-      CONTROL_CHARS_RE.lastIndex = 0;
       return true;
     }
-    CONTROL_CHARS_RE.lastIndex = 0;
   }
   return false;
 }
@@ -597,7 +596,7 @@ function allocateHeadingId(plainText, usedIds) {
   return unique;
 }
 
-// src/readme.ts
+// src/markdown.ts
 var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
 var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 var MAX_BLOCK_DEPTH = 8;
@@ -881,9 +880,21 @@ function renderFenceCodeBlock(lines, startIdx, fenceLen, rawMeta) {
     nextIdx: i,
   };
 }
-function renderHeadingBlock(level, rawText, ctx) {
+function resolveHeadingShift(minHeadingLevel) {
+  if (
+    minHeadingLevel === undefined ||
+    !Number.isInteger(minHeadingLevel) ||
+    minHeadingLevel <= 1
+  ) {
+    return 0;
+  }
+  return Math.min(3, minHeadingLevel - 1);
+}
+function renderHeadingBlock(rawLevel, rawText, ctx) {
   const plainText = extractPlainText(rawText);
   const id = allocateHeadingId(plainText, ctx.usedIds);
+  const shift = resolveHeadingShift(ctx.options.minHeadingLevel);
+  const level = Math.min(6, rawLevel + shift);
   if (ctx.collectToc && level <= 4) {
     ctx.toc.push({
       level,
@@ -891,7 +902,7 @@ function renderHeadingBlock(level, rawText, ctx) {
       text: plainText,
     });
   }
-  if (!ctx.title && level === 1) {
+  if (!ctx.title && rawLevel === 1) {
     ctx.title = plainText;
   }
   return `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
@@ -1016,13 +1027,13 @@ function renderSafeReadmeMarkdown(markdown, options = {}) {
     toc: ctx.toc,
   };
 }
+
+// src/readme.ts
 function resolveSafeReadmeFile(cwd, readmeFile) {
   const trimmed = readmeFile.trim();
-  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
-    CONTROL_CHARS_RE.lastIndex = 0;
+  if (!trimmed || HAS_CONTROL_CHAR_RE.test(trimmed)) {
     throw new Error(`不正な README ファイルパスです: ${readmeFile}`);
   }
-  CONTROL_CHARS_RE.lastIndex = 0;
   if (path.isAbsolute(trimmed)) {
     throw new Error(`README ファイルに絶対パスは指定できません: ${readmeFile}`);
   }
@@ -1077,6 +1088,7 @@ function loadAndRenderAppReadme(options = {}) {
   return renderSafeReadmeMarkdown(markdown, {
     imageBaseUrl: options.imageBaseUrl,
     linkBaseUrl: options.linkBaseUrl,
+    minHeadingLevel: options.minHeadingLevel,
   });
 }
 export { loadAndRenderAppReadme, renderSafeReadmeMarkdown, sanitizeReadmeUrl };

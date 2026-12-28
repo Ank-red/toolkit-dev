@@ -1,6 +1,7 @@
 export {
   EXCLUDED_ARCHITECTURE_DIRS,
   generateArchitectureMarkdown,
+  isExcludedScanDir,
   MAX_MERMAID_MODULE_NODES,
   MAX_RECOMMENDED_FILE_LINES,
   runArchitectureCli,
@@ -60,7 +61,9 @@ export {
   type RegistryFetcher,
 } from "./src/ciRelease.ts";
 export {
+  hasHelpFlag,
   parseCliArgs,
+  parseNonNegativeIntegerOption,
   parseNonNegativeNumberOption,
   type CliArgSpec,
   type ParsedCliArgs,
@@ -77,12 +80,14 @@ export {
   type VerifyConfig,
 } from "./src/config.ts";
 export {
+  compareAscii,
   normalizeKnipObject,
   normalizeTsconfigObject,
   sortCargoTomlContent,
   sortKnipJsonContent,
   sortRepositoryConfigs,
   sortTsconfigJsonContent,
+  stripJsonCommentsAndTrailingCommas,
   type SortRepositoryConfigsOptions,
   type SortRepositoryConfigsResult,
 } from "./src/configSort.ts";
@@ -153,6 +158,7 @@ export {
   type VerifyPackageJsonFilesOptions,
   type VerifyPackageJsonFilesResult,
 } from "./src/packageVerify.ts";
+export { escapeHtml } from "./src/markdown.ts";
 export {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
@@ -306,12 +312,15 @@ export {
   ANKRED_LIGHTNINGCSS_TARGETS,
   ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
+  beerCssFontSanitizerPlugin,
   createAppDefines,
   createStandardCssConfig,
   encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
+  normalizeRepositoryUrl,
   readmeAssetsPlugin,
+  sanitizeBeerCssFonts,
   type AppHtmlPlaceholdersOptions,
   type AppMeta,
   type CreateAppDefinesOptions,

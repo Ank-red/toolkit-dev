@@ -122,9 +122,10 @@ describe("cssSort: CSS プロパティ宣言の論理グループ自動ソート
     const svelteSource = [
       '<script lang="ts">',
       '  const fake = "<style>.a { z-index: 1; position: fixed; }</style>";',
+      '  const trap = "</script><style>.c { z-index: 9; position: fixed; }</style>";',
       "</script>",
       "<!-- <style>.b { z-index: 1; position: fixed; }</style> -->",
-      '<div class="box">{fake}</div>',
+      '<div class="box">{fake}{trap}</div>',
       "<style>",
       "  :global(.box) {",
       "    z-index: 2;",
@@ -140,6 +141,9 @@ describe("cssSort: CSS プロパティ宣言の論理グループ自動ソート
     const sortedSvelte = sortStyleFileContent("src/App.svelte", svelteSource);
     expect(sortedSvelte).toContain(
       'const fake = "<style>.a { z-index: 1; position: fixed; }</style>";',
+    );
+    expect(sortedSvelte).toContain(
+      'const trap = "</script><style>.c { z-index: 9; position: fixed; }</style>";',
     );
     expect(sortedSvelte).toContain(
       "<!-- <style>.b { z-index: 1; position: fixed; }</style> -->",
@@ -294,6 +298,24 @@ describe("configSort: Cargo.toml / tsconfig.json / knip.json の自動ソート"
     expect(sortTsconfigJsonContent(bunFormattedSingleLine)).toBe(
       bunFormattedSingleLine,
     );
+
+    // JSONC（行コメント・ブロックコメント・末尾カンマ）を含む tsconfig.json も安全に整列できる
+    const jsoncTsconfig = [
+      "{",
+      "  // 除外パス",
+      '  "exclude": ["node_modules", "dist",],',
+      "  /* コンパイラ設定 */",
+      '  "compilerOptions": {',
+      '    "target": "ESNext",',
+      '    "strict": true,',
+      "  },",
+      "}",
+    ].join("\n");
+    const sortedJsonc = JSON.parse(
+      sortTsconfigJsonContent(jsoncTsconfig),
+    ) as Record<string, unknown>;
+    expect(Object.keys(sortedJsonc)).toEqual(["compilerOptions", "exclude"]);
+    expect(sortedJsonc["exclude"]).toEqual(["dist", "node_modules"]);
 
     const rawKnip = JSON.stringify({
       project: ["tests/**/*.ts", "!src/vendor/**", "src/**/*.ts"],

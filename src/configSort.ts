@@ -16,6 +16,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { FORBIDDEN_OBJECT_KEYS, isSafePlainRecord } from "./security.ts";
 
 /** リポジトリ設定ファイル自動ソートの実行オプション */
 export interface SortRepositoryConfigsOptions {
@@ -86,7 +87,8 @@ const CLIPPY_LINT_GROUPS: ReadonlySet<string> = new Set([
   "suspicious",
 ]);
 
-function compareAscii(a: string, b: string): number {
+/** ASCII コードポイント順で文字列を決定論的に比較する */
+export function compareAscii(a: string, b: string): number {
   if (a < b) return -1;
   if (a > b) return 1;
   return 0;
@@ -97,10 +99,6 @@ function compareGlobPatterns(a: string, b: string): number {
   const bNeg = b.startsWith("!") ? 1 : 0;
   if (aNeg !== bNeg) return aNeg - bNeg;
   return compareAscii(a, b);
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -134,7 +132,7 @@ function isJsonOrderEqual(a: unknown, b: unknown): boolean {
     if (a.length !== b.length) return false;
     return a.every((item, idx) => isJsonOrderEqual(item, b[idx]));
   }
-  if (isPlainRecord(a) && isPlainRecord(b)) {
+  if (isSafePlainRecord(a) && isSafePlainRecord(b)) {
     const keysA = Object.keys(a);
     const keysB = Object.keys(b);
     if (keysA.length !== keysB.length) return false;
@@ -155,10 +153,12 @@ export function normalizeTsconfigObject(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of orderObjectKeys(raw, TSCONFIG_TOP_KEY_ORDER)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
     const value = raw[key];
-    if (key === "compilerOptions" && isPlainRecord(value)) {
+    if (key === "compilerOptions" && isSafePlainRecord(value)) {
       const sortedCompiler: Record<string, unknown> = {};
       for (const optKey of Object.keys(value).sort(compareAscii)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(optKey)) continue;
         const optVal = value[optKey];
         sortedCompiler[optKey] =
           optKey === "types" && isStringArray(optVal)
@@ -185,6 +185,7 @@ function normalizeKnipWorkspaceObject(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(ws).sort(compareAscii)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
     const val = ws[key];
     out[key] =
       KNIP_SORTABLE_ARRAY_KEYS.has(key) && isStringArray(val)
@@ -200,25 +201,28 @@ export function normalizeKnipObject(
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const key of orderObjectKeys(raw, KNIP_TOP_KEY_ORDER)) {
+    if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
     const value = raw[key];
     if (KNIP_SORTABLE_ARRAY_KEYS.has(key) && isStringArray(value)) {
       out[key] = dedupeAndSortGlobArray(value);
       continue;
     }
-    if (key === "workspaces" && isPlainRecord(value)) {
+    if (key === "workspaces" && isSafePlainRecord(value)) {
       const sortedWs: Record<string, unknown> = {};
       for (const wsKey of Object.keys(value).sort(compareAscii)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(wsKey)) continue;
         const wsVal = value[wsKey];
-        sortedWs[wsKey] = isPlainRecord(wsVal)
+        sortedWs[wsKey] = isSafePlainRecord(wsVal)
           ? normalizeKnipWorkspaceObject(wsVal)
           : wsVal;
       }
       out[key] = sortedWs;
       continue;
     }
-    if (key === "ignoreExportsUsedInFile" && isPlainRecord(value)) {
+    if (key === "ignoreExportsUsedInFile" && isSafePlainRecord(value)) {
       const sortedFlags: Record<string, unknown> = {};
       for (const flagKey of Object.keys(value).sort(compareAscii)) {
+        if (FORBIDDEN_OBJECT_KEYS.has(flagKey)) continue;
         sortedFlags[flagKey] = value[flagKey];
       }
       out[key] = sortedFlags;
@@ -229,17 +233,110 @@ export function normalizeKnipObject(
   return out;
 }
 
+function stripJsonComments(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let inString = false;
+
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (inString) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < text.length) {
+        out.push(text[i + 1] ?? "");
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      const nl = text.indexOf("\n", i + 2);
+      i = nl < 0 ? text.length : nl;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      const closeIdx = text.indexOf("*/", i + 2);
+      i = closeIdx < 0 ? text.length : closeIdx + 2;
+      continue;
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join("");
+}
+
+function stripJsonTrailingCommas(text: string): string {
+  const out: string[] = [];
+  let i = 0;
+  let inString = false;
+
+  while (i < text.length) {
+    const ch = text[i] ?? "";
+    if (inString) {
+      out.push(ch);
+      if (ch === "\\" && i + 1 < text.length) {
+        out.push(text[i + 1] ?? "");
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out.push(ch);
+      i += 1;
+      continue;
+    }
+
+    if (ch === ",") {
+      let look = i + 1;
+      while (look < text.length && /\s/.test(text[look] ?? "")) {
+        look += 1;
+      }
+      const next = text[look];
+      if (next === "}" || next === "]") {
+        i += 1;
+        continue;
+      }
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join("");
+}
+
+/** JSONC 文字列から文字列リテラル外のコメント（`//`, `/* ... *\/`）と末尾カンマを安全に除去する */
+export function stripJsonCommentsAndTrailingCommas(text: string): string {
+  return stripJsonTrailingCommas(stripJsonComments(text));
+}
+
 function sortJsonTextWithNormalizer(
   content: string,
   normalizer: (raw: Record<string, unknown>) => Record<string, unknown>,
 ): string {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = JSON.parse(stripJsonCommentsAndTrailingCommas(content));
   } catch {
     return content;
   }
-  if (!isPlainRecord(parsed)) return content;
+  if (!isSafePlainRecord(parsed)) return content;
   const normalized = normalizer(parsed);
   if (isJsonOrderEqual(parsed, normalized)) {
     return content;
