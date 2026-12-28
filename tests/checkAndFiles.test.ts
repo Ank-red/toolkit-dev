@@ -81,18 +81,21 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         lint: { maxFunctionLines: 100 },
         publicEntryFiles: entries,
       });
-      expect(lintCfg.plugins).toEqual([
+      expect(lintCfg["plugins"]).toEqual([
         "typescript",
         "unicorn",
         "oxc",
         "import",
       ]);
-      const rules = lintCfg.rules as Record<string, unknown>;
-      expect(rules.complexity).toEqual(["error", { max: 20 }]);
+      const rules = lintCfg["rules"] as Record<string, unknown>;
+      expect(rules["complexity"]).toEqual(["error", { max: 20 }]);
       expect(rules["no-nested-ternary"]).toBe("error");
       expect(rules["no-else-return"]).toBe("error");
       expect(rules["typescript/no-unnecessary-type-assertion"]).toBe("error");
       expect(rules["typescript/no-extraneous-class"]).toBe("error");
+      expect(rules["typescript/no-import-type-side-effects"]).toBe("error");
+      expect(rules["typescript/require-array-sort-compare"]).toBe("error");
+      expect(rules["unicorn/prefer-node-protocol"]).toBe("error");
       expect(rules["typescript/class-methods-use-this"]).toEqual([
         "error",
         {
@@ -100,7 +103,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
           ignoreClassesThatImplementAnInterface: "public-fields",
         },
       ]);
-      const overrides = lintCfg.overrides as Array<{
+      const overrides = lintCfg["overrides"] as Array<{
         files: string[];
         rules: Record<string, unknown>;
       }>;
@@ -158,6 +161,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "svelte-check",
         "bun-check",
         "bun-lint",
+        "sort-check",
         "bun-fmt-check",
         "ank-verify",
       ]);
@@ -223,6 +227,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "bun-check",
         "bun-lint",
         "knip",
+        "sort-check",
         "bun-fmt-check",
         "ank-verify",
         "cargo-fmt:src-tauri/Cargo.toml",
@@ -234,6 +239,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
       recordedCmds.length = 0;
       const fmtRes = runFmt({ dir, runCommand: runner });
       expect(fmtRes.executedSteps).toEqual([
+        "sort",
         "build:exports",
         "bun-fmt",
         "cargo-fmt:src-tauri/Cargo.toml",

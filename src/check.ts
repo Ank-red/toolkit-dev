@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 /**
- * 統合検証ゲート (`ank-check`) および統合フォーマッタ (`ank-fmt`) エンジン (`@ankred/toolkit-dev/check`)
+ * 統合検証ゲート (`ank-check`) および統合フォーマッタ (`ank-fmt`) エンジン
+ * (`@ankred/toolkit-dev/check`)
  *
- * リポジトリの技術スタック（Bun / TypeScript / Svelte / Astro / Tauri / Rust）を自動判定し、
- * `&&` 連結や `bun -e` インラインスクリプトを一切使わずに単一コマンドで検証・整形を完結させる。
+ * リポジトリの技術スタック（Bun / TypeScript / Svelte / Astro / Tauri / Rust）を自動判定し、 `&&`
+ * 連結や `bun -e` インラインスクリプトを一切使わずに単一コマンドで検証・整形を完結させる。
  */
 
 import {
@@ -23,6 +24,8 @@ import {
 } from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
+import { sortRepositoryConfigs } from "./configSort.ts";
+import { sortRepositoryCss } from "./cssSort.ts";
 import {
   buildBunLintConfig,
   resolveBunLintIgnorePatterns,
@@ -44,6 +47,8 @@ export interface RunCheckOptions {
   readonly skipVerify?: boolean;
   /** `bun fmt --check` をスキップするか */
   readonly skipFormat?: boolean;
+  /** 設定・CSS プロパティ順序チェックをスキップするか */
+  readonly skipSort?: boolean;
   /** `cargo fmt` / `cargo clippy` をスキップするか */
   readonly skipRust?: boolean;
   /** `README/ARCHITECTURE.md` の差分検査をスキップするか */
@@ -66,6 +71,8 @@ export interface RunFmtOptions {
   readonly dir?: string;
   /** `build:exports` の実行をスキップするか */
   readonly skipExports?: boolean;
+  /** 設定・CSS プロパティ自動ソートをスキップするか */
+  readonly skipSort?: boolean;
   /** `README/ARCHITECTURE.md` の再生成をスキップするか */
   readonly skipArchitecture?: boolean;
   /** `cargo fmt` をスキップするか */
@@ -115,7 +122,7 @@ function getPackageScript(
   pkg: Record<string, unknown> | null,
   scriptName: string,
 ): string | null {
-  const scripts = pkg?.scripts;
+  const scripts = pkg?.["scripts"];
   if (!scripts || typeof scripts !== "object") return null;
   const val = (scripts as Record<string, unknown>)[scriptName];
   return typeof val === "string" && val.trim().length > 0 ? val.trim() : null;
@@ -356,6 +363,7 @@ function resolveCheckSkipFlags(
   skipLint: boolean;
   skipKnip: boolean;
   skipFormat: boolean;
+  skipSort: boolean;
   skipVerify: boolean;
   skipRust: boolean;
 } {
@@ -363,14 +371,33 @@ function resolveCheckSkipFlags(
     skipLint: Boolean(options.skipLint ?? checkCfg?.skipLint),
     skipKnip: Boolean(options.skipKnip ?? checkCfg?.skipKnip),
     skipFormat: Boolean(options.skipFormat ?? checkCfg?.skipFormat),
+    skipSort: Boolean(options.skipSort ?? checkCfg?.skipSort),
     skipVerify: Boolean(options.skipVerify ?? checkCfg?.skipVerify),
     skipRust: Boolean(options.skipRust ?? checkCfg?.skipRust),
   };
 }
 
-/**
- * 読み取り専用の統合検証ゲートを実行する (`ank-check` / `ank-dev check`)
- */
+function runSortVerification(
+  rootDir: string,
+  ignorePaths: readonly string[] | undefined,
+  executedSteps: string[],
+): void {
+  executedSteps.push("sort-check");
+  const configRes = sortRepositoryConfigs({ dir: rootDir, check: true });
+  const cssRes = sortRepositoryCss({
+    dir: rootDir,
+    check: true,
+    ignorePaths,
+  });
+  const unsorted = [...configRes.changedFiles, ...cssRes.changedFiles];
+  if (unsorted.length > 0) {
+    throw new Error(
+      `[sort-check] 設定キーまたは CSS プロパティが未整列のファイルが ${unsorted.length} 件あります（ank-fmt を実行してください）:\n${unsorted.map((f) => `  - ${f}`).join("\n")}`,
+    );
+  }
+}
+
+/** 読み取り専用の統合検証ゲートを実行する (`ank-check` / `ank-dev check`) */
 export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   const rootDir = path.resolve(options.dir ?? process.cwd());
   const runner = options.runCommand ?? defaultRunCommand;
@@ -398,6 +425,10 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
     executeStepCommand(runner, rootDir, "knip", ["bunx", "knip"]);
   }
 
+  if (!skips.skipFormat && !skips.skipSort) {
+    runSortVerification(rootDir, config.verify?.ignorePaths, executedSteps);
+  }
+
   if (!skips.skipFormat && pkg !== null) {
     executedSteps.push("bun-fmt-check");
     executeStepCommand(runner, rootDir, "bun-fmt-check", [
@@ -423,14 +454,24 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   return { rootDir, executedSteps };
 }
 
-/**
- * 書き込みモードの統合整形・同期を実行する (`ank-fmt` / `ank-dev fmt`)
- */
+/** 書き込みモードの統合整形・同期を実行する (`ank-fmt` / `ank-dev fmt`) */
 export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
   const rootDir = path.resolve(options.dir ?? process.cwd());
   const runner = options.runCommand ?? defaultRunCommand;
+  const config = loadToolkitDevConfig(rootDir);
   const pkg = readPackageJson(rootDir);
   const executedSteps: string[] = [];
+  const skipSort = Boolean(options.skipSort ?? config.check?.skipSort);
+
+  if (!skipSort) {
+    executedSteps.push("sort");
+    sortRepositoryConfigs({ dir: rootDir, check: false });
+    sortRepositoryCss({
+      dir: rootDir,
+      check: false,
+      ignorePaths: config.verify?.ignorePaths,
+    });
+  }
 
   if (!options.skipExports && getPackageScript(pkg, "build:exports")) {
     executedSteps.push("build:exports");
@@ -474,9 +515,7 @@ export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
   return { rootDir, executedSteps };
 }
 
-/**
- * `ank-check` / `ank-dev check` CLI エントリポイント
- */
+/** `ank-check` / `ank-dev check` CLI エントリポイント */
 export function runCheckCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: [
@@ -484,6 +523,7 @@ export function runCheckCli(argv: string[]): void {
       "--skip-knip",
       "--skip-verify",
       "--skip-format",
+      "--skip-sort",
       "--skip-rust",
       "--skip-architecture",
       "--help",
@@ -517,6 +557,7 @@ export function runCheckCli(argv: string[]): void {
     skipKnip: parsed.flags.has("--skip-knip") ? true : undefined,
     skipVerify: parsed.flags.has("--skip-verify") ? true : undefined,
     skipFormat: parsed.flags.has("--skip-format") ? true : undefined,
+    skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
     skipRust: parsed.flags.has("--skip-rust") ? true : undefined,
     skipArchitecture: parsed.flags.has("--skip-architecture"),
   });
@@ -526,13 +567,12 @@ export function runCheckCli(argv: string[]): void {
   );
 }
 
-/**
- * `ank-fmt` / `ank-dev fmt` CLI エントリポイント
- */
+/** `ank-fmt` / `ank-dev fmt` CLI エントリポイント */
 export function runFmtCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: [
       "--skip-exports",
+      "--skip-sort",
       "--skip-architecture",
       "--skip-rust",
       "--help",
@@ -563,6 +603,7 @@ export function runFmtCli(argv: string[]): void {
   const result = runFmt({
     dir,
     skipExports: parsed.flags.has("--skip-exports"),
+    skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
     skipArchitecture: parsed.flags.has("--skip-architecture"),
     skipRust: parsed.flags.has("--skip-rust"),
   });

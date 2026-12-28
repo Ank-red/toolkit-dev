@@ -1,8 +1,8 @@
 /**
  * Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)
  *
- * `vite` 自体にも `Bun.` グローバル API にもランタイム依存せず、
- * Node.js / Bun いずれの `vite.config.ts` でもそのまま利用できる純粋な定義オブジェクトを生成する。
+ * `vite` 自体にも `Bun.` グローバル API にもランタイム依存せず、 Node.js / Bun いずれの `vite.config.ts`
+ * でもそのまま利用できる純粋な定義オブジェクトを生成する。
  */
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -49,7 +49,10 @@ export interface CreateAppDefinesOptions {
   readmeImageBaseUrl?: string;
   /** README 内相対ドキュメントリンクのベース URL（`https://` / `http://` または `/` 始まり） */
   readmeLinkBaseUrl?: string;
-  /** `readmeLinkBaseUrl` 未指定時にリポジトリ URL の `/blob/<branch>` へ相対リンクを書き換えるか（既定: `false`） */
+  /**
+   * `readmeLinkBaseUrl` 未指定時にリポジトリ URL の `/blob/<branch>` へ相対リンクを書き換えるか（既定:
+   * `false`）
+   */
   rewriteReadmeRelativeLinks?: boolean;
   /** `rewriteReadmeRelativeLinks` 有効時に用いるブランチ名（既定: `"prime"`） */
   readmeLinkBranch?: string;
@@ -65,9 +68,37 @@ export interface ReadmeAssetsPluginOptions {
   urlPrefix?: string;
 }
 
+/** Lightning CSS 互換ブラウザターゲット定義（16bit シフト済み SemVer 整数） */
+export interface LightningCssBrowserTargets {
+  chrome?: number;
+  edge?: number;
+  firefox?: number;
+  safari?: number;
+  ios_saf?: number;
+  android?: number;
+}
+
+/** `createStandardCssConfig` / `ankredCssPlugin` の設定オプション */
+export interface StandardCssConfigOptions {
+  /** 個別に上書きするブラウザターゲット（未指定時は `ANKRED_LIGHTNINGCSS_TARGETS`） */
+  targets?: LightningCssBrowserTargets;
+  /** 非標準ベンダー構文混在時にエラー回復を有効にするか */
+  errorRecovery?: boolean;
+}
+
+/** Vite `css` 設定へそのまま渡せる Lightning CSS 標準設定 */
+export interface StandardCssConfig {
+  transformer: "lightningcss";
+  lightningcss: {
+    targets: LightningCssBrowserTargets;
+    errorRecovery?: boolean;
+  };
+}
+
 /** Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避） */
 export interface ViteCompatiblePlugin {
   name: string;
+  config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
   configureServer?: (server: {
     middlewares: ReadmeAssetMiddlewareStack;
   }) => void;
@@ -188,33 +219,32 @@ function extractAuthorInfo(rawAuthor: unknown): { name: string; url: string } {
   return { name, url };
 }
 
-/**
- * `package.json` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する
- */
+/** `package.json` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
 export function extractAppMeta(
   packageJson: Record<string, unknown>,
   overrides: Partial<AppMeta> = {},
 ): AppMeta {
-  const pkgName = asNonEmptyString(packageJson.name) ?? "app";
+  const pkgName = asNonEmptyString(packageJson["name"]) ?? "app";
   const normalizedRepoUrl = normalizeRepositoryUrl(
-    extractRawRepositoryUrl(packageJson.repository),
+    extractRawRepositoryUrl(packageJson["repository"]),
   );
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
     : pkgName;
-  const author = extractAuthorInfo(packageJson.author);
-  const fallbackLicense = packageJson.private === true ? "UNLICENSED" : "";
+  const author = extractAuthorInfo(packageJson["author"]);
+  const fallbackLicense = packageJson["private"] === true ? "UNLICENSED" : "";
 
   const base: AppMeta = {
-    APP_TITLE: asNonEmptyString(packageJson.appTitle) ?? pkgName,
-    APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
-    APP_HOMEPAGE: asNonEmptyString(packageJson.homepage) ?? normalizedRepoUrl,
-    APP_DESCRIPTION: asNonEmptyString(packageJson.description) ?? "",
+    APP_TITLE: asNonEmptyString(packageJson["appTitle"]) ?? pkgName,
+    APP_VERSION: asNonEmptyString(packageJson["version"]) ?? "0.0.0",
+    APP_HOMEPAGE:
+      asNonEmptyString(packageJson["homepage"]) ?? normalizedRepoUrl,
+    APP_DESCRIPTION: asNonEmptyString(packageJson["description"]) ?? "",
     APP_AUTHOR_NAME: author.name,
     APP_AUTHOR_URL: author.url,
     APP_REPOSITORY_URL: normalizedRepoUrl,
     APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
-    APP_LICENSE: asNonEmptyString(packageJson.license) ?? fallbackLicense,
+    APP_LICENSE: asNonEmptyString(packageJson["license"]) ?? fallbackLicense,
   };
 
   return {
@@ -223,9 +253,7 @@ export function extractAppMeta(
   };
 }
 
-/**
- * Vite の `define` オプションへそのまま展開できる `__APP_*__` 定数マップを生成する
- */
+/** Vite の `define` オプションへそのまま展開できる `__APP_*__` 定数マップを生成する */
 export function createAppDefines(
   options: CreateAppDefinesOptions,
 ): Record<string, string> {
@@ -255,9 +283,9 @@ export function createAppDefines(
         options.changelogFormat === "flat"
           ? toFlatChangelogEntries(releases)
           : releases;
-      defines.__APP_CHANGELOG__ = JSON.stringify(payload);
+      defines["__APP_CHANGELOG__"] = JSON.stringify(payload);
     } catch {
-      defines.__APP_CHANGELOG__ = "[]";
+      defines["__APP_CHANGELOG__"] = "[]";
     }
   }
 
@@ -282,11 +310,11 @@ export function createAppDefines(
         imageBaseUrl: options.readmeImageBaseUrl,
         linkBaseUrl: resolvedLinkBaseUrl,
       });
-      defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
-      defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
+      defines["__APP_README_HTML__"] = JSON.stringify(rendered.html);
+      defines["__APP_README_TOC__"] = JSON.stringify(rendered.toc);
     } catch {
-      defines.__APP_README_HTML__ = '""';
-      defines.__APP_README_TOC__ = "[]";
+      defines["__APP_README_HTML__"] = '""';
+      defines["__APP_README_TOC__"] = "[]";
     }
   }
 
@@ -326,7 +354,7 @@ export function readmeAssetsPlugin(
         return;
       }
 
-      let relName = "";
+      let relName: string;
       try {
         relName = decodeURIComponent(reqUrl.slice(idx + urlPrefix.length));
       } catch {
@@ -401,9 +429,7 @@ export function readmeAssetsPlugin(
   };
 }
 
-/**
- * HTML テキスト・属性値向けに特殊文字（`&`, `<`, `>`, `"`, `'`）をエスケープする
- */
+/** HTML テキスト・属性値向けに特殊文字（`&`, `<`, `>`, `"`, `'`）をエスケープする */
 export function escapeHtmlText(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -413,9 +439,7 @@ export function escapeHtmlText(value: string): string {
     .replaceAll("'", "&#39;");
 }
 
-/**
- * `index.html` 内の `{APP_*}` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン
- */
+/** `index.html` 内の `{APP_*}` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン */
 export function appHtmlPlaceholdersPlugin(
   options: AppHtmlPlaceholdersOptions,
 ): ViteCompatiblePlugin {
@@ -425,17 +449,17 @@ export function appHtmlPlaceholdersPlugin(
 
   const table: Record<string, string> = {};
   if (meta) {
-    table.APP_TITLE = meta.APP_TITLE;
-    table.APP_VERSION = meta.APP_VERSION;
-    table.APP_HOMEPAGE = meta.APP_HOMEPAGE;
-    table.APP_DESCRIPTION = meta.APP_DESCRIPTION;
-    table.APP_AUTHOR = meta.APP_AUTHOR_NAME;
-    table.APP_AUTHOR_NAME = meta.APP_AUTHOR_NAME;
-    table.APP_AUTHOR_URL = meta.APP_AUTHOR_URL;
-    table.APP_URL = meta.APP_HOMEPAGE;
-    table.APP_REPOSITORY_URL = meta.APP_REPOSITORY_URL;
-    table.APP_REPOSITORY_NAME = meta.APP_REPOSITORY_NAME;
-    table.APP_LICENSE = meta.APP_LICENSE;
+    table["APP_TITLE"] = meta.APP_TITLE;
+    table["APP_VERSION"] = meta.APP_VERSION;
+    table["APP_HOMEPAGE"] = meta.APP_HOMEPAGE;
+    table["APP_DESCRIPTION"] = meta.APP_DESCRIPTION;
+    table["APP_AUTHOR"] = meta.APP_AUTHOR_NAME;
+    table["APP_AUTHOR_NAME"] = meta.APP_AUTHOR_NAME;
+    table["APP_AUTHOR_URL"] = meta.APP_AUTHOR_URL;
+    table["APP_URL"] = meta.APP_HOMEPAGE;
+    table["APP_REPOSITORY_URL"] = meta.APP_REPOSITORY_URL;
+    table["APP_REPOSITORY_NAME"] = meta.APP_REPOSITORY_NAME;
+    table["APP_LICENSE"] = meta.APP_LICENSE;
   }
   if (options.replacements) {
     for (const [key, value] of Object.entries(options.replacements)) {
@@ -452,6 +476,82 @@ export function appHtmlPlaceholdersPlugin(
         }
         return escapeHtmlText(table[key] ?? "");
       });
+    },
+  };
+}
+
+/** メジャー・マイナー・パッチ番号を Lightning CSS `targets` 形式の 24bit 整数へ変換する */
+export function encodeLightningCssVersion(
+  major: number,
+  minor = 0,
+  patch = 0,
+): number {
+  return ((major & 0xff) << 16) | ((minor & 0xff) << 8) | (patch & 0xff);
+}
+
+/**
+ * ANKRED 標準の Lightning CSS ブラウザターゲット（WebView2 / Linux WebKitGTK / Safari PWA /
+ * 最新ブラウザ）
+ */
+export const ANKRED_LIGHTNINGCSS_TARGETS: Readonly<LightningCssBrowserTargets> =
+  Object.freeze({
+    chrome: encodeLightningCssVersion(105, 0),
+    edge: encodeLightningCssVersion(105, 0),
+    firefox: encodeLightningCssVersion(115, 0),
+    safari: encodeLightningCssVersion(15, 4),
+    ios_saf: encodeLightningCssVersion(15, 4),
+  });
+
+/** Vite 8 標準組み込みの Lightning CSS による自動ベンダープレフィックス付与・構文降格設定を生成する */
+export function createStandardCssConfig(
+  options: StandardCssConfigOptions = {},
+): StandardCssConfig {
+  const targets: LightningCssBrowserTargets = {
+    ...ANKRED_LIGHTNINGCSS_TARGETS,
+    ...options.targets,
+  };
+  return {
+    transformer: "lightningcss",
+    lightningcss: {
+      targets,
+      ...(options.errorRecovery !== undefined
+        ? { errorRecovery: options.errorRecovery }
+        : {}),
+    },
+  };
+}
+
+/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮を既定注入するプラグイン */
+export function ankredCssPlugin(
+  options: StandardCssConfigOptions = {},
+): ViteCompatiblePlugin {
+  const standardCss = createStandardCssConfig(options);
+  return {
+    name: "ankred-lightningcss",
+    config(userConfig: Record<string, unknown>): Record<string, unknown> {
+      const existingCss =
+        userConfig["css"] && typeof userConfig["css"] === "object"
+          ? (userConfig["css"] as Record<string, unknown>)
+          : {};
+      const existingBuild =
+        userConfig["build"] && typeof userConfig["build"] === "object"
+          ? (userConfig["build"] as Record<string, unknown>)
+          : {};
+      const cssPatch: Record<string, unknown> = {};
+      if (existingCss["transformer"] === undefined) {
+        cssPatch["transformer"] = standardCss.transformer;
+      }
+      if (existingCss["lightningcss"] === undefined) {
+        cssPatch["lightningcss"] = standardCss.lightningcss;
+      }
+      const buildPatch: Record<string, unknown> = {};
+      if (existingBuild["cssMinify"] === undefined) {
+        buildPatch["cssMinify"] = "lightningcss";
+      }
+      return {
+        css: cssPatch,
+        build: buildPatch,
+      };
     },
   };
 }

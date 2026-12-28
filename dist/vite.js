@@ -1533,25 +1533,26 @@ function extractAuthorInfo(rawAuthor) {
   return { name, url };
 }
 function extractAppMeta(packageJson, overrides = {}) {
-  const pkgName = asNonEmptyString(packageJson.name) ?? "app";
+  const pkgName = asNonEmptyString(packageJson["name"]) ?? "app";
   const normalizedRepoUrl = normalizeRepositoryUrl(
-    extractRawRepositoryUrl(packageJson.repository),
+    extractRawRepositoryUrl(packageJson["repository"]),
   );
   const repoNameFromUrl = normalizedRepoUrl
     ? normalizedRepoUrl.replace(/^https?:\/\/[^/]+\/[^/]+\//, "")
     : pkgName;
-  const author = extractAuthorInfo(packageJson.author);
-  const fallbackLicense = packageJson.private === true ? "UNLICENSED" : "";
+  const author = extractAuthorInfo(packageJson["author"]);
+  const fallbackLicense = packageJson["private"] === true ? "UNLICENSED" : "";
   const base = {
-    APP_TITLE: asNonEmptyString(packageJson.appTitle) ?? pkgName,
-    APP_VERSION: asNonEmptyString(packageJson.version) ?? "0.0.0",
-    APP_HOMEPAGE: asNonEmptyString(packageJson.homepage) ?? normalizedRepoUrl,
-    APP_DESCRIPTION: asNonEmptyString(packageJson.description) ?? "",
+    APP_TITLE: asNonEmptyString(packageJson["appTitle"]) ?? pkgName,
+    APP_VERSION: asNonEmptyString(packageJson["version"]) ?? "0.0.0",
+    APP_HOMEPAGE:
+      asNonEmptyString(packageJson["homepage"]) ?? normalizedRepoUrl,
+    APP_DESCRIPTION: asNonEmptyString(packageJson["description"]) ?? "",
     APP_AUTHOR_NAME: author.name,
     APP_AUTHOR_URL: author.url,
     APP_REPOSITORY_URL: normalizedRepoUrl,
     APP_REPOSITORY_NAME: repoNameFromUrl || pkgName,
-    APP_LICENSE: asNonEmptyString(packageJson.license) ?? fallbackLicense,
+    APP_LICENSE: asNonEmptyString(packageJson["license"]) ?? fallbackLicense,
   };
   return {
     ...base,
@@ -1584,9 +1585,9 @@ function createAppDefines(options) {
         options.changelogFormat === "flat"
           ? toFlatChangelogEntries(releases)
           : releases;
-      defines.__APP_CHANGELOG__ = JSON.stringify(payload);
+      defines["__APP_CHANGELOG__"] = JSON.stringify(payload);
     } catch {
-      defines.__APP_CHANGELOG__ = "[]";
+      defines["__APP_CHANGELOG__"] = "[]";
     }
   }
   if (options.includeReadme) {
@@ -1610,11 +1611,11 @@ function createAppDefines(options) {
         imageBaseUrl: options.readmeImageBaseUrl,
         linkBaseUrl: resolvedLinkBaseUrl,
       });
-      defines.__APP_README_HTML__ = JSON.stringify(rendered.html);
-      defines.__APP_README_TOC__ = JSON.stringify(rendered.toc);
+      defines["__APP_README_HTML__"] = JSON.stringify(rendered.html);
+      defines["__APP_README_TOC__"] = JSON.stringify(rendered.toc);
     } catch {
-      defines.__APP_README_HTML__ = '""';
-      defines.__APP_README_TOC__ = "[]";
+      defines["__APP_README_HTML__"] = '""';
+      defines["__APP_README_TOC__"] = "[]";
     }
   }
   return defines;
@@ -1640,7 +1641,7 @@ function readmeAssetsPlugin(options = {}) {
         next();
         return;
       }
-      let relName = "";
+      let relName;
       try {
         relName = decodeURIComponent(reqUrl.slice(idx + urlPrefix.length));
       } catch {
@@ -1722,17 +1723,17 @@ function appHtmlPlaceholdersPlugin(options) {
     (options.packageJson ? extractAppMeta(options.packageJson) : undefined);
   const table = {};
   if (meta) {
-    table.APP_TITLE = meta.APP_TITLE;
-    table.APP_VERSION = meta.APP_VERSION;
-    table.APP_HOMEPAGE = meta.APP_HOMEPAGE;
-    table.APP_DESCRIPTION = meta.APP_DESCRIPTION;
-    table.APP_AUTHOR = meta.APP_AUTHOR_NAME;
-    table.APP_AUTHOR_NAME = meta.APP_AUTHOR_NAME;
-    table.APP_AUTHOR_URL = meta.APP_AUTHOR_URL;
-    table.APP_URL = meta.APP_HOMEPAGE;
-    table.APP_REPOSITORY_URL = meta.APP_REPOSITORY_URL;
-    table.APP_REPOSITORY_NAME = meta.APP_REPOSITORY_NAME;
-    table.APP_LICENSE = meta.APP_LICENSE;
+    table["APP_TITLE"] = meta.APP_TITLE;
+    table["APP_VERSION"] = meta.APP_VERSION;
+    table["APP_HOMEPAGE"] = meta.APP_HOMEPAGE;
+    table["APP_DESCRIPTION"] = meta.APP_DESCRIPTION;
+    table["APP_AUTHOR"] = meta.APP_AUTHOR_NAME;
+    table["APP_AUTHOR_NAME"] = meta.APP_AUTHOR_NAME;
+    table["APP_AUTHOR_URL"] = meta.APP_AUTHOR_URL;
+    table["APP_URL"] = meta.APP_HOMEPAGE;
+    table["APP_REPOSITORY_URL"] = meta.APP_REPOSITORY_URL;
+    table["APP_REPOSITORY_NAME"] = meta.APP_REPOSITORY_NAME;
+    table["APP_LICENSE"] = meta.APP_LICENSE;
   }
   if (options.replacements) {
     for (const [key, value] of Object.entries(options.replacements)) {
@@ -1751,9 +1752,69 @@ function appHtmlPlaceholdersPlugin(options) {
     },
   };
 }
+function encodeLightningCssVersion(major, minor = 0, patch = 0) {
+  return ((major & 255) << 16) | ((minor & 255) << 8) | (patch & 255);
+}
+var ANKRED_LIGHTNINGCSS_TARGETS = Object.freeze({
+  chrome: encodeLightningCssVersion(105, 0),
+  edge: encodeLightningCssVersion(105, 0),
+  firefox: encodeLightningCssVersion(115, 0),
+  safari: encodeLightningCssVersion(15, 4),
+  ios_saf: encodeLightningCssVersion(15, 4),
+});
+function createStandardCssConfig(options = {}) {
+  const targets = {
+    ...ANKRED_LIGHTNINGCSS_TARGETS,
+    ...options.targets,
+  };
+  return {
+    transformer: "lightningcss",
+    lightningcss: {
+      targets,
+      ...(options.errorRecovery !== undefined
+        ? { errorRecovery: options.errorRecovery }
+        : {}),
+    },
+  };
+}
+function ankredCssPlugin(options = {}) {
+  const standardCss = createStandardCssConfig(options);
+  return {
+    name: "ankred-lightningcss",
+    config(userConfig) {
+      const existingCss =
+        userConfig["css"] && typeof userConfig["css"] === "object"
+          ? userConfig["css"]
+          : {};
+      const existingBuild =
+        userConfig["build"] && typeof userConfig["build"] === "object"
+          ? userConfig["build"]
+          : {};
+      const cssPatch = {};
+      if (existingCss["transformer"] === undefined) {
+        cssPatch["transformer"] = standardCss.transformer;
+      }
+      if (existingCss["lightningcss"] === undefined) {
+        cssPatch["lightningcss"] = standardCss.lightningcss;
+      }
+      const buildPatch = {};
+      if (existingBuild["cssMinify"] === undefined) {
+        buildPatch["cssMinify"] = "lightningcss";
+      }
+      return {
+        css: cssPatch,
+        build: buildPatch,
+      };
+    },
+  };
+}
 export {
+  ANKRED_LIGHTNINGCSS_TARGETS,
+  ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
   createAppDefines,
+  createStandardCssConfig,
+  encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
   readmeAssetsPlugin,

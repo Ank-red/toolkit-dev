@@ -77,6 +77,28 @@ export {
   type VerifyConfig,
 } from "./src/config.ts";
 export {
+  normalizeKnipObject,
+  normalizeTsconfigObject,
+  sortCargoTomlContent,
+  sortKnipJsonContent,
+  sortRepositoryConfigs,
+  sortTsconfigJsonContent,
+  type SortRepositoryConfigsOptions,
+  type SortRepositoryConfigsResult,
+} from "./src/configSort.ts";
+export {
+  compareCssPropertySortKeys,
+  computeCssPropertySortKey,
+  CSS_LOGICAL_PROPERTY_ORDER,
+  sortCssDeclarations,
+  sortMarkupStyleBlocks,
+  sortRepositoryCss,
+  sortStyleFileContent,
+  type CssPropertySortKey,
+  type SortRepositoryCssOptions,
+  type SortRepositoryCssResult,
+} from "./src/cssSort.ts";
+export {
   brand,
   buildErrorCode,
   createIssue,
@@ -281,14 +303,21 @@ export {
   type VerifyViolation,
 } from "./src/verify.ts";
 export {
+  ANKRED_LIGHTNINGCSS_TARGETS,
+  ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
   createAppDefines,
+  createStandardCssConfig,
+  encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
   readmeAssetsPlugin,
   type AppHtmlPlaceholdersOptions,
   type AppMeta,
   type CreateAppDefinesOptions,
+  type LightningCssBrowserTargets,
   type ReadmeAssetsPluginOptions,
+  type StandardCssConfig,
+  type StandardCssConfigOptions,
   type ViteCompatiblePlugin,
 } from "./src/vite.ts";

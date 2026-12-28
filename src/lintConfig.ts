@@ -1,5 +1,6 @@
 /**
- * Bun 1.5 ネイティブ Linter (`bun lint`) 共通プロファイル・公開エントリ解決 (`@ankred/toolkit-dev/lintConfig`)
+ * Bun 1.5 ネイティブ Linter (`bun lint`) 共通プロファイル・公開エントリ解決
+ * (`@ankred/toolkit-dev/lintConfig`)
  *
  * 外部 Linter パッケージを追加せず、Bun 標準の Oxlint 互換エンジンへ渡す設定 JSON と
  * 生成物除外パターン、`package.json#exports` 由来の公開エントリポイント一覧を構築する。
@@ -66,19 +67,20 @@ function mapDistTargetToSourceCandidates(normalizedTarget: string): string[] {
   return [`src/${stem}.ts`, `src/${stem}.svelte.ts`, `${stem}.ts`];
 }
 
-/**
- * `package.json` の `main` / `module` / `exports` から、パッケージ公開窓口となるソース相対パス一覧を解決する
- */
+/** `package.json` の `main` / `module` / `exports` から、パッケージ公開窓口となるソース相対パス一覧を解決する */
 export function resolvePublicEntrySourceFiles(
   rootDir: string,
   pkg: Record<string, unknown> | null,
 ): string[] {
   if (!pkg) return [];
   const rawTargets: string[] = [];
-  if (typeof pkg.main === "string") rawTargets.push(pkg.main);
-  if (typeof pkg.module === "string") rawTargets.push(pkg.module);
-  if (pkg.exports !== undefined) {
-    collectExportTargetStrings(pkg.exports, rawTargets);
+  const mainVal = pkg["main"];
+  const moduleVal = pkg["module"];
+  const exportsVal = pkg["exports"];
+  if (typeof mainVal === "string") rawTargets.push(mainVal);
+  if (typeof moduleVal === "string") rawTargets.push(moduleVal);
+  if (exportsVal !== undefined) {
+    collectExportTargetStrings(exportsVal, rawTargets);
   }
   if (rawTargets.length === 0) return [];
 
@@ -100,9 +102,7 @@ export function resolvePublicEntrySourceFiles(
   return [...resolved].sort();
 }
 
-/**
- * `bun lint --ignore-pattern` に渡す除外パターン配列を解決する
- */
+/** `bun lint --ignore-pattern` に渡す除外パターン配列を解決する */
 export function resolveBunLintIgnorePatterns(lint?: LintConfig): string[] {
   const merged = new Set<string>([
     ...DEFAULT_BUN_LINT_IGNORE_PATTERNS,
@@ -111,9 +111,7 @@ export function resolveBunLintIgnorePatterns(lint?: LintConfig): string[] {
   return [...merged];
 }
 
-/**
- * Bun 1.5 `bun lint -c <config.json>` 用の共通ルール設定オブジェクトを生成する
- */
+/** Bun 1.5 `bun lint -c <config.json>` 用の共通ルール設定オブジェクトを生成する */
 export function buildBunLintConfig(
   options: BuildBunLintConfigOptions = {},
 ): Record<string, unknown> {
@@ -169,10 +167,13 @@ export function buildBunLintConfig(
     ],
     "import/consistent-type-specifier-style": ["error", "prefer-top-level"],
     "typescript/no-floating-promises": "error",
+    "typescript/no-import-type-side-effects": "error",
+    "typescript/require-array-sort-compare": "error",
     "typescript/switch-exhaustiveness-check": "error",
     "oxc/no-barrel-file": "error",
     "import/no-cycle": "error",
     "unicorn/no-static-only-class": "error",
+    "unicorn/prefer-node-protocol": "error",
     ...lint?.rules,
   };
 
