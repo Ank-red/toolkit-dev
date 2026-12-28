@@ -473,21 +473,21 @@ export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
     });
   }
 
-  if (!options.skipExports && getPackageScript(pkg, "build:exports")) {
-    executedSteps.push("build:exports");
-    executeStepCommand(runner, rootDir, "build:exports", [
-      "bun",
-      "run",
-      "build:exports",
-    ]);
-  }
-
   if (pkg !== null) {
     executedSteps.push("bun-fmt");
     executeStepCommand(runner, rootDir, "bun-fmt", [
       "bun",
       "fmt",
       "--no-script",
+    ]);
+  }
+
+  if (!options.skipExports && getPackageScript(pkg, "build:exports")) {
+    executedSteps.push("build:exports");
+    executeStepCommand(runner, rootDir, "build:exports", [
+      "bun",
+      "run",
+      "build:exports",
     ]);
   }
 

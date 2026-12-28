@@ -240,8 +240,8 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
       const fmtRes = runFmt({ dir, runCommand: runner });
       expect(fmtRes.executedSteps).toEqual([
         "sort",
-        "build:exports",
         "bun-fmt",
+        "build:exports",
         "cargo-fmt:src-tauri/Cargo.toml",
       ]);
     });
