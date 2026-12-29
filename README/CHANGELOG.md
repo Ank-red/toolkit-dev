@@ -1,5 +1,21 @@
 # 更新履歴
 
+## [1.5.2] - 2026-12-30
+
+### ✨ 追加
+
+- 設定ファイルの緩和防止・公開境界・機密混入の機械チェックを追加 ([`156a5d0`](https://github.com/Ank-red/toolkit-dev/commit/156a5d0))
+- ブラウザ共通の文書変換機能と外部フォント自動除去および設定整列を強化 ([`609c21b`](https://github.com/Ank-red/toolkit-dev/commit/609c21b))
+
+### 🛠️ 変更・改善
+
+- リリース処理と自動公開の実行対象を prime と LTS ブランチに限定し、LTS リリース時の最新指定上書きを防止 ([`73d2bbf`](https://github.com/Ank-red/toolkit-dev/commit/73d2bbf))
+
+### 🐛 修正
+
+- CI ワークフローの ci-release 呼び出し判定で group 名への誤一致を解消 ([`8454b58`](https://github.com/Ank-red/toolkit-dev/commit/8454b58))
+- Pure Rust 非公開クレートの license-file 整合検査を修正 ([`63d102a`](https://github.com/Ank-red/toolkit-dev/commit/63d102a))
+
 ## [1.5.2-pre.1] - 2026-12-28
 
 ### ✨ 追加
