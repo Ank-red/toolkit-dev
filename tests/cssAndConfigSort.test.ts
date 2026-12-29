@@ -355,8 +355,45 @@ describe("configSort: Cargo.toml / tsconfig.json / knip.json の自動ソート"
         "utf8",
       );
       writeFileSync(
+        path.join(dir, "rustfmt.toml"),
+        'edition = "2024"\nstyle_edition = "2024"\nnewline_style = "Unix"\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "clippy.toml"),
+        "allow-unwrap-in-tests = true\nallow-expect-in-tests = true\n",
+        "utf8",
+      );
+      writeFileSync(
         path.join(dir, "Cargo.toml"),
-        '[package]\nname = "demo"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n\n[dependencies]\nzlib = "1"\nanyhow = "1"\n',
+        [
+          "[package]",
+          'name = "demo"',
+          'version = "1.0.0"',
+          'license = "GPL-3.0-only"',
+          "publish = false",
+          'edition = "2024"',
+          'rust-version = "1.90"',
+          "",
+          "[dependencies]",
+          'zlib = "1"',
+          'anyhow = "1"',
+          "",
+          "[lints.rust]",
+          'unsafe_code = "deny"',
+          'unsafe_op_in_unsafe_fn = "deny"',
+          "",
+          "[lints.clippy]",
+          'pedantic = { level = "warn", priority = -1 }',
+          'dbg_macro = "deny"',
+          'expect_used = "deny"',
+          'todo = "deny"',
+          'unimplemented = "deny"',
+          'unwrap_used = "deny"',
+          'cognitive_complexity = "warn"',
+          'undocumented_unsafe_blocks = "warn"',
+          "",
+        ].join("\n"),
         "utf8",
       );
       writeFileSync(

@@ -42,10 +42,11 @@ import { assertSafeGitRef, parseSemver } from "./semver.ts";
 import type { DetectedVersionTargets } from "./versionFiles.ts";
 import {
   assertConsistentVersions,
+  assertNoPrimeBranchDependencies,
   detectVersionTargets,
 } from "./versionFiles.ts";
 
-export { assertStableVersion };
+export { assertNoPrimeBranchDependencies, assertStableVersion };
 export type { CommandResult, CommandRunner, RegistryFetcher };
 
 /** プレリリース判定モード */
@@ -500,6 +501,8 @@ async function publishStableRegistries(params: {
     };
   }
 
+  assertNoPrimeBranchDependencies(params.cwd);
+
   let npmPublished = false;
   let cratesPublished = false;
   let shouldPublishCrates = false;
@@ -774,10 +777,13 @@ export function runAssertStableCli(argv: string[]): void {
   }
 
   const cwd = path.resolve(parsed.values.get("--cwd") ?? process.cwd());
+  const explicitVersion = parsed.positionals[0];
   const version =
-    parsed.positionals[0] ??
-    assertConsistentVersions(detectVersionTargets(cwd));
+    explicitVersion ?? assertConsistentVersions(detectVersionTargets(cwd));
   const stable = assertStableVersion(version);
+  if (explicitVersion === undefined) {
+    assertNoPrimeBranchDependencies(cwd);
+  }
   console.log(`[assert-stable] 安定版バージョンを確認しました: ${stable}`);
 }
 

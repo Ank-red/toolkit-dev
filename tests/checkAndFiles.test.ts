@@ -96,6 +96,11 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
       expect(rules["typescript/no-import-type-side-effects"]).toBe("error");
       expect(rules["typescript/require-array-sort-compare"]).toBe("error");
       expect(rules["unicorn/prefer-node-protocol"]).toBe("error");
+      expect(rules["import/extensions"]).toEqual([
+        "error",
+        "ignorePackages",
+        { checkTypeImports: true },
+      ]);
       expect(rules["typescript/class-methods-use-this"]).toEqual([
         "error",
         {
@@ -118,6 +123,22 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
     });
   });
 
+  const VALID_TEST_TSCONFIG = JSON.stringify({
+    compilerOptions: {
+      erasableSyntaxOnly: true,
+      forceConsistentCasingInFileNames: true,
+      moduleDetection: "force",
+      noImplicitOverride: true,
+      noPropertyAccessFromIndexSignature: true,
+      noUncheckedIndexedAccess: true,
+      noUncheckedSideEffectImports: true,
+      noUnusedLocals: true,
+      noUnusedParameters: true,
+      strict: true,
+      verbatimModuleSyntax: true,
+    },
+  });
+
   test("runCheck が Astro プロジェクトで astro-check と既定の svelteCompilerWarnings を適用する", async () => {
     await withTempDir("ank-check-astro-", (dir) => {
       mkdirSync(path.join(dir, "src"), { recursive: true });
@@ -128,7 +149,11 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "GNU GENERAL PUBLIC LICENSE\n",
         "utf8",
       );
-      writeFileSync(path.join(dir, "tsconfig.json"), "{}\n", "utf8");
+      writeFileSync(
+        path.join(dir, "tsconfig.json"),
+        `${VALID_TEST_TSCONFIG}\n`,
+        "utf8",
+      );
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify({
@@ -184,7 +209,11 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "GNU GENERAL PUBLIC LICENSE\n",
         "utf8",
       );
-      writeFileSync(path.join(dir, "tsconfig.json"), "{}\n", "utf8");
+      writeFileSync(
+        path.join(dir, "tsconfig.json"),
+        `${VALID_TEST_TSCONFIG}\n`,
+        "utf8",
+      );
       writeFileSync(
         path.join(dir, "package.json"),
         JSON.stringify({
@@ -194,7 +223,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
           scripts: {
             "build:exports": "bun run ./scripts/build.ts",
             check:
-              'svelte-check --compiler-warnings "state_referenced_locally:ignore"',
+              'bun --bun svelte-check --compiler-warnings "state_referenced_locally:ignore"',
           },
           devDependencies: {
             "svelte-check": "^4.8.0",
@@ -205,8 +234,41 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "utf8",
       );
       writeFileSync(
+        path.join(dir, "src-tauri", "rustfmt.toml"),
+        'edition = "2024"\nstyle_edition = "2024"\nnewline_style = "Unix"\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src-tauri", "clippy.toml"),
+        "allow-unwrap-in-tests = true\nallow-expect-in-tests = true\n",
+        "utf8",
+      );
+      writeFileSync(
         path.join(dir, "src-tauri", "Cargo.toml"),
-        '[package]\nname = "demo"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n',
+        [
+          "[package]",
+          'name = "demo"',
+          'version = "1.0.0"',
+          'license = "GPL-3.0-only"',
+          "publish = false",
+          'edition = "2024"',
+          'rust-version = "1.90"',
+          "",
+          "[lints.rust]",
+          'unsafe_code = "deny"',
+          'unsafe_op_in_unsafe_fn = "deny"',
+          "",
+          "[lints.clippy]",
+          'pedantic = { level = "warn", priority = -1 }',
+          'dbg_macro = "deny"',
+          'expect_used = "deny"',
+          'todo = "deny"',
+          'unimplemented = "deny"',
+          'unwrap_used = "deny"',
+          'cognitive_complexity = "warn"',
+          'undocumented_unsafe_blocks = "warn"',
+          "",
+        ].join("\n"),
         "utf8",
       );
       writeFileSync(

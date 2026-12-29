@@ -47,6 +47,7 @@ export {
   type RunFmtResult,
 } from "./src/check.ts";
 export {
+  assertNoPrimeBranchDependencies,
   assertStableVersion,
   isCratesVersionPublished,
   isNpmVersionPublished,
@@ -126,13 +127,21 @@ export {
 } from "./src/contract.ts";
 export {
   buildMarkdownFence,
+  containsPrivateKeyMaterial,
   DEFAULT_EXT_LANG_MAP,
   DEFAULT_EXTRA_IGNORE,
   DEFAULT_IGNORE_BASENAMES,
   filterTargetFiles,
+  findSecretMaterialReason,
+  FORBIDDEN_SECRET_BASENAMES,
+  FORBIDDEN_SECRET_DIRS,
+  FORBIDDEN_SECRET_EXTENSIONS,
   generateContextMarkdown,
   isForbiddenSecretPath,
+  isSafeRegularRepoFile,
+  PRIVATE_KEY_MATERIAL_PATTERN,
   runContextCli,
+  SECRET_TOKEN_PATTERNS,
   type GenerateContextOptions,
   type GenerateContextResult,
 } from "./src/context.ts";
@@ -193,6 +202,7 @@ export {
   type PreflightStep,
   type ReleaseOptions,
 } from "./src/release.ts";
+export { findPrimeBranchDependencies } from "./src/versionFiles.ts";
 export {
   AES_GCM_IV_LENGTH,
   base64ToBytes,

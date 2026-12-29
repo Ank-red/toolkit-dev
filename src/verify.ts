@@ -19,6 +19,13 @@ import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { resolvePublicEntrySourceFiles } from "./lintConfig.ts";
 import { verifyPackageJsonFiles } from "./packageVerify.ts";
+import {
+  checkCargoHygiene,
+  checkGitHygiene,
+  checkSecretHygiene,
+  checkSecurityBoundaries,
+  checkStandardConfigs,
+} from "./verifyManifests.ts";
 import { readCargoPackageField } from "./versionFiles.ts";
 
 /** 単一の規約違反レコード */
@@ -239,12 +246,34 @@ function checkLicenseTextAndPrivacy(
   }
 }
 
+function readCargoLicenseFileField(cargoPath: string): string | null {
+  if (!existsSync(cargoPath)) return null;
+  try {
+    const parsed = Bun.TOML.parse(readFileSync(cargoPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    const pkg = parsed["package"];
+    if (pkg && typeof pkg === "object" && !Array.isArray(pkg)) {
+      const lf = (pkg as Record<string, unknown>)["license-file"];
+      return typeof lf === "string" && lf.trim().length > 0 ? lf.trim() : null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 function checkCargoManifestConsistency(
   cargoPath: string,
   relLabel: string,
   pkg: Record<string, unknown>,
   violations: VerifyViolation[],
 ): void {
+  const rootDir =
+    relLabel === "Cargo.toml"
+      ? path.dirname(cargoPath)
+      : path.resolve(path.dirname(cargoPath), "..");
   const rawVersion = pkg["version"];
   const pkgVersion = typeof rawVersion === "string" ? rawVersion.trim() : null;
   const rawLicense = pkg["license"];
@@ -265,6 +294,32 @@ function checkCargoManifestConsistency(
       file: relLabel,
       message: `ライセンス不一致: package.json (${pkgLicense}) と ${relLabel} (${cargoLicense}) が一致していません`,
     });
+  } else if (pkgLicense && !cargoLicense) {
+    const licenseFile = readCargoLicenseFileField(cargoPath);
+    if (pkgLicense === "UNLICENSED" && licenseFile) {
+      const resolvedLicense = path.resolve(
+        path.dirname(cargoPath),
+        licenseFile,
+      );
+      const relToRoot = path.relative(path.resolve(rootDir), resolvedLicense);
+      if (
+        relToRoot.startsWith("..") ||
+        path.isAbsolute(relToRoot) ||
+        !existsSync(resolvedLicense)
+      ) {
+        violations.push({
+          rule: "license-consistency",
+          file: relLabel,
+          message: `${relLabel} の license-file (${licenseFile}) がリポジトリ内の有効な LICENSE を指していません`,
+        });
+      }
+    } else {
+      violations.push({
+        rule: "license-consistency",
+        file: relLabel,
+        message: `${relLabel} に license（UNLICENSED 時は license または license-file）が明示されていません`,
+      });
+    }
   }
 }
 
@@ -699,6 +754,31 @@ function getLayerOfRelPath(relPath: string): string | null {
   return layer;
 }
 
+function extractRuntimeRelativeImports(
+  relPath: string,
+  rawContent: string,
+): string[] {
+  const scriptSource = relPath.endsWith(".svelte")
+    ? Array.from(
+        rawContent.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi),
+        (m) => m[1] ?? "",
+      ).join("\n")
+    : rawContent;
+  const stripped = stripScriptComments(scriptSource);
+  const specs: string[] = [];
+
+  const staticRe =
+    /(?:^|\n)\s*(?:import|export)\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
+  for (const m of stripped.matchAll(staticRe)) {
+    if (m[1]) specs.push(m[1]);
+  }
+  const dynamicRe = /\bimport\s*\(\s*["'](\.[^"']+)["']\s*\)/g;
+  for (const m of stripped.matchAll(dynamicRe)) {
+    if (m[1]) specs.push(m[1]);
+  }
+  return specs;
+}
+
 function checkLayerDirection(
   rootDir: string,
   ignorePaths: readonly string[],
@@ -706,8 +786,6 @@ function checkLayerDirection(
 ): void {
   const srcFiles: string[] = [];
   walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
-  const importRe =
-    /(?:^|\n)\s*(?:import|export)\s+(?!type\b)(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
 
   for (const rel of srcFiles) {
     if (isIgnoredPath(rel, ignorePaths)) continue;
@@ -733,9 +811,7 @@ function checkLayerDirection(
     const content = readFileSync(path.join(rootDir, rel), "utf8");
     const fromDir = path.posix.dirname(rel);
 
-    for (const match of content.matchAll(importRe)) {
-      const spec = match[1];
-      if (!spec) continue;
+    for (const spec of extractRuntimeRelativeImports(rel, content)) {
       const targetRel = path.posix.normalize(path.posix.join(fromDir, spec));
       const targetLayer = getLayerOfRelPath(targetRel);
       if (!targetLayer) continue;
@@ -951,6 +1027,20 @@ function checkSvelteA11yHygiene(
   }
 }
 
+function resolvePrimaryLicense(
+  rootDir: string,
+  pkg: Record<string, unknown> | null,
+): string | null {
+  const rawPkgLicense = pkg?.["license"];
+  if (typeof rawPkgLicense === "string" && rawPkgLicense.trim().length > 0) {
+    return rawPkgLicense.trim();
+  }
+  const rootCargoPath = path.join(rootDir, "Cargo.toml");
+  const cargoLicense = readCargoPackageFieldFromFile(rootCargoPath, "license");
+  if (cargoLicense) return cargoLicense;
+  return readCargoLicenseFileField(rootCargoPath) ? "UNLICENSED" : null;
+}
+
 /** 指定リポジトリに対して ANKRED 共通規約の機械検証を実行する */
 export function verifyRepository(
   options: VerifyRepoOptions = {},
@@ -967,63 +1057,87 @@ export function verifyRepository(
     options.maxFileLines ?? config?.maxFileLines ?? 0;
   const maxSvelteStyleLines =
     options.maxSvelteStyleLines ?? config?.maxSvelteStyleLines ?? 0;
+  const skipArch = Boolean(options.skipArchitecture);
   const pkg = readJsonRecord(path.join(rootDir, "package.json"));
+  const primaryLicense = resolvePrimaryLicense(rootDir, pkg);
 
   const executedRules: string[] = [];
   const violations: VerifyViolation[] = [];
 
-  const runRule = (ruleId: string, fn: () => void): void => {
-    if (skipSet.has(ruleId)) return;
+  const rules: ReadonlyArray<readonly [string, () => void]> = [
+    ["repo-docs", () => checkRepoDocs(rootDir, violations)],
+    [
+      "license-consistency",
+      () => checkLicenseConsistency(rootDir, pkg, violations),
+    ],
+    ["package-files", () => checkPackageFiles(rootDir, pkg, violations)],
+    ["standard-configs", () => checkStandardConfigs(rootDir, pkg, violations)],
+    [
+      "cargo-hygiene",
+      () => checkCargoHygiene(rootDir, primaryLicense, violations),
+    ],
+    [
+      "security-boundaries",
+      () => checkSecurityBoundaries(rootDir, pkg, primaryLicense, violations),
+    ],
+    [
+      "secret-hygiene",
+      () => checkSecretHygiene(rootDir, ignorePaths, violations),
+    ],
+    ["git-hygiene", () => checkGitHygiene(rootDir, violations)],
+    ["file-hygiene", () => checkFileHygiene(rootDir, ignorePaths, violations)],
+    [
+      "no-internal-barrel",
+      () =>
+        checkNoInternalBarrels({
+          rootDir,
+          pkg,
+          ignorePaths,
+          allowInternalBarrels,
+          violations,
+        }),
+    ],
+    [
+      "state-hygiene",
+      () => checkStateHygiene(rootDir, ignorePaths, violations),
+    ],
+    ["test-hygiene", () => checkTestHygiene(rootDir, ignorePaths, violations)],
+    [
+      "architecture-metrics",
+      () =>
+        checkArchitectureMetrics(
+          rootDir,
+          enforcedMaxFileLines,
+          skipArch,
+          violations,
+        ),
+    ],
+    [
+      "layer-direction",
+      () => checkLayerDirection(rootDir, ignorePaths, violations),
+    ],
+    ["web-entry", () => checkWebEntry(rootDir, violations)],
+    [
+      "no-external-font-cdn",
+      () => checkNoExternalFontCdn(rootDir, pkg, ignorePaths, violations),
+    ],
+    [
+      "svelte-a11y-hygiene",
+      () =>
+        checkSvelteA11yHygiene(
+          rootDir,
+          ignorePaths,
+          maxSvelteStyleLines,
+          violations,
+        ),
+    ],
+  ];
+
+  for (const [ruleId, fn] of rules) {
+    if (skipSet.has(ruleId)) continue;
     executedRules.push(ruleId);
     fn();
-  };
-
-  runRule("repo-docs", () => checkRepoDocs(rootDir, violations));
-  runRule("license-consistency", () =>
-    checkLicenseConsistency(rootDir, pkg, violations),
-  );
-  runRule("package-files", () => checkPackageFiles(rootDir, pkg, violations));
-  runRule("file-hygiene", () =>
-    checkFileHygiene(rootDir, ignorePaths, violations),
-  );
-  runRule("no-internal-barrel", () =>
-    checkNoInternalBarrels({
-      rootDir,
-      pkg,
-      ignorePaths,
-      allowInternalBarrels,
-      violations,
-    }),
-  );
-  runRule("state-hygiene", () =>
-    checkStateHygiene(rootDir, ignorePaths, violations),
-  );
-  runRule("test-hygiene", () =>
-    checkTestHygiene(rootDir, ignorePaths, violations),
-  );
-  runRule("architecture-metrics", () =>
-    checkArchitectureMetrics(
-      rootDir,
-      enforcedMaxFileLines,
-      Boolean(options.skipArchitecture),
-      violations,
-    ),
-  );
-  runRule("layer-direction", () =>
-    checkLayerDirection(rootDir, ignorePaths, violations),
-  );
-  runRule("web-entry", () => checkWebEntry(rootDir, violations));
-  runRule("no-external-font-cdn", () =>
-    checkNoExternalFontCdn(rootDir, pkg, ignorePaths, violations),
-  );
-  runRule("svelte-a11y-hygiene", () =>
-    checkSvelteA11yHygiene(
-      rootDir,
-      ignorePaths,
-      maxSvelteStyleLines,
-      violations,
-    ),
-  );
+  }
 
   return {
     rootDir,

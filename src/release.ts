@@ -47,6 +47,7 @@ import {
 import type { BumpCommand, ParsedVersion } from "./semver.ts";
 import {
   assertConsistentVersions,
+  assertNoPrimeBranchDependencies,
   detectVersionTargets,
   readCargoPackageField,
   readCurrentVersion,
@@ -542,6 +543,9 @@ export function runRelease(options: ReleaseOptions): void {
     preTag,
     { startPrerelease: options.startPrerelease },
   );
+  if (parseSemver(nextVersion).preTag === null) {
+    assertNoPrimeBranchDependencies(cwd);
+  }
 
   console.log(
     `[release] コマンド: ${options.command} / 現在バージョン: v${currentVersion} → 対象: v${nextVersion}`,

@@ -414,3 +414,130 @@ export function resolveCargoLockPath(
   if (existsSync(rootLock)) return rootLock;
   return null;
 }
+
+const PKG_DEP_SECTIONS = [
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+] as const;
+
+const CARGO_DEP_SECTIONS = [
+  "dependencies",
+  "dev-dependencies",
+  "build-dependencies",
+] as const;
+
+function collectCargoTablePrimeDeps(
+  relLabel: string,
+  sectionLabel: string,
+  table: unknown,
+  out: string[],
+): void {
+  if (!table || typeof table !== "object" || Array.isArray(table)) return;
+  for (const [depName, spec] of Object.entries(
+    table as Record<string, unknown>,
+  )) {
+    if (
+      spec &&
+      typeof spec === "object" &&
+      !Array.isArray(spec) &&
+      (spec as Record<string, unknown>)["branch"] === "prime"
+    ) {
+      out.push(`${relLabel}#${sectionLabel}.${depName} (branch = "prime")`);
+    }
+  }
+}
+
+function collectCargoManifestPrimeDeps(
+  cargoPath: string,
+  relLabel: string,
+  out: string[],
+): void {
+  if (!existsSync(cargoPath)) return;
+  const parsed = Bun.TOML.parse(readFileSync(cargoPath, "utf8")) as Record<
+    string,
+    unknown
+  >;
+  for (const sec of CARGO_DEP_SECTIONS) {
+    collectCargoTablePrimeDeps(relLabel, sec, parsed[sec], out);
+  }
+  const ws = parsed["workspace"];
+  if (ws && typeof ws === "object" && !Array.isArray(ws)) {
+    collectCargoTablePrimeDeps(
+      relLabel,
+      "workspace.dependencies",
+      (ws as Record<string, unknown>)["dependencies"],
+      out,
+    );
+  }
+  const targets = parsed["target"];
+  if (targets && typeof targets === "object" && !Array.isArray(targets)) {
+    for (const [cfg, cfgBody] of Object.entries(
+      targets as Record<string, unknown>,
+    )) {
+      if (!cfgBody || typeof cfgBody !== "object" || Array.isArray(cfgBody)) {
+        continue;
+      }
+      for (const sec of CARGO_DEP_SECTIONS) {
+        collectCargoTablePrimeDeps(
+          relLabel,
+          `target.${cfg}.${sec}`,
+          (cfgBody as Record<string, unknown>)[sec],
+          out,
+        );
+      }
+    }
+  }
+}
+
+/**
+ * `package.json` および `Cargo.toml`（ルート / `src-tauri/`）内に残っている `#prime`（`branch =
+ * "prime"`）内部依存の一覧を検出する
+ */
+export function findPrimeBranchDependencies(cwd: string): string[] {
+  const rootDir = path.resolve(cwd);
+  const found: string[] = [];
+
+  const pkgPath = path.join(rootDir, "package.json");
+  if (existsSync(pkgPath)) {
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    for (const sec of PKG_DEP_SECTIONS) {
+      const bag = pkg[sec];
+      if (!bag || typeof bag !== "object" || Array.isArray(bag)) continue;
+      for (const [depName, spec] of Object.entries(
+        bag as Record<string, unknown>,
+      )) {
+        if (typeof spec === "string" && /#prime(?:$|[\s"])/.test(spec.trim())) {
+          found.push(`package.json#${sec}.${depName} (${spec.trim()})`);
+        }
+      }
+    }
+  }
+
+  collectCargoManifestPrimeDeps(
+    path.join(rootDir, "Cargo.toml"),
+    "Cargo.toml",
+    found,
+  );
+  collectCargoManifestPrimeDeps(
+    path.join(rootDir, "src-tauri", "Cargo.toml"),
+    "src-tauri/Cargo.toml",
+    found,
+  );
+
+  return found;
+}
+
+/** 安定版リリースまたは `lts/v*` ブランチ向けに `#prime` ブランチ追従依存が残留していないことを検証する */
+export function assertNoPrimeBranchDependencies(cwd: string): void {
+  const primeDeps = findPrimeBranchDependencies(cwd);
+  if (primeDeps.length > 0) {
+    throw new Error(
+      `安定版または LTS では #prime ブランチ追従依存を残せません（SemVer 範囲または固定タグへ更新してください）:\n${primeDeps.map((d) => `  - ${d}`).join("\n")}`,
+    );
+  }
+}

@@ -60,6 +60,19 @@ describe("assertStableVersion / assert-stable", () => {
     expect(() => runAssertStableCli(["--cwd", preDir])).toThrow(
       /プレリリース版/,
     );
+
+    const primeDepDir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "@ankred/demo",
+        version: "1.2.3",
+        dependencies: {
+          "@ankred/toolkit-machirun": "github:Ank-red/toolkit-machirun#prime",
+        },
+      }),
+    });
+    expect(() => runAssertStableCli(["--cwd", primeDepDir])).toThrow(
+      /#prime ブランチ追従依存/,
+    );
   });
 });
 

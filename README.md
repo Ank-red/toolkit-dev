@@ -44,7 +44,7 @@ SemVer リリース自動化・変更履歴生成・AI コンテキスト出力�
   "scripts": {
     "changelog": "ank-changelog",
     "release": "ank-release",
-    "prepublishOnly": "bun run build:exports && bunx @ankred/toolkit-dev@latest assert-stable"
+    "prepublishOnly": "bun run build:exports && ank-dev assert-stable"
   }
 }
 ```
