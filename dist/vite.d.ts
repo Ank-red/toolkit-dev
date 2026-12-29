@@ -50,7 +50,7 @@ export interface ReadmeAssetsPluginOptions {
   urlPrefix?: string;
 }
 
-/** Lightning CSS 互換ブラウザターゲット定義（16bit シフト済み SemVer 整数） */
+/** Lightning CSS 互換ブラウザターゲット定義（24bit シフト済み SemVer 整数） */
 export interface LightningCssBrowserTargets {
   chrome?: number;
   edge?: number;
@@ -66,6 +66,8 @@ export interface StandardCssConfigOptions {
   targets?: LightningCssBrowserTargets;
   /** 非標準ベンダー構文混在時にエラー回復を有効にするか */
   errorRecovery?: boolean;
+  /** BeerCSS CSS から未使用フォントと外部 CDN フォールバックを自動除去するか（既定: `true`） */
+  sanitizeBeerCss?: boolean;
 }
 
 /** Vite `css` 設定へそのまま渡せる Lightning CSS 標準設定 */
@@ -80,7 +82,9 @@ export interface StandardCssConfig {
 /** Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避） */
 export interface ViteCompatiblePlugin {
   name: string;
+  enforce?: "pre" | "post";
   config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
+  transform?: (code: string, id: string) => { code: string; map: null } | null;
   configureServer?: (server: {
     middlewares: {
       use: (
@@ -131,6 +135,9 @@ export interface AppHtmlPlaceholdersOptions {
   replacements?: Readonly<Record<string, string>>;
 }
 
+/** リポジトリ URL 表記を標準 HTTPS URL へ正規化する */
+export declare function normalizeRepositoryUrl(rawRepoUrl: string): string;
+
 /** `package.json` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
 export declare function extractAppMeta(
   packageJson: Record<string, unknown>,
@@ -170,7 +177,13 @@ export declare function createStandardCssConfig(
   options?: StandardCssConfigOptions,
 ): StandardCssConfig;
 
-/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮を既定注入するプラグイン */
+/** BeerCSS CSS 文字列から未使用の `@font-face` と CDN フォールバック URL を取り除く */
+export declare function sanitizeBeerCssFonts(css: string): string;
+
+/** `beercss/dist/cdn/beer(.min).css` に対して事前フォント整理を適用する Vite プラグイン */
+export declare function beerCssFontSanitizerPlugin(): ViteCompatiblePlugin;
+
+/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮・BeerCSS 外部フォント除去を既定注入するプラグイン */
 export declare function ankredCssPlugin(
   options?: StandardCssConfigOptions,
 ): ViteCompatiblePlugin;

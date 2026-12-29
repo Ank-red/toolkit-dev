@@ -5,13 +5,17 @@
  * でもそのまま利用できる純粋な定義オブジェクトを生成する。
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   collectGitChangelog,
+  normalizeRepositoryUrl,
   toFlatChangelogEntries,
 } from "./commitHistory.ts";
 import { loadAndRenderAppReadme } from "./readme.ts";
+import { escapeHtml } from "./readmeInline.ts";
+
+export { normalizeRepositoryUrl };
 
 /** 正規化済みアプリメタ情報 */
 export interface AppMeta {
@@ -68,7 +72,7 @@ export interface ReadmeAssetsPluginOptions {
   urlPrefix?: string;
 }
 
-/** Lightning CSS 互換ブラウザターゲット定義（16bit シフト済み SemVer 整数） */
+/** Lightning CSS 互換ブラウザターゲット定義（24bit シフト済み SemVer 整数） */
 export interface LightningCssBrowserTargets {
   chrome?: number;
   edge?: number;
@@ -84,6 +88,8 @@ export interface StandardCssConfigOptions {
   targets?: LightningCssBrowserTargets;
   /** 非標準ベンダー構文混在時にエラー回復を有効にするか */
   errorRecovery?: boolean;
+  /** BeerCSS CSS から未使用フォントと外部 CDN フォールバックを自動除去するか（既定: `true`） */
+  sanitizeBeerCss?: boolean;
 }
 
 /** Vite `css` 設定へそのまま渡せる Lightning CSS 標準設定 */
@@ -98,7 +104,9 @@ export interface StandardCssConfig {
 /** Vite プラグインとの構造的互換型（`vite` へのランタイム依存を回避） */
 export interface ViteCompatiblePlugin {
   name: string;
+  enforce?: "pre" | "post";
   config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
+  transform?: (code: string, id: string) => { code: string; map: null } | null;
   configureServer?: (server: {
     middlewares: ReadmeAssetMiddlewareStack;
   }) => void;
@@ -153,44 +161,6 @@ function asNonEmptyString(value: unknown): string | undefined {
   return typeof value === "string" && value.trim().length > 0
     ? value.trim()
     : undefined;
-}
-
-function normalizeRepositoryUrl(rawRepoUrl: string): string {
-  let normalized = rawRepoUrl.trim();
-  if (!normalized) return "";
-
-  normalized = normalized.replace(/^git\+/, "");
-
-  // github:Owner/Repo または github:Owner/Repo#tag 短縮形式を HTTPS URL へ変換
-  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
-    normalized,
-  );
-  if (ghShort?.[1] && ghShort[2]) {
-    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
-  }
-
-  // git@github.com:Owner/Repo.git 等の SCP 形式 SSH URL を HTTPS URL へ変換
-  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
-    normalized,
-  );
-  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
-    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
-  }
-
-  // ssh://git@github.com/Owner/Repo.git 形式を HTTPS URL へ変換
-  const protoSsh =
-    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
-      normalized,
-    );
-  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
-    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
-  }
-
-  return normalized
-    .replace(/#.*$/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/i, "")
-    .replace(/\/+$/, "");
 }
 
 function extractRawRepositoryUrl(rawRepo: unknown): string {
@@ -380,8 +350,8 @@ export function readmeAssetsPlugin(
       }
 
       try {
-        const stat = statSync(fullPath);
-        if (!stat.isFile()) {
+        const lstat = lstatSync(fullPath);
+        if (lstat.isSymbolicLink() || !lstat.isFile()) {
           next();
           return;
         }
@@ -415,7 +385,8 @@ export function readmeAssetsPlugin(
       for (const name of entries) {
         const fullPath = path.join(imgDir, name);
         try {
-          if (!statSync(fullPath).isFile()) continue;
+          const lstat = lstatSync(fullPath);
+          if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
           this.emitFile({
             type: "asset",
             fileName: `${bundlePrefix}${name}`,
@@ -431,12 +402,7 @@ export function readmeAssetsPlugin(
 
 /** HTML テキスト・属性値向けに特殊文字（`&`, `<`, `>`, `"`, `'`）をエスケープする */
 export function escapeHtmlText(value: string): string {
-  return value
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#39;");
+  return escapeHtml(value);
 }
 
 /** `index.html` 内の `{APP_*}` プレースホルダを HTML エスケープ済みメタ情報で安全に置換する Vite プラグイン */
@@ -521,13 +487,60 @@ export function createStandardCssConfig(
   };
 }
 
-/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮を既定注入するプラグイン */
+const UNUSED_BEERCSS_FONT_FACE_RE =
+  /@font-face\s*\{[^{}]*font-family\s*:\s*["']?Material Symbols (?:Rounded|Sharp|Subset)["']?\s*;[^{}]*\}/gi;
+
+const BEERCSS_JSDELIVR_FALLBACK_RE =
+  /,\s*url\(\s*["']?https:\/\/cdn\.jsdelivr\.net\/[^)"']+["']?\s*\)(?:\s*format\(\s*["'][^"']*["']\s*\))?/gi;
+
+const BEERCSS_CSS_PATH_RE =
+  /\/node_modules\/beercss\/dist\/cdn\/beer(?:\.min)?\.css$/i;
+
+/**
+ * BeerCSS CSS 文字列から未使用の `@font-face` と CDN フォールバック URL を取り除く
+ *
+ * `Material Symbols Outlined` のローカル `url(material-symbols-outlined.woff2)`
+ * は保持する。
+ */
+export function sanitizeBeerCssFonts(css: string): string {
+  return css
+    .replace(UNUSED_BEERCSS_FONT_FACE_RE, "")
+    .replace(BEERCSS_JSDELIVR_FALLBACK_RE, "");
+}
+
+function transformBeerCssModule(
+  code: string,
+  id: string,
+): { code: string; map: null } | null {
+  const normalized = id.replaceAll("\\", "/").split("?")[0] ?? "";
+  if (!BEERCSS_CSS_PATH_RE.test(normalized)) {
+    return null;
+  }
+  const sanitized = sanitizeBeerCssFonts(code);
+  if (sanitized === code) {
+    return null;
+  }
+  return { code: sanitized, map: null };
+}
+
+/** `beercss/dist/cdn/beer(.min).css` に対して事前フォント整理を適用する Vite プラグイン */
+export function beerCssFontSanitizerPlugin(): ViteCompatiblePlugin {
+  return {
+    name: "ankred-beercss-font-sanitizer",
+    enforce: "pre",
+    transform: transformBeerCssModule,
+  };
+}
+
+/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮・BeerCSS 外部フォント除去を既定注入するプラグイン */
 export function ankredCssPlugin(
   options: StandardCssConfigOptions = {},
 ): ViteCompatiblePlugin {
   const standardCss = createStandardCssConfig(options);
+  const enableBeerCssSanitizer = options.sanitizeBeerCss !== false;
   return {
     name: "ankred-lightningcss",
+    enforce: "pre",
     config(userConfig: Record<string, unknown>): Record<string, unknown> {
       const existingCss =
         userConfig["css"] && typeof userConfig["css"] === "object"
@@ -553,5 +566,6 @@ export function ankredCssPlugin(
         build: buildPatch,
       };
     },
+    ...(enableBeerCssSanitizer ? { transform: transformBeerCssModule } : {}),
   };
 }

@@ -30,6 +30,7 @@ import {
   extractSemverTag,
   HIDDEN_PREFIXES,
   IGNORED_STANDALONE_SUBJECT,
+  normalizeRepositoryUrl,
   toFlatChangelogEntries,
 } from "./commitHistory.ts";
 import { loadToolkitDevConfig } from "./config.ts";
@@ -42,6 +43,7 @@ export {
   extractSemverTag,
   HIDDEN_PREFIXES,
   IGNORED_STANDALONE_SUBJECT,
+  normalizeRepositoryUrl,
   toFlatChangelogEntries,
 };
 export type {
@@ -139,12 +141,7 @@ export function formatChangelogMarkdown(
 }
 
 function normalizeRepoUrl(raw: string): string | undefined {
-  const normalized = raw
-    .trim()
-    .replace(/^git\+/, "")
-    .replace(/\/+$/, "")
-    .replace(/\.git$/, "")
-    .replace(/\/+$/, "");
+  const normalized = normalizeRepositoryUrl(raw);
   return normalized || undefined;
 }
 

@@ -10,12 +10,15 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
+  assertAllowedReleaseBranch,
   assertConsistentVersions,
   buildPostBumpSteps,
   buildPreflightSteps,
   captureFileSnapshots,
   computeNextVersion,
   detectVersionTargets,
+  isAllowedReleaseBranch,
+  parseLtsBranchMajor,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
@@ -46,9 +49,9 @@ function runGitIn(cwd: string, args: string[]): string {
   return new TextDecoder().decode(proc.stdout).trim();
 }
 
-function createTempRepo(prefix: string): string {
+function createTempRepo(prefix: string, initialBranch = "prime"): string {
   const dir = mkdtempSync(path.join(tmpdir(), prefix));
-  runGitIn(dir, ["init", "-b", "main"]);
+  runGitIn(dir, ["init", "-b", initialBranch]);
   runGitIn(dir, ["config", "user.name", "Test User"]);
   runGitIn(dir, ["config", "user.email", "test@example.com"]);
   return dir;
@@ -399,7 +402,7 @@ describe("release: Git 統合回帰テスト", () => {
       runGitIn(dir, ["add", "package.json"]);
       runGitIn(dir, ["commit", "-m", "Add: 初期リリース"]);
       runGitIn(dir, ["remote", "add", "origin", remoteDir]);
-      runGitIn(dir, ["push", "origin", "main"]);
+      runGitIn(dir, ["push", "origin", "prime"]);
 
       // 1. detached HEAD はエラー終了
       const headSha = runGitIn(dir, ["rev-parse", "HEAD"]);
@@ -414,8 +417,8 @@ describe("release: Git 統合回帰テスト", () => {
         }),
       ).toThrow(/detached HEAD/);
 
-      // main ブランチへ復帰
-      runGitIn(dir, ["checkout", "main"]);
+      // prime ブランチへ復帰
+      runGitIn(dir, ["checkout", "prime"]);
 
       // 2. リモートに v1.0.0 が既にある場合、ローカルタグを作らずエラー終了
       runGitIn(dir, ["tag", "-a", "v1.0.0", "-m", "Remote tag"]);
@@ -1084,12 +1087,12 @@ describe("release: Fail-Closed 作業ツリー汚染ガード・--tag・原子�
       runGitIn(dir, ["add", "package.json"]);
       runGitIn(dir, ["commit", "-m", "Add: init"]);
       runGitIn(dir, ["remote", "add", "origin", remoteDir]);
-      runGitIn(dir, ["push", "-u", "origin", "main"]);
+      runGitIn(dir, ["push", "-u", "origin", "prime"]);
 
       // 1. pre --tag でコミットとタグを同時 push
       runReleaseCli(["pre", "--tag", "--skip-check", "--cwd", dir]);
       const localHeadAfterPre = runGitIn(dir, ["rev-parse", "HEAD"]);
-      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/main"])).toBe(
+      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/prime"])).toBe(
         localHeadAfterPre,
       );
       expect(runGitIn(remoteDir, ["tag", "-l", "v1.0.1-pre.1"])).toBe(
@@ -1128,7 +1131,7 @@ describe("release: Fail-Closed 作業ツリー汚染ガード・--tag・原子�
         skipCheck: true,
         noPush: false,
       });
-      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/main"])).toBe(
+      expect(runGitIn(remoteDir, ["rev-parse", "refs/heads/prime"])).toBe(
         localHeadAfterPatch,
       );
       expect(runGitIn(remoteDir, ["tag", "-l", "v1.0.1"])).toBe("v1.0.1");
@@ -1167,5 +1170,183 @@ describe("release: Fail-Closed 作業ツリー汚染ガード・--tag・原子�
       "git push --atomic origin HEAD v1.0.1-pre.2",
     );
     expect(taggedDevelopNoPush).toContain("ci-release");
+
+    const ltsPushed = formatBumpCompletionMessages({
+      nextVersion: "1.2.4",
+      branch: "lts/v1",
+      tagged: false,
+      noPush: false,
+    }).join("\n");
+    expect(ltsPushed).toContain("LTS ブランチ lts/v1");
+    expect(ltsPushed).toContain("Latest");
+  });
+});
+
+describe("release: リリース実行ブランチ制限（prime / lts/v<MAJOR>）", () => {
+  test("parseLtsBranchMajor / isAllowedReleaseBranch / assertAllowedReleaseBranch がブランチ種別と LTS メジャー整合を検証する", () => {
+    expect(parseLtsBranchMajor("lts/v1")).toBe(1);
+    expect(parseLtsBranchMajor("lts/v12")).toBe(12);
+    expect(parseLtsBranchMajor("lts/v0")).toBe(0);
+    expect(parseLtsBranchMajor("lts/v01")).toBeNull();
+    expect(parseLtsBranchMajor("lts/v1-hotfix")).toBeNull();
+    expect(parseLtsBranchMajor("prime")).toBeNull();
+
+    expect(isAllowedReleaseBranch("prime")).toBe(true);
+    expect(isAllowedReleaseBranch("lts/v1")).toBe(true);
+    expect(isAllowedReleaseBranch("develop")).toBe(false);
+    expect(isAllowedReleaseBranch("main")).toBe(false);
+    expect(isAllowedReleaseBranch("feature/release")).toBe(false);
+    expect(isAllowedReleaseBranch("main", ["main"])).toBe(true);
+    expect(isAllowedReleaseBranch("lts/v1", ["main"])).toBe(false);
+
+    expect(
+      assertAllowedReleaseBranch({
+        branch: "prime",
+        versions: ["2.0.0-pre.1"],
+      }),
+    ).toEqual({ branch: "prime", isLts: false, ltsMajor: null });
+    expect(
+      assertAllowedReleaseBranch({
+        branch: "lts/v1",
+        versions: ["1.2.3", "1.2.4"],
+      }),
+    ).toEqual({ branch: "lts/v1", isLts: true, ltsMajor: 1 });
+
+    expect(() =>
+      assertAllowedReleaseBranch({ branch: "develop", versions: ["1.0.1"] }),
+    ).toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+    expect(() =>
+      assertAllowedReleaseBranch({
+        branch: "lts/v1",
+        versions: ["1.2.3", "2.0.0"],
+      }),
+    ).toThrow(/LTS ブランチ "lts\/v1" ではメジャーバージョン 1\.x\.x のみ/);
+  });
+
+  test("develop ブランチでは dry-run を含め事前検証より前に即エラーで拒否する", () => {
+    const dir = createTempRepo("toolkit-dev-release-develop-deny-", "develop");
+    try {
+      const markerPath = path.join(dir, "preflight-should-not-run.txt");
+      writeFileSync(
+        path.join(dir, "mark.ts"),
+        'import { writeFileSync } from "node:fs"; writeFileSync("preflight-should-not-run.txt", "ran");\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify(
+          {
+            name: "deny-develop-pkg",
+            version: "1.0.0",
+            toolkitDev: {
+              release: {
+                preflight: [["bun", "run", "./mark.ts"]],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "."]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runRelease({
+          command: "pre",
+          cwd: dir,
+          dryRun: true,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: false,
+          noPush: true,
+        }),
+      ).toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+      expect(existsSync(markerPath)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("lts/v1 ブランチでは 1.x.x の更新のみ許可し、major 繰り上げ（2.0.0）は拒否する", () => {
+    const dir = createTempRepo("toolkit-dev-release-lts-v1-", "lts/v1");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify({ name: "lts-app", version: "1.2.3" }, null, 2)}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: v1 初期状態"]);
+
+      expect(() =>
+        runRelease({
+          command: "major",
+          cwd: dir,
+          dryRun: false,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).toThrow(/LTS ブランチ "lts\/v1" ではメジャーバージョン 1\.x\.x のみ/);
+
+      runRelease({
+        command: "patch",
+        cwd: dir,
+        dryRun: false,
+        skipCheck: true,
+        noPush: true,
+      });
+      const pkg = JSON.parse(
+        readFileSync(path.join(dir, "package.json"), "utf8"),
+      ) as { version: string };
+      expect(pkg.version).toBe("1.2.4");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("toolkitDev.release.allowedBranches で許可ブランチをカスタマイズできる", () => {
+    const dir = createTempRepo("toolkit-dev-release-custom-branch-", "main");
+    try {
+      writeFileSync(
+        path.join(dir, "package.json"),
+        `${JSON.stringify(
+          {
+            name: "custom-branch-pkg",
+            version: "1.0.0",
+            toolkitDev: {
+              release: {
+                allowedBranches: ["main"],
+              },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      runGitIn(dir, ["add", "package.json"]);
+      runGitIn(dir, ["commit", "-m", "Add: init"]);
+
+      expect(() =>
+        runRelease({
+          command: "patch",
+          cwd: dir,
+          dryRun: true,
+          skipCheck: true,
+          noPush: true,
+        }),
+      ).not.toThrow();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

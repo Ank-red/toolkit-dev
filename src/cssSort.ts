@@ -23,6 +23,8 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { isExcludedScanDir } from "./architecture.ts";
+import { compareAscii } from "./configSort.ts";
 
 /** CSS プロパティのソート比較キー */
 export interface CssPropertySortKey {
@@ -54,21 +56,9 @@ export interface SortRepositoryCssResult {
   readonly changedFiles: string[];
 }
 
-const EXCLUDED_SORT_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  "target",
-  "dist",
+const EXTRA_EXCLUDED_CSS_SORT_DIRS: ReadonlySet<string> = new Set([
   "dev-dist",
   "public",
-  "resources",
-  "build",
-  ".svelte-kit",
-  ".svelte-check",
-  ".astro",
-  ".wrangler",
-  ".git",
-  ".worktrees",
-  "context",
 ]);
 
 /** Recess / SMACSS 準拠かつショートハンド先行を保証した標準 CSS プロパティ順序表 */
@@ -438,13 +428,7 @@ const VENDOR_PREFIX_RANKS: Readonly<Record<string, number>> = {
 const VALID_CSS_PROP_RE = /^(?:--[A-Za-z0-9_-]+|-?[A-Za-z][A-Za-z0-9_-]*)$/;
 const SKIP_BLOCK_AT_RULE_RE = /^@(?:font-face|property|counter-style|page)\b/i;
 const PREPROCESSOR_STYLE_LANG_RE =
-  /\blang\s*=\s*["']?(?:scss|sass|less|stylus)\b/i;
-
-function compareAscii(a: string, b: string): number {
-  if (a < b) return -1;
-  if (a > b) return 1;
-  return 0;
-}
+  /\blang\s*=\s*["']?(?:scss|sass|less|stylus|postcss)\b/i;
 
 /** CSS プロパティ名から論理グループ比較用のソートキーを算出する */
 export function computeCssPropertySortKey(
@@ -874,52 +858,216 @@ function skipAstroFrontmatter(source: string): number {
   return firstNl + closeMatch.index + closeMatch[0].length;
 }
 
+function isHtmlTagBoundary(ch: string | undefined): boolean {
+  return ch === undefined || ch === ">" || ch === "/" || /\s/.test(ch);
+}
+
+function findHtmlOpeningTagEnd(source: string, fromIdx: number): number {
+  let quote: '"' | "'" | null = null;
+  for (let i = fromIdx; i < source.length; i += 1) {
+    const ch = source[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">") return i;
+  }
+  return -1;
+}
+
+function skipJsQuotedString(
+  source: string,
+  quoteIdx: number,
+  quote: '"' | "'",
+): number {
+  let i = quoteIdx + 1;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === quote || ch === "\n") {
+      return i + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+function skipJsTemplateLiteral(source: string, tickIdx: number): number {
+  let i = tickIdx + 1;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      return i + 1;
+    }
+    if (ch === "$" && source[i + 1] === "{") {
+      i += 2;
+      let braceDepth = 1;
+      while (i < source.length && braceDepth > 0) {
+        const jumped = skipJsTokenInScript(source, i);
+        if (jumped !== null) {
+          i = jumped;
+          continue;
+        }
+        if (source[i] === "{") braceDepth += 1;
+        else if (source[i] === "}") braceDepth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+function skipJsTokenInScript(source: string, idx: number): number | null {
+  const ch = source[idx];
+  if (ch === '"' || ch === "'") {
+    return skipJsQuotedString(source, idx, ch);
+  }
+  if (ch === "`") {
+    return skipJsTemplateLiteral(source, idx);
+  }
+  if (ch === "/" && source[idx + 1] === "/") {
+    const nl = source.indexOf("\n", idx + 2);
+    return nl < 0 ? source.length : nl + 1;
+  }
+  if (ch === "/" && source[idx + 1] === "*") {
+    const end = source.indexOf("*/", idx + 2);
+    return end < 0 ? source.length : end + 2;
+  }
+  return null;
+}
+
+function findScriptClosingTagEnd(source: string, bodyStartIdx: number): number {
+  let i = bodyStartIdx;
+  while (i < source.length) {
+    const jumped = skipJsTokenInScript(source, i);
+    if (jumped !== null) {
+      i = jumped;
+      continue;
+    }
+    if (
+      source[i] === "<" &&
+      source.slice(i, i + 8).toLowerCase() === "</script" &&
+      isHtmlTagBoundary(source[i + 8])
+    ) {
+      const gt = source.indexOf(">", i + 8);
+      return gt < 0 ? source.length : gt + 1;
+    }
+    i += 1;
+  }
+  return source.length;
+}
+
+interface ConsumedMarkupStyleBlock {
+  readonly nextCursor: number;
+  readonly edit?: {
+    readonly bodyStart: number;
+    readonly bodyEnd: number;
+    readonly sortedBody: string;
+  };
+}
+
+function consumeMarkupStyleTag(
+  source: string,
+  ltIdx: number,
+): ConsumedMarkupStyleBlock | null {
+  const openEnd = findHtmlOpeningTagEnd(source, ltIdx + 6);
+  if (openEnd < 0) return null;
+  if (source[openEnd - 1] === "/") {
+    return { nextCursor: openEnd + 1 };
+  }
+  const attrs = source.slice(ltIdx + 6, openEnd);
+  const closeRe = /<\/style\s*>/gi;
+  closeRe.lastIndex = openEnd + 1;
+  const closeMatch = closeRe.exec(source);
+  if (!closeMatch) return null;
+
+  const nextCursor = closeMatch.index + closeMatch[0].length;
+  if (PREPROCESSOR_STYLE_LANG_RE.test(attrs)) {
+    return { nextCursor };
+  }
+  const bodyStart = openEnd + 1;
+  const bodyEnd = closeMatch.index;
+  const styleBody = source.slice(bodyStart, bodyEnd);
+  const sortedBody = sortCssDeclarations(styleBody);
+  if (sortedBody === styleBody) {
+    return { nextCursor };
+  }
+  return {
+    nextCursor,
+    edit: { bodyStart, bodyEnd, sortedBody },
+  };
+}
+
 /**
  * `.svelte` または `.astro` コンポーネント内の `<style>` ブロックのみ CSS 宣言を整列する
  *
- * `<script>` ブロック・HTML コメント・Astro フロントマター・SCSS/Less 等のプリプロセッサ指定ブロックは変更しない。
+ * `<script>` ブロック（文字列リテラル内の擬似 `</script><style>` を含む）・HTML コメント・Astro
+ * フロントマター・SCSS/Less 等のプリプロセッサ指定ブロックは変更しない。
  */
 export function sortMarkupStyleBlocks(
   source: string,
   options: { readonly isAstro?: boolean } = {},
 ): string {
-  if (!source.includes("<style")) return source;
+  if (!/<style/i.test(source)) return source;
 
-  const startOffset = options.isAstro ? skipAstroFrontmatter(source) : 0;
-  const tokenRe =
-    /<!--[\s\S]*?-->|<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
-  tokenRe.lastIndex = startOffset;
-
+  let cursor = options.isAstro ? skipAstroFrontmatter(source) : 0;
   let changed = false;
   let lastIndex = 0;
   const chunks: string[] = [];
 
-  for (
-    let match = tokenRe.exec(source);
-    match !== null;
-    match = tokenRe.exec(source)
-  ) {
-    const fullMatch = match[0];
-    const attrs = match[1];
-    const styleBody = match[2];
-    if (attrs === undefined || styleBody === undefined) {
+  while (cursor < source.length) {
+    const ltIdx = source.indexOf("<", cursor);
+    if (ltIdx < 0) break;
+
+    if (source.startsWith("<!--", ltIdx)) {
+      const commentEnd = source.indexOf("-->", ltIdx + 4);
+      cursor = commentEnd < 0 ? source.length : commentEnd + 3;
       continue;
     }
-    if (PREPROCESSOR_STYLE_LANG_RE.test(attrs)) {
+
+    if (
+      source.slice(ltIdx, ltIdx + 7).toLowerCase() === "<script" &&
+      isHtmlTagBoundary(source[ltIdx + 7])
+    ) {
+      const openEnd = findHtmlOpeningTagEnd(source, ltIdx + 7);
+      if (openEnd < 0) break;
+      cursor =
+        source[openEnd - 1] === "/"
+          ? openEnd + 1
+          : findScriptClosingTagEnd(source, openEnd + 1);
       continue;
     }
-    const sortedBody = sortCssDeclarations(styleBody);
-    if (sortedBody === styleBody) {
+
+    if (
+      source.slice(ltIdx, ltIdx + 6).toLowerCase() === "<style" &&
+      isHtmlTagBoundary(source[ltIdx + 6])
+    ) {
+      const consumed = consumeMarkupStyleTag(source, ltIdx);
+      if (!consumed) break;
+      if (consumed.edit) {
+        changed = true;
+        chunks.push(source.slice(lastIndex, consumed.edit.bodyStart));
+        chunks.push(consumed.edit.sortedBody);
+        lastIndex = consumed.edit.bodyEnd;
+      }
+      cursor = consumed.nextCursor;
       continue;
     }
-    changed = true;
-    chunks.push(source.slice(lastIndex, match.index));
-    const openTagEnd = fullMatch.indexOf(">") + 1;
-    const closeTagStart = openTagEnd + styleBody.length;
-    chunks.push(
-      `${fullMatch.slice(0, openTagEnd)}${sortedBody}${fullMatch.slice(closeTagStart)}`,
-    );
-    lastIndex = match.index + fullMatch.length;
+
+    cursor = ltIdx + 1;
   }
 
   if (!changed) return source;
@@ -971,7 +1119,10 @@ function collectStyleTargetFiles(
   );
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
-    if (EXCLUDED_SORT_DIRS.has(entry.name) || entry.name.startsWith("dist-")) {
+    if (
+      isExcludedScanDir(entry.name) ||
+      EXTRA_EXCLUDED_CSS_SORT_DIRS.has(entry.name)
+    ) {
       continue;
     }
     const abs = path.join(currentDir, entry.name);

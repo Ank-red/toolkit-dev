@@ -77,6 +77,45 @@ export function classifyCommitSubject(
   return { category, summary, rawSubject: subj };
 }
 
+/**
+ * リポジトリ URL 表記（`git+https://`, `github:Owner/Repo#ref`,
+ * `git@host:Owner/Repo.git`, `ssh://...`）を標準 HTTPS URL へ正規化する
+ */
+export function normalizeRepositoryUrl(rawRepoUrl: string): string {
+  let normalized = rawRepoUrl.trim();
+  if (!normalized) return "";
+
+  normalized = normalized.replace(/^git\+/, "");
+
+  const ghShort = /^github:([^/\s#]+)\/([^/\s#]+?)(?:\.git)?(?:#.*)?$/i.exec(
+    normalized,
+  );
+  if (ghShort?.[1] && ghShort[2]) {
+    return `https://github.com/${ghShort[1]}/${ghShort[2]}`;
+  }
+
+  const scpSsh = /^git@([^:\s/]+):([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+    normalized,
+  );
+  if (scpSsh?.[1] && scpSsh[2] && scpSsh[3]) {
+    return `https://${scpSsh[1]}/${scpSsh[2]}/${scpSsh[3]}`;
+  }
+
+  const protoSsh =
+    /^ssh:\/\/(?:[^@\s/]+@)?([^/\s]+)\/([^/\s#]+)\/([^/\s#]+?)(?:\.git)?\/?$/i.exec(
+      normalized,
+    );
+  if (protoSsh?.[1] && protoSsh[2] && protoSsh[3]) {
+    return `https://${protoSsh[1]}/${protoSsh[2]}/${protoSsh[3]}`;
+  }
+
+  return normalized
+    .replace(/#.*$/, "")
+    .replace(/\/+$/, "")
+    .replace(/\.git$/i, "")
+    .replace(/\/+$/, "");
+}
+
 /** SemVer として比較し、比較できない場合は安定版優先・文字列順で比較する */
 export function compareTagSafely(a: string, b: string): number {
   try {

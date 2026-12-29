@@ -505,6 +505,7 @@ describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検
     expect(verified.runtimeFiles).toEqual([
       "contract.js",
       "crypto.js",
+      "markdown.js",
       "readme.js",
       "sanitizeCss.js",
       "schema.js",
@@ -513,12 +514,24 @@ describe("dist: Node/Bun 互換 ESM エクスポート同期・非 Bun 依存検
     ]);
 
     // 生成済み ESM モジュールがそのまま動的 import で動作することも確認
+    const distMarkdown = (await import(
+      path.resolve(REPO_ROOT, "dist", "markdown.js")
+    )) as typeof import("../src/markdown.ts");
     const distReadme = (await import(
       path.resolve(REPO_ROOT, "dist", "readme.js")
     )) as typeof import("../src/readme.ts");
     const distVite = (await import(
       path.resolve(REPO_ROOT, "dist", "vite.js")
     )) as typeof import("../src/vite.ts");
+
+    const shifted = distMarkdown.renderSafeReadmeMarkdown(
+      "# 記事見出し\n\n## 小見出し",
+      { minHeadingLevel: 2 },
+    );
+    expect(shifted.title).toBe("記事見出し");
+    expect(shifted.html).toContain('<h2 id="記事見出し">記事見出し</h2>');
+    expect(shifted.html).toContain('<h3 id="小見出し">小見出し</h3>');
+    expect(shifted.toc.map((t) => t.level)).toEqual([2, 3]);
 
     expect(distReadme.renderSafeReadmeMarkdown("# Hello").html).toContain(
       '<h1 id="hello">Hello</h1>',

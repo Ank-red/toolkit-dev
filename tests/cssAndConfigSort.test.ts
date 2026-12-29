@@ -122,9 +122,10 @@ describe("cssSort: CSS プロパティ宣言の論理グループ自動ソート
     const svelteSource = [
       '<script lang="ts">',
       '  const fake = "<style>.a { z-index: 1; position: fixed; }</style>";',
+      '  const trap = "</script><style>.c { z-index: 9; position: fixed; }</style>";',
       "</script>",
       "<!-- <style>.b { z-index: 1; position: fixed; }</style> -->",
-      '<div class="box">{fake}</div>',
+      '<div class="box">{fake}{trap}</div>',
       "<style>",
       "  :global(.box) {",
       "    z-index: 2;",
@@ -140,6 +141,9 @@ describe("cssSort: CSS プロパティ宣言の論理グループ自動ソート
     const sortedSvelte = sortStyleFileContent("src/App.svelte", svelteSource);
     expect(sortedSvelte).toContain(
       'const fake = "<style>.a { z-index: 1; position: fixed; }</style>";',
+    );
+    expect(sortedSvelte).toContain(
+      'const trap = "</script><style>.c { z-index: 9; position: fixed; }</style>";',
     );
     expect(sortedSvelte).toContain(
       "<!-- <style>.b { z-index: 1; position: fixed; }</style> -->",
@@ -295,6 +299,24 @@ describe("configSort: Cargo.toml / tsconfig.json / knip.json の自動ソート"
       bunFormattedSingleLine,
     );
 
+    // JSONC（行コメント・ブロックコメント・末尾カンマ）を含む tsconfig.json も安全に整列できる
+    const jsoncTsconfig = [
+      "{",
+      "  // 除外パス",
+      '  "exclude": ["node_modules", "dist",],',
+      "  /* コンパイラ設定 */",
+      '  "compilerOptions": {',
+      '    "target": "ESNext",',
+      '    "strict": true,',
+      "  },",
+      "}",
+    ].join("\n");
+    const sortedJsonc = JSON.parse(
+      sortTsconfigJsonContent(jsoncTsconfig),
+    ) as Record<string, unknown>;
+    expect(Object.keys(sortedJsonc)).toEqual(["compilerOptions", "exclude"]);
+    expect(sortedJsonc["exclude"]).toEqual(["dist", "node_modules"]);
+
     const rawKnip = JSON.stringify({
       project: ["tests/**/*.ts", "!src/vendor/**", "src/**/*.ts"],
       entry: ["src/vite.ts", "src/contract.ts", "src/vite.ts"],
@@ -333,8 +355,45 @@ describe("configSort: Cargo.toml / tsconfig.json / knip.json の自動ソート"
         "utf8",
       );
       writeFileSync(
+        path.join(dir, "rustfmt.toml"),
+        'edition = "2024"\nstyle_edition = "2024"\nnewline_style = "Unix"\n',
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "clippy.toml"),
+        "allow-unwrap-in-tests = true\nallow-expect-in-tests = true\n",
+        "utf8",
+      );
+      writeFileSync(
         path.join(dir, "Cargo.toml"),
-        '[package]\nname = "demo"\nversion = "1.0.0"\nlicense = "GPL-3.0-only"\n\n[dependencies]\nzlib = "1"\nanyhow = "1"\n',
+        [
+          "[package]",
+          'name = "demo"',
+          'version = "1.0.0"',
+          'license = "GPL-3.0-only"',
+          "publish = false",
+          'edition = "2024"',
+          'rust-version = "1.90"',
+          "",
+          "[dependencies]",
+          'zlib = "1"',
+          'anyhow = "1"',
+          "",
+          "[lints.rust]",
+          'unsafe_code = "deny"',
+          'unsafe_op_in_unsafe_fn = "deny"',
+          "",
+          "[lints.clippy]",
+          'pedantic = { level = "warn", priority = -1 }',
+          'dbg_macro = "deny"',
+          'expect_used = "deny"',
+          'todo = "deny"',
+          'unimplemented = "deny"',
+          'unwrap_used = "deny"',
+          'cognitive_complexity = "warn"',
+          'undocumented_unsafe_blocks = "warn"',
+          "",
+        ].join("\n"),
         "utf8",
       );
       writeFileSync(

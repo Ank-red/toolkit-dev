@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { compareAscii } from "./configSort.ts";
 import { verifyDistExportsSync } from "./packageVerify.ts";
 
 /** `buildNodeCompatibleExports` の実行オプション */
@@ -48,6 +49,8 @@ export interface RenderReadmeOptions {
   imageBaseUrl?: string;
   /** 相対ドキュメントリンクを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
   linkBaseUrl?: string;
+  /** 出力 HTML の最小見出しレベル（例: \`2\` を指定すると \`#\` → \`<h2>\` へシフトする、既定: \`1\`） */
+  minHeadingLevel?: 1 | 2 | 3 | 4;
 }
 
 /** \`loadAndRenderAppReadme\` のオプション */
@@ -81,6 +84,54 @@ export declare function renderSafeReadmeMarkdown(
 /** 指定ディレクトリ配下の \`README.md\` を安全に読み込み、HTML と TOC へ変換する */
 export declare function loadAndRenderAppReadme(
   options?: LoadAppReadmeOptions,
+): RenderedReadmeResult;
+`;
+
+const MARKDOWN_DTS = `/** 抽出された見出し目次項目 */
+export interface ReadmeTocItem {
+  level: 1 | 2 | 3 | 4;
+  id: string;
+  text: string;
+}
+
+/** Markdown 変換結果 */
+export interface RenderedReadmeResult {
+  title: string;
+  html: string;
+  toc: ReadmeTocItem[];
+}
+
+/** \`renderSafeReadmeMarkdown\` のオプション */
+export interface RenderReadmeOptions {
+  /** 相対画像パスを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  imageBaseUrl?: string;
+  /** 相対ドキュメントリンクを解決するためのベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  linkBaseUrl?: string;
+  /** 出力 HTML の最小見出しレベル（例: \`2\` を指定すると \`#\` → \`<h2>\` へシフトする、既定: \`1\`） */
+  minHeadingLevel?: 1 | 2 | 3 | 4;
+}
+
+/** \`sanitizeReadmeUrl\` のオプション */
+export interface SanitizeReadmeUrlOptions {
+  /** 相対パス（\`./README/img/...\` 等）を許可するか（既定: \`true\`） */
+  allowRelative?: boolean;
+  /** 相対パス解決用のベース URL（\`https://\` / \`http://\` または \`/\` 始まり） */
+  imageBaseUrl?: string;
+}
+
+/** HTML 特殊文字をエスケープする */
+export declare function escapeHtml(text: string): string;
+
+/** README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は \`null\` を返す */
+export declare function sanitizeReadmeUrl(
+  rawUrl: string,
+  options?: SanitizeReadmeUrlOptions,
+): string | null;
+
+/** Markdown 文字列を XSS 遮断付きの安全な HTML 断片と目次（TOC）へ変換する */
+export declare function renderSafeReadmeMarkdown(
+  markdown: string,
+  options?: RenderReadmeOptions,
 ): RenderedReadmeResult;
 `;
 
@@ -136,7 +187,7 @@ export interface ReadmeAssetsPluginOptions {
   urlPrefix?: string;
 }
 
-/** Lightning CSS 互換ブラウザターゲット定義（16bit シフト済み SemVer 整数） */
+/** Lightning CSS 互換ブラウザターゲット定義（24bit シフト済み SemVer 整数） */
 export interface LightningCssBrowserTargets {
   chrome?: number;
   edge?: number;
@@ -152,6 +203,8 @@ export interface StandardCssConfigOptions {
   targets?: LightningCssBrowserTargets;
   /** 非標準ベンダー構文混在時にエラー回復を有効にするか */
   errorRecovery?: boolean;
+  /** BeerCSS CSS から未使用フォントと外部 CDN フォールバックを自動除去するか（既定: \`true\`） */
+  sanitizeBeerCss?: boolean;
 }
 
 /** Vite \`css\` 設定へそのまま渡せる Lightning CSS 標準設定 */
@@ -166,7 +219,12 @@ export interface StandardCssConfig {
 /** Vite プラグインとの構造的互換型（\`vite\` へのランタイム依存を回避） */
 export interface ViteCompatiblePlugin {
   name: string;
+  enforce?: "pre" | "post";
   config?: (userConfig: Record<string, unknown>) => Record<string, unknown>;
+  transform?: (
+    code: string,
+    id: string,
+  ) => { code: string; map: null } | null;
   configureServer?: (server: {
     middlewares: {
       use: (
@@ -217,6 +275,9 @@ export interface AppHtmlPlaceholdersOptions {
   replacements?: Readonly<Record<string, string>>;
 }
 
+/** リポジトリ URL 表記を標準 HTTPS URL へ正規化する */
+export declare function normalizeRepositoryUrl(rawRepoUrl: string): string;
+
 /** \`package.json\` から ANKRED 標準のアプリメタ情報を安全に抽出・正規化する */
 export declare function extractAppMeta(
   packageJson: Record<string, unknown>,
@@ -256,7 +317,13 @@ export declare function createStandardCssConfig(
   options?: StandardCssConfigOptions,
 ): StandardCssConfig;
 
-/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮を既定注入するプラグイン */
+/** BeerCSS CSS 文字列から未使用の \`@font-face\` と CDN フォールバック URL を取り除く */
+export declare function sanitizeBeerCssFonts(css: string): string;
+
+/** \`beercss/dist/cdn/beer(.min).css\` に対して事前フォント整理を適用する Vite プラグイン */
+export declare function beerCssFontSanitizerPlugin(): ViteCompatiblePlugin;
+
+/** Vite 設定へ Lightning CSS 自動プレフィックス変換・CSS 圧縮・BeerCSS 外部フォント除去を既定注入するプラグイン */
 export declare function ankredCssPlugin(
   options?: StandardCssConfigOptions,
 ): ViteCompatiblePlugin;
@@ -797,6 +864,8 @@ export const EXPORT_ARTIFACT_FILES = [
   "vite.d.ts",
   "readme.js",
   "readme.d.ts",
+  "markdown.js",
+  "markdown.d.ts",
   "security.js",
   "security.d.ts",
   "crypto.js",
@@ -809,6 +878,50 @@ export const EXPORT_ARTIFACT_FILES = [
   "schema.d.ts",
   "env.d.ts",
 ] as const;
+
+function collectExportedSymbolNames(code: string): string[] {
+  const names = new Set<string>();
+  const declRe =
+    /^export\s+(?:declare\s+)?(?:async\s+|abstract\s+)?(?:interface|type|class|function|const|let|enum)\s+([A-Za-z_$][A-Za-z0-9_$]*)/gm;
+  for (const match of code.matchAll(declRe)) {
+    if (match[1]) names.add(match[1]);
+  }
+  const listRe = /^export\s+(?:type\s+)?\{([^}]+)\}/gm;
+  for (const match of code.matchAll(listRe)) {
+    const body = match[1] ?? "";
+    for (const part of body.split(",")) {
+      const cleaned = part.trim().replace(/^type\s+/, "");
+      if (!cleaned) continue;
+      const asParts = cleaned.split(/\s+as\s+/);
+      const exportedName = (asParts[1] ?? asParts[0] ?? "").trim();
+      if (exportedName) names.add(exportedName);
+    }
+  }
+  return [...names].sort(compareAscii);
+}
+
+function assertDtsExportParity(
+  rootDir: string,
+  targetDir: string,
+  pairs: ReadonlyArray<{ readonly srcName: string; readonly dtsName: string }>,
+): void {
+  for (const pair of pairs) {
+    const srcCode = readFileSync(
+      path.resolve(rootDir, "src", pair.srcName),
+      "utf8",
+    );
+    const dtsCode = readFileSync(path.resolve(targetDir, pair.dtsName), "utf8");
+    const srcSymbols = collectExportedSymbolNames(srcCode);
+    const dtsSymbols = collectExportedSymbolNames(dtsCode);
+    const missingInDts = srcSymbols.filter((s) => !dtsSymbols.includes(s));
+    const extraInDts = dtsSymbols.filter((s) => !srcSymbols.includes(s));
+    if (missingInDts.length > 0 || extraInDts.length > 0) {
+      throw new Error(
+        `型定義 ${pair.dtsName} と src/${pair.srcName} の公開シンボルが一致しません (不足: [${missingInDts.join(", ")}], 余剰: [${extraInDts.join(", ")}])`,
+      );
+    }
+  }
+}
 
 function normalizeBuiltSource(source: string): string {
   // Windows と Linux CI・任意 cwd 間で Bun.build のソースコメントに差分が出ないよう統一
@@ -850,6 +963,7 @@ export async function buildNodeCompatibleExports(
       entrypoints: [
         path.resolve(root, "src", "vite.ts"),
         path.resolve(root, "src", "readme.ts"),
+        path.resolve(root, "src", "markdown.ts"),
         path.resolve(root, "src", "security.ts"),
         path.resolve(root, "src", "crypto.ts"),
         path.resolve(root, "src", "sanitizeCss.ts"),
@@ -871,6 +985,7 @@ export async function buildNodeCompatibleExports(
     for (const jsName of [
       "vite.js",
       "readme.js",
+      "markdown.js",
       "security.js",
       "crypto.js",
       "sanitizeCss.js",
@@ -880,11 +995,24 @@ export async function buildNodeCompatibleExports(
       const jsPath = path.resolve(targetDir, jsName);
       const normalized = normalizeBuiltSource(readFileSync(jsPath, "utf8"));
       assertNodeSafeBundle(jsName, normalized);
+      if (
+        jsName === "markdown.js" &&
+        /\bnode:(?:fs|path|child_process)\b/.test(normalized)
+      ) {
+        throw new Error(
+          "生成された markdown.js に Node 専用組み込みモジュール依存が含まれています",
+        );
+      }
       writeFileSync(jsPath, normalized, "utf8");
     }
 
     writeFileSync(path.resolve(targetDir, "vite.d.ts"), VITE_DTS, "utf8");
     writeFileSync(path.resolve(targetDir, "readme.d.ts"), README_DTS, "utf8");
+    writeFileSync(
+      path.resolve(targetDir, "markdown.d.ts"),
+      MARKDOWN_DTS,
+      "utf8",
+    );
     writeFileSync(
       path.resolve(targetDir, "security.d.ts"),
       SECURITY_DTS,
@@ -903,6 +1031,17 @@ export async function buildNodeCompatibleExports(
     );
     writeFileSync(path.resolve(targetDir, "schema.d.ts"), SCHEMA_DTS, "utf8");
     writeFileSync(path.resolve(targetDir, "env.d.ts"), ENV_DTS, "utf8");
+
+    assertDtsExportParity(root, targetDir, [
+      { srcName: "vite.ts", dtsName: "vite.d.ts" },
+      { srcName: "readme.ts", dtsName: "readme.d.ts" },
+      { srcName: "markdown.ts", dtsName: "markdown.d.ts" },
+      { srcName: "security.ts", dtsName: "security.d.ts" },
+      { srcName: "crypto.ts", dtsName: "crypto.d.ts" },
+      { srcName: "sanitizeCss.ts", dtsName: "sanitizeCss.d.ts" },
+      { srcName: "contract.ts", dtsName: "contract.d.ts" },
+      { srcName: "schema.ts", dtsName: "schema.d.ts" },
+    ]);
 
     if (shouldFormat) {
       const fmtProc = Bun.spawnSync(

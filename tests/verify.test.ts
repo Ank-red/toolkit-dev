@@ -363,4 +363,229 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
       ).toEqual([]);
     });
   });
+
+  test("設定ロック (tsconfig / bunfig / gitattributes / bun --bun) と動的 import 層違反を検出する", async () => {
+    await withTempDir("ank-verify-std-cfg-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          ".gitattributes": "*.png binary\n",
+          "bunfig.toml": "[fmt]\nsortPackageJson = false\njsdoc = true\n",
+          "tsconfig.json": JSON.stringify({
+            compilerOptions: {
+              strict: true,
+              noPropertyAccessFromIndexSignature: false,
+            },
+          }),
+          "package.json": JSON.stringify({
+            name: "sample-app",
+            version: "1.0.0",
+            license: "GPL-3.0-only",
+            scripts: { build: "vite build" },
+            dependencies: { beercss: "^5.0.0" },
+          }),
+          "src/core/dynBad.ts":
+            'export async function load() { return import("../views/Home.svelte"); }\n',
+        }),
+      );
+
+      const res = verifyRepository({ dir });
+      const stdMsgs = res.violations
+        .filter((v) => v.rule === "standard-configs")
+        .map((v) => `${v.file}:${v.message}`);
+      expect(stdMsgs.some((m) => m.startsWith(".gitattributes:"))).toBe(true);
+      expect(stdMsgs.some((m) => m.startsWith("bunfig.toml:"))).toBe(true);
+      expect(
+        stdMsgs.some(
+          (m) =>
+            m.startsWith("tsconfig.json:") &&
+            m.includes("noPropertyAccessFromIndexSignature"),
+        ),
+      ).toBe(true);
+      expect(
+        stdMsgs.some(
+          (m) => m.startsWith("package.json:") && m.includes("bun --bun"),
+        ),
+      ).toBe(true);
+      expect(
+        res.violations.some(
+          (v) =>
+            v.rule === "layer-direction" && v.file === "src/core/dynBad.ts",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  test("Cargo 厳格基準 (公開クレート missing_docs / allow 理由コメント / publish=false) を検査する", async () => {
+    await withTempDir("ank-verify-cargo-", (dir) => {
+      writeFiles(dir, {
+        "AGENTS.md": "# AGENTS\n",
+        "README.md": "# Crate\n",
+        LICENSE: "Mozilla Public License Version 2.0\n",
+        "rustfmt.toml":
+          'edition = "2024"\nstyle_edition = "2024"\nnewline_style = "Unix"\n',
+        "clippy.toml":
+          "allow-unwrap-in-tests = true\nallow-expect-in-tests = true\n",
+        "Cargo.toml": [
+          "[package]",
+          'name = "demo-crate"',
+          'version = "1.0.0"',
+          'license = "MPL-2.0"',
+          'edition = "2024"',
+          'rust-version = "1.90"',
+          "",
+          "[lints.rust]",
+          'unsafe_code = "deny"',
+          'unsafe_op_in_unsafe_fn = "deny"',
+          "",
+          "[lints.clippy]",
+          'pedantic = { level = "warn", priority = -1 }',
+          'dbg_macro = "deny"',
+          'expect_used = "deny"',
+          'todo = "deny"',
+          'unimplemented = "deny"',
+          'unwrap_used = "deny"',
+          'cognitive_complexity = "warn"',
+          'undocumented_unsafe_blocks = "warn"',
+          'similar_names = "allow"',
+          "",
+        ].join("\n"),
+      });
+
+      const resBad = verifyRepository({ dir });
+      expect(
+        resBad.violations.some(
+          (v) =>
+            v.rule === "cargo-hygiene" && v.message.includes("missing_docs"),
+        ),
+      ).toBe(true);
+      expect(
+        resBad.violations.some(
+          (v) =>
+            v.rule === "cargo-hygiene" && v.message.includes("similar_names"),
+        ),
+      ).toBe(true);
+
+      writeFileSync(
+        path.join(dir, "Cargo.toml"),
+        [
+          "[package]",
+          'name = "demo-crate"',
+          'version = "1.0.0"',
+          'license = "MPL-2.0"',
+          'edition = "2024"',
+          'rust-version = "1.90"',
+          "",
+          "[lints.rust]",
+          'missing_docs = "warn"',
+          'unsafe_code = "deny"',
+          'unsafe_op_in_unsafe_fn = "deny"',
+          "",
+          "[lints.clippy]",
+          'pedantic = { level = "warn", priority = -1 }',
+          'dbg_macro = "deny"',
+          'expect_used = "deny"',
+          'todo = "deny"',
+          'unimplemented = "deny"',
+          'unwrap_used = "deny"',
+          'cognitive_complexity = "warn"',
+          'undocumented_unsafe_blocks = "warn"',
+          "# 座標軸の対称的な変数名を許容",
+          'similar_names = "allow"',
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const resOk = verifyRepository({ dir });
+      expect(resOk.violations).toEqual([]);
+    });
+  });
+
+  test("セキュリティ境界 (Tauri CSP / Private Updater / CI / Wrangler / Public リンク / 機密混入) を検出する", async () => {
+    await withTempDir("ank-verify-sec-bound-", (dir) => {
+      const fakeGhToken = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          LICENSE: "Copyright (c) ANKRED. All Rights Reserved.\n",
+          "package.json": JSON.stringify({
+            name: "priv-tauri",
+            version: "1.0.0",
+            private: true,
+            license: "UNLICENSED",
+            dependencies: {
+              beercss: "^5.0.0",
+              "@tauri-apps/plugin-updater": "^2.0.0",
+            },
+          }),
+          "src-tauri/tauri.conf.json": JSON.stringify({
+            version: "1.0.0",
+            app: { security: { csp: "default-src * 'unsafe-eval'" } },
+            bundle: { createUpdaterArtifacts: true },
+            plugins: { updater: { pubkey: "abc" } },
+          }),
+          ".github/workflows/ci.yml": [
+            "jobs:",
+            "  verify:",
+            "    steps:",
+            "      - name: Inline",
+            '        run: bun -e "console.log(1)"',
+            "      - name: Release",
+            "        run: bunx @ankred/toolkit-dev@latest ci-release --draft",
+          ].join("\n"),
+          "cloudflare/wrangler.jsonc":
+            '// worker\n{ "name": "api", "main": "worker.ts" }\n',
+          ".env.production": "SECRET=1\n",
+          "src/core/leaked.ts": `export const t = "${fakeGhToken}";\n`,
+        }),
+      );
+
+      const res = verifyRepository({
+        dir,
+        skipRules: ["cargo-hygiene"],
+      });
+      const sec = res.violations.filter(
+        (v) => v.rule === "security-boundaries",
+      );
+      expect(sec.some((v) => v.message.includes("CSP"))).toBe(true);
+      expect(sec.some((v) => v.message.includes("plugins.updater"))).toBe(true);
+      expect(
+        sec.some((v) => v.message.includes("createUpdaterArtifacts")),
+      ).toBe(true);
+      expect(
+        sec.some((v) => v.message.includes("@tauri-apps/plugin-updater")),
+      ).toBe(true);
+      expect(sec.some((v) => v.message.includes("bun -e"))).toBe(true);
+      expect(
+        sec.some((v) => v.message.includes("@ankred/toolkit-dev@latest")),
+      ).toBe(true);
+      expect(sec.some((v) => v.message.includes("--require-private"))).toBe(
+        true,
+      );
+      expect(sec.some((v) => v.message.includes("workers_dev = false"))).toBe(
+        true,
+      );
+
+      const secrets = res.violations.filter((v) => v.rule === "secret-hygiene");
+      expect(secrets.some((v) => v.file === ".env.production")).toBe(true);
+      expect(secrets.some((v) => v.file === "src/core/leaked.ts")).toBe(true);
+    });
+
+    await withTempDir("ank-verify-pub-md-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "AGENTS.md":
+            "# AGENTS\n- [共通規約](../ankred-handler-one/README/agents.md)\n",
+        }),
+      );
+      const res = verifyRepository({ dir });
+      expect(
+        res.violations.some(
+          (v) => v.rule === "security-boundaries" && v.file === "AGENTS.md",
+        ),
+      ).toBe(true);
+    });
+  });
 });

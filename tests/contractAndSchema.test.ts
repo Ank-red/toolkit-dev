@@ -205,5 +205,7 @@ describe("schema: 外部依存ゼロの宣言的スキーマ・クランプ正�
     if (!extraKeyRes.ok) {
       expect(extraKeyRes.issues[0]?.field).toBe("unknownProp");
     }
+
+    expect(() => s.number({ min: 10, max: 5 })).toThrow(/min/);
   });
 });

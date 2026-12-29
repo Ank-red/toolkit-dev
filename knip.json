@@ -3,6 +3,7 @@
   "entry": [
     "src/contract.ts",
     "src/crypto.ts",
+    "src/markdown.ts",
     "src/readme.ts",
     "src/sanitizeCss.ts",
     "src/schema.ts",

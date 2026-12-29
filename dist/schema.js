@@ -468,6 +468,15 @@ function clampNumberValue(input, options) {
   return options.integer ? Math.round(value) : value;
 }
 function numberSchema(options = {}) {
+  if (
+    options.min !== undefined &&
+    options.max !== undefined &&
+    options.min > options.max
+  ) {
+    throw new Error(
+      `numberSchema の範囲指定が不正です: min (${options.min}) は max (${options.max}) 以下にしてください。`,
+    );
+  }
   return createSchema((input, ctx) => {
     const target = formatTargetLabel(options.label, ctx);
     if (typeof input !== "number" || !Number.isFinite(input)) {
@@ -633,7 +642,6 @@ function recordSchema(valueSchema, options = {}) {
     }
     const out = {};
     for (const [key, rawVal] of entries) {
-      if (FORBIDDEN_OBJECT_KEYS.has(key)) continue;
       const res = valueSchema.parse(rawVal, {
         layer: ctx.layer,
         domain: ctx.domain,

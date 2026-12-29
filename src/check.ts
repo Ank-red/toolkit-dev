@@ -19,8 +19,8 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
-  EXCLUDED_ARCHITECTURE_DIRS,
   generateArchitectureMarkdown,
+  isExcludedScanDir,
 } from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
@@ -151,7 +151,7 @@ function hasLintableJsTsFiles(rootDir: string, currentDir = rootDir): boolean {
     return false;
   }
   for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
-    if (EXCLUDED_ARCHITECTURE_DIRS.has(entry.name)) continue;
+    if (isExcludedScanDir(entry.name)) continue;
     const abs = path.join(currentDir, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {
@@ -320,20 +320,33 @@ function runRustVerification(
   }
 }
 
+function resolveExportsSyncScript(rootDir: string): string | null {
+  if (existsSync(path.join(rootDir, "src", "buildExports.ts"))) {
+    return "./src/buildExports.ts";
+  }
+  const scriptsBuildPath = path.join(rootDir, "scripts", "buildExports.ts");
+  if (
+    existsSync(scriptsBuildPath) &&
+    readFileSync(scriptsBuildPath, "utf8").includes("--check")
+  ) {
+    return "./scripts/buildExports.ts";
+  }
+  return null;
+}
+
 function runExportsSyncIfPresent(ctx: StepExecutionContext): void {
   const { runner, rootDir, pkg, executedSteps } = ctx;
-  if (
-    getPackageScript(pkg, "build:exports") &&
-    existsSync(path.join(rootDir, "src", "buildExports.ts"))
-  ) {
-    executedSteps.push("exports-sync");
-    executeStepCommand(runner, rootDir, "exports-sync", [
-      "bun",
-      "run",
-      "./src/buildExports.ts",
-      "--check",
-    ]);
-  }
+  if (!getPackageScript(pkg, "build:exports")) return;
+  const scriptRel = resolveExportsSyncScript(rootDir);
+  if (!scriptRel) return;
+
+  executedSteps.push("exports-sync");
+  executeStepCommand(runner, rootDir, "exports-sync", [
+    "bun",
+    "run",
+    scriptRel,
+    "--check",
+  ]);
 }
 
 function runRepositoryHygieneVerify(
@@ -536,7 +549,7 @@ export function runCheckCli(argv: string[]): void {
     console.log(
       [
         "使い方:",
-        "  ank-check [dir] [--dir <path>] [--skip-lint] [--skip-knip] [--skip-verify] [--skip-format] [--skip-rust] [--skip-architecture]",
+        "  ank-check [dir] [--dir <path>] [--skip-lint] [--skip-knip] [--skip-verify] [--skip-format] [--skip-sort] [--skip-rust] [--skip-architecture]",
         "",
         "対象リポジトリの技術スタックを自動判定し、読み取り専用の統合検証ゲートを一括実行します。",
       ].join("\n"),
@@ -585,7 +598,7 @@ export function runFmtCli(argv: string[]): void {
     console.log(
       [
         "使い方:",
-        "  ank-fmt [dir] [--dir <path>] [--skip-exports] [--skip-architecture] [--skip-rust]",
+        "  ank-fmt [dir] [--dir <path>] [--skip-exports] [--skip-sort] [--skip-architecture] [--skip-rust]",
         "",
         "対象リポジトリの公開成果物同期・コード整形・ARCHITECTURE.md 更新を一括実行します。",
       ].join("\n"),

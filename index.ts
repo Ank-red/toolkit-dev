@@ -1,6 +1,7 @@
 export {
   EXCLUDED_ARCHITECTURE_DIRS,
   generateArchitectureMarkdown,
+  isExcludedScanDir,
   MAX_MERMAID_MODULE_NODES,
   MAX_RECOMMENDED_FILE_LINES,
   runArchitectureCli,
@@ -46,6 +47,7 @@ export {
   type RunFmtResult,
 } from "./src/check.ts";
 export {
+  assertNoPrimeBranchDependencies,
   assertStableVersion,
   isCratesVersionPublished,
   isNpmVersionPublished,
@@ -60,7 +62,9 @@ export {
   type RegistryFetcher,
 } from "./src/ciRelease.ts";
 export {
+  hasHelpFlag,
   parseCliArgs,
+  parseNonNegativeIntegerOption,
   parseNonNegativeNumberOption,
   type CliArgSpec,
   type ParsedCliArgs,
@@ -77,12 +81,14 @@ export {
   type VerifyConfig,
 } from "./src/config.ts";
 export {
+  compareAscii,
   normalizeKnipObject,
   normalizeTsconfigObject,
   sortCargoTomlContent,
   sortKnipJsonContent,
   sortRepositoryConfigs,
   sortTsconfigJsonContent,
+  stripJsonCommentsAndTrailingCommas,
   type SortRepositoryConfigsOptions,
   type SortRepositoryConfigsResult,
 } from "./src/configSort.ts";
@@ -121,13 +127,21 @@ export {
 } from "./src/contract.ts";
 export {
   buildMarkdownFence,
+  containsPrivateKeyMaterial,
   DEFAULT_EXT_LANG_MAP,
   DEFAULT_EXTRA_IGNORE,
   DEFAULT_IGNORE_BASENAMES,
   filterTargetFiles,
+  findSecretMaterialReason,
+  FORBIDDEN_SECRET_BASENAMES,
+  FORBIDDEN_SECRET_DIRS,
+  FORBIDDEN_SECRET_EXTENSIONS,
   generateContextMarkdown,
   isForbiddenSecretPath,
+  isSafeRegularRepoFile,
+  PRIVATE_KEY_MATERIAL_PATTERN,
   runContextCli,
+  SECRET_TOKEN_PATTERNS,
   type GenerateContextOptions,
   type GenerateContextResult,
 } from "./src/context.ts";
@@ -153,6 +167,7 @@ export {
   type VerifyPackageJsonFilesOptions,
   type VerifyPackageJsonFilesResult,
 } from "./src/packageVerify.ts";
+export { escapeHtml } from "./src/markdown.ts";
 export {
   loadAndRenderAppReadme,
   renderSafeReadmeMarkdown,
@@ -164,12 +179,16 @@ export {
   type SanitizeReadmeUrlOptions,
 } from "./src/readme.ts";
 export {
+  assertAllowedReleaseBranch,
   assertConsistentVersions,
   buildPostBumpSteps,
   buildPreflightSteps,
   captureFileSnapshots,
   computeNextVersion,
+  DEFAULT_ALLOWED_RELEASE_BRANCHES,
   detectVersionTargets,
+  isAllowedReleaseBranch,
+  parseLtsBranchMajor,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
@@ -185,8 +204,10 @@ export {
   type ParsedVersion,
   type PostBumpStep,
   type PreflightStep,
+  type ReleaseBranchInfo,
   type ReleaseOptions,
 } from "./src/release.ts";
+export { findPrimeBranchDependencies } from "./src/versionFiles.ts";
 export {
   AES_GCM_IV_LENGTH,
   base64ToBytes,
@@ -306,12 +327,15 @@ export {
   ANKRED_LIGHTNINGCSS_TARGETS,
   ankredCssPlugin,
   appHtmlPlaceholdersPlugin,
+  beerCssFontSanitizerPlugin,
   createAppDefines,
   createStandardCssConfig,
   encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
+  normalizeRepositoryUrl,
   readmeAssetsPlugin,
+  sanitizeBeerCssFonts,
   type AppHtmlPlaceholdersOptions,
   type AppMeta,
   type CreateAppDefinesOptions,

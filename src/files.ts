@@ -11,7 +11,7 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { EXCLUDED_ARCHITECTURE_DIRS } from "./architecture.ts";
+import { isExcludedScanDir } from "./architecture.ts";
 import { cleanDocLine } from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { isForbiddenSecretPath } from "./context.ts";
@@ -91,7 +91,7 @@ function walkSafeFiles(
     (a, b) => a.name.localeCompare(b.name),
   );
   for (const entry of entries) {
-    if (EXCLUDED_ARCHITECTURE_DIRS.has(entry.name)) continue;
+    if (isExcludedScanDir(entry.name)) continue;
     const absPath = path.join(currentDir, entry.name);
     if (entry.isSymbolicLink()) continue;
     if (entry.isDirectory()) {

@@ -30,6 +30,8 @@ export interface RenderReadmeOptions {
   imageBaseUrl?: string;
   /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
   linkBaseUrl?: string;
+  /** 出力 HTML の最小見出しレベル（例: `2` を指定すると `#` → `<h2>` へシフトする、既定: `1`） */
+  minHeadingLevel?: 1 | 2 | 3 | 4;
 }
 
 /** `loadAndRenderAppReadme` のオプション */
@@ -48,8 +50,9 @@ export interface SanitizeReadmeUrlOptions {
   imageBaseUrl?: string;
 }
 
-/** 制御文字検出パターン */
-export const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+/** 制御文字判定用のステートレスパターン */
+export const HAS_CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
 const FORBIDDEN_SCHEME_RE = /^(?:javascript|vbscript|data|file|blob):/i;
 const MAX_INLINE_DEPTH = 8;
 
@@ -78,12 +81,10 @@ function hasUnsafeRelativeSegment(rawPath: string): boolean {
       decoded === ".." ||
       decoded.includes("/") ||
       decoded.includes("\\") ||
-      CONTROL_CHARS_RE.test(decoded)
+      HAS_CONTROL_CHAR_RE.test(decoded)
     ) {
-      CONTROL_CHARS_RE.lastIndex = 0;
       return true;
     }
-    CONTROL_CHARS_RE.lastIndex = 0;
   }
   return false;
 }

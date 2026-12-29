@@ -23,21 +23,25 @@ import type { ReleaseConfig } from "./config.ts";
 import { captureFileSnapshots, restoreFileSnapshots } from "./fileSnapshot.ts";
 import type { FileSnapshot } from "./fileSnapshot.ts";
 import {
+  assertAllowedReleaseBranch,
   createAnnotatedTag,
+  DEFAULT_ALLOWED_RELEASE_BRANCHES,
   ensureAttachedBranch,
   ensureCleanWorkingTree,
   ensureNoLocalTag,
   ensureNoRemoteTag,
   formatBumpCompletionMessages,
+  isAllowedReleaseBranch,
   isGitTracked,
   listDirtyWorkingTreePaths,
   normalizePosixPath,
+  parseLtsBranchMajor,
   pushHead,
   pushHeadAndTagAtomically,
-  readCurrentBranchOrNull,
   runCmd,
   unstageFilesQuietly,
 } from "./releaseGit.ts";
+import type { ReleaseBranchInfo } from "./releaseGit.ts";
 import {
   assertValidPreTag,
   computeNextVersion,
@@ -47,6 +51,7 @@ import {
 import type { BumpCommand, ParsedVersion } from "./semver.ts";
 import {
   assertConsistentVersions,
+  assertNoPrimeBranchDependencies,
   detectVersionTargets,
   readCargoPackageField,
   readCurrentVersion,
@@ -57,10 +62,14 @@ import {
 import type { DetectedVersionTargets } from "./versionFiles.ts";
 
 export {
+  assertAllowedReleaseBranch,
   assertConsistentVersions,
   captureFileSnapshots,
   computeNextVersion,
+  DEFAULT_ALLOWED_RELEASE_BRANCHES,
   detectVersionTargets,
+  isAllowedReleaseBranch,
+  parseLtsBranchMajor,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
@@ -73,6 +82,7 @@ export type {
   DetectedVersionTargets,
   FileSnapshot,
   ParsedVersion,
+  ReleaseBranchInfo,
 };
 
 /** リリース実行オプション */
@@ -412,20 +422,29 @@ function verifyBranchAndRunPreflight(params: {
   options: ReleaseOptions;
   targets: DetectedVersionTargets;
   config: ReleaseConfig | undefined;
+  currentVersion: string;
+  nextVersion: string;
 }): string {
-  const { cwd, options, targets, config } = params;
-  let branch: string;
+  const { cwd, options, targets, config, currentVersion, nextVersion } = params;
   if (!options.dryRun) {
     ensureCleanWorkingTree(cwd);
-    branch = ensureAttachedBranch(cwd);
-  } else if (options.command === "release") {
-    branch = ensureAttachedBranch(cwd);
-  } else {
-    branch = readCurrentBranchOrNull(cwd) ?? "(detached)";
   }
+  const branch = ensureAttachedBranch(cwd);
+  assertAllowedReleaseBranch({
+    branch,
+    versions:
+      currentVersion === nextVersion
+        ? [currentVersion]
+        : [currentVersion, nextVersion],
+    allowedBranches: config?.allowedBranches,
+  });
 
   if (options.command === "release") {
     assertConsistentVersions(targets);
+  }
+
+  if (parseSemver(nextVersion).preTag === null) {
+    assertNoPrimeBranchDependencies(cwd);
   }
 
   if (options.dryRun) {
@@ -557,6 +576,8 @@ export function runRelease(options: ReleaseOptions): void {
     options,
     targets,
     config,
+    currentVersion,
+    nextVersion,
   });
 
   if (options.command === "release") {

@@ -145,6 +145,11 @@ export function buildBunLintConfig(
     complexity: ["error", { max: maxComplexity }],
     "import/first": "error",
     "import/no-duplicates": "error",
+    "import/extensions": [
+      "error",
+      "ignorePackages",
+      { checkTypeImports: true },
+    ],
     "typescript/max-params": ["error", { max: maxParams }],
     "typescript/no-explicit-any": "error",
     "typescript/no-unnecessary-type-assertion": "error",

@@ -18,6 +18,8 @@ export interface RenderReadmeOptions {
   imageBaseUrl?: string;
   /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
   linkBaseUrl?: string;
+  /** 出力 HTML の最小見出しレベル（例: `2` を指定すると `#` → `<h2>` へシフトする、既定: `1`） */
+  minHeadingLevel?: 1 | 2 | 3 | 4;
 }
 
 /** `loadAndRenderAppReadme` のオプション */

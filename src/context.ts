@@ -98,7 +98,7 @@ export interface GenerateContextResult {
 }
 
 /** 機密ファイル拡張子（無条件除外） */
-const FORBIDDEN_SECRET_EXTENSIONS = new Set([
+export const FORBIDDEN_SECRET_EXTENSIONS: ReadonlySet<string> = new Set([
   ".pem",
   ".key",
   ".p12",
@@ -112,7 +112,7 @@ const FORBIDDEN_SECRET_EXTENSIONS = new Set([
 ]);
 
 /** 機密・保護ディレクトリ名（セグメント単位で無条件除外） */
-const FORBIDDEN_SECRET_DIRS = new Set([
+export const FORBIDDEN_SECRET_DIRS: ReadonlySet<string> = new Set([
   ".git",
   ".worktrees",
   ".wrangler",
@@ -122,7 +122,7 @@ const FORBIDDEN_SECRET_DIRS = new Set([
 ]);
 
 /** 機密ファイル名（無条件除外） */
-const FORBIDDEN_SECRET_BASENAMES = new Set([
+export const FORBIDDEN_SECRET_BASENAMES: ReadonlySet<string> = new Set([
   ".envrc",
   ".npmrc",
   ".pypirc",
@@ -133,68 +133,142 @@ const FORBIDDEN_SECRET_BASENAMES = new Set([
   "id_dsa",
 ]);
 
-/** 本文読込時に自動スキップする秘密鍵ヘッダパターン */
-const SECRET_CONTENT_PATTERNS: readonly RegExp[] = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/,
-  /AGE-SECRET-KEY-1[0-9A-Z]{50,}/,
+/** PEM / OpenSSH / age 等の秘密鍵マテリアル検出パターン */
+export const PRIVATE_KEY_MATERIAL_PATTERN =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AGE-SECRET-KEY-1[0-9A-Z]{50,}/;
+
+/** 外部送信・リポジトリ混入を遮断すべき秘密トークン・認証情報の検出パターン一覧 */
+export const SECRET_TOKEN_PATTERNS: ReadonlyArray<{
+  readonly label: string;
+  readonly pattern: RegExp;
+}> = [
+  {
+    label: "秘密鍵ヘッダまたは age 秘密鍵",
+    pattern: PRIVATE_KEY_MATERIAL_PATTERN,
+  },
+  {
+    label: "age 秘密鍵プレフィックス (AGE-SECRET-KEY-)",
+    pattern: /\bAGE-SECRET-KEY-1[0-9A-Za-z]{8,}/,
+  },
+  {
+    label: "GitHub パーソナルアクセストークン (ghp_)",
+    pattern: /\bghp_[A-Za-z0-9_]{8,}/,
+  },
+  {
+    label: "GitHub OAuth トークン (gho_)",
+    pattern: /\bgho_[A-Za-z0-9_]{8,}/,
+  },
+  {
+    label: "GitHub Fine-grained トークン (github_pat_)",
+    pattern: /\bgithub_pat_[A-Za-z0-9_]{8,}/,
+  },
+  {
+    label: "Slack Bot トークン (xoxb-)",
+    pattern: /\bxoxb-[0-9A-Za-z]{4,}-[0-9A-Za-z-]+/,
+  },
+  {
+    label: "Discord Webhook URL",
+    pattern:
+      /https?:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/webhooks\/[0-9]+\/[A-Za-z0-9_-]+/i,
+  },
 ];
 
-function containsSecretContent(content: string): boolean {
-  return SECRET_CONTENT_PATTERNS.some((pattern) => pattern.test(content));
+/** 文字列内に PEM / OpenSSH 形式秘密鍵ヘッダや age 秘密鍵が含まれるか判定する */
+export function containsPrivateKeyMaterial(content: string): boolean {
+  return PRIVATE_KEY_MATERIAL_PATTERN.test(content);
 }
+
+/** テキスト内に秘密鍵・認証トークン・追加指定の秘密値が含まれていれば、秘密値を含まない検出理由を返す */
+export function findSecretMaterialReason(
+  content: string,
+  extraSecrets: readonly string[] = [],
+): string | null {
+  for (const rule of SECRET_TOKEN_PATTERNS) {
+    if (rule.pattern.test(content)) {
+      return rule.label;
+    }
+  }
+  for (const secret of extraSecrets) {
+    const trimmed = secret.trim();
+    if (trimmed.length >= 6 && content.includes(trimmed)) {
+      return "設定済みの秘密値（Webhook URL またはトークン本体）";
+    }
+  }
+  return null;
+}
+
+/** 対象パスがシンボリックリンク・ジャンクションを介さないリポジトリ配下の通常ファイルであることを検証する */
+export function isSafeRegularRepoFile(
+  repoRoot: string,
+  relPath: string,
+): boolean {
+  if (!repoRoot || !relPath || path.isAbsolute(relPath)) {
+    return false;
+  }
+  const normalized = relPath.replace(/\\/g, "/").replace(/^\.\//, "");
+  if (!normalized) return false;
+
+  const segments = normalized.split("/");
+  try {
+    const absRoot = path.resolve(repoRoot);
+    const rootStat = lstatSync(absRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      return false;
+    }
+
+    let current = absRoot;
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i];
+      if (!seg || seg === "." || seg === "..") return false;
+      current = path.join(current, seg);
+      const st = lstatSync(current);
+      if (st.isSymbolicLink()) return false;
+      const isLast = i === segments.length - 1;
+      if (isLast ? !st.isFile() : !st.isDirectory()) return false;
+    }
+
+    const realRoot = realpathSync(absRoot);
+    const realTarget = realpathSync(current);
+    const relToRealRoot = path.relative(realRoot, realTarget);
+    return !isOutsideRootPath(relToRealRoot);
+  } catch {
+    return false;
+  }
+}
+
+const ENV_OR_VARS_SECRET_RE =
+  /^(?:\.env(?:\..+)?|.*\.env(?:\..+)?|\.dev\.vars(?:\..+)?)$/;
+const ENV_TEMPLATE_SUFFIX_RE = /\.(?:example|sample|template)$/;
 
 /** 機密ファイル（`.env` / `.dev.vars` / 秘密鍵 / 機密ディレクトリ等）に該当するか判定する */
 export function isForbiddenSecretPath(filePath: string): boolean {
-  const normalized = filePath.replace(/\\/g, "/");
-  const segments = normalized
+  const segments = filePath
+    .replace(/\\/g, "/")
     .split("/")
     .filter((seg) => seg.length > 0 && seg !== ".");
   if (segments.length === 0) return true;
 
-  // ディレクトリセグメント検査
-  for (let i = 0; i < segments.length - 1; i++) {
-    const dirSeg = (segments[i] ?? "").toLowerCase();
-    if (FORBIDDEN_SECRET_DIRS.has(dirSeg)) {
-      return true;
-    }
+  if (
+    segments
+      .slice(0, -1)
+      .some((seg) => FORBIDDEN_SECRET_DIRS.has(seg.toLowerCase()))
+  ) {
+    return true;
   }
 
   const base = (segments[segments.length - 1] ?? "").toLowerCase();
   if (!base) return true;
 
-  const isExampleOrSample =
-    base.endsWith(".example") || base.endsWith(".sample");
-
-  if (
-    (base === ".env" ||
-      base.startsWith(".env.") ||
-      base.endsWith(".env") ||
-      base.includes(".env.")) &&
-    !isExampleOrSample
-  ) {
+  if (ENV_OR_VARS_SECRET_RE.test(base) && !ENV_TEMPLATE_SUFFIX_RE.test(base)) {
     return true;
   }
 
-  if (
-    (base === ".dev.vars" || base.startsWith(".dev.vars.")) &&
-    !isExampleOrSample
-  ) {
-    return true;
-  }
-
-  if (FORBIDDEN_SECRET_BASENAMES.has(base)) {
-    return true;
-  }
-
-  if (FORBIDDEN_SECRET_EXTENSIONS.has(path.extname(base))) {
-    return true;
-  }
-
-  if (base.includes("secret") || base.includes("credential")) {
-    return true;
-  }
-
-  return false;
+  return (
+    FORBIDDEN_SECRET_BASENAMES.has(base) ||
+    FORBIDDEN_SECRET_EXTENSIONS.has(path.extname(base)) ||
+    base.includes("secret") ||
+    base.includes("credential")
+  );
 }
 
 function matchesIgnorePattern(filePath: string, rawPattern: string): boolean {
@@ -320,7 +394,7 @@ function readSafeContextSection(params: {
     console.warn(`⚠️ スキップ (バイナリコンテンツ検出): ${relPath}`);
     return { kind: "skip", recordSkip: true };
   }
-  if (containsSecretContent(content)) {
+  if (containsPrivateKeyMaterial(content)) {
     console.warn(`⚠️ スキップ (秘密鍵コンテンツ検出): ${relPath}`);
     return { kind: "skip", recordSkip: true };
   }
