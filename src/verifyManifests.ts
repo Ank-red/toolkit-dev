@@ -755,7 +755,9 @@ function checkWorkflowFilesBoundaries(
       const blocks = content.split(/\n\s*-\s+name:/);
       for (const block of blocks) {
         if (
-          /\bci-release\b/.test(block) &&
+          /\b(?:toolkit-dev(?:@[^\s"']+)?|ank-dev)\s+ci-release\b|\bank-ci-release\b/.test(
+            block,
+          ) &&
           !/--publish-crates-only\b/.test(block) &&
           !/--require-private\b/.test(block)
         ) {
