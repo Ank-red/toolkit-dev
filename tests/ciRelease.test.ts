@@ -679,10 +679,262 @@ describe("runCiRelease — プレリリース隔離・冪等性・公開フロ�
         cwd: preDir,
         dryRun: true,
         deployTarget: "production",
-        env: { GITHUB_EVENT_NAME: "workflow_dispatch" },
+        env: {
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_REF: "refs/heads/prime",
+        },
         runCommand: noopRunner,
         generateNotes: () => "Release v1.0.0-pre.1",
       }),
     ).rejects.toThrow(/プレリリース版.*公開できません/);
+  });
+
+  test("develop ブランチや未設定 GITHUB_REF・refs/pull からの ci-release 発火は Fail-Closed で拒否する", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "@ankred/sample",
+        version: "1.0.1",
+        private: false,
+      }),
+    });
+    const noopRunner: CommandRunner = () => ({
+      exitCode: 0,
+      stdout: "",
+      stderr: "",
+    });
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/develop" },
+        runCommand: noopRunner,
+      }),
+    ).rejects.toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        env: {
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_REF: "refs/heads/develop",
+        },
+        runCommand: noopRunner,
+      }),
+    ).rejects.toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        env: { GITHUB_EVENT_NAME: "workflow_dispatch" },
+        runCommand: noopRunner,
+      }),
+    ).rejects.toThrow(/GITHUB_REF が未設定/);
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        env: {
+          GITHUB_EVENT_NAME: "pull_request",
+          GITHUB_REF: "refs/pull/42/merge",
+        },
+        runCommand: noopRunner,
+      }),
+    ).rejects.toThrow(/リリース処理を実行できない Git 参照/);
+
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        finalize: true,
+        releaseId: "12345",
+        tag: "v1.0.1",
+        dryRun: true,
+        env: {
+          GITHUB_EVENT_NAME: "workflow_dispatch",
+          GITHUB_REF: "refs/heads/develop",
+          GITHUB_REPOSITORY: "Ank-red/sample",
+        },
+        runCommand: noopRunner,
+      }),
+    ).rejects.toThrow(/ブランチ "develop" ではリリース処理を実行できません/);
+  });
+
+  test("lts/v1 ブランチ push ではタグ作成・--latest=false・npm --tag lts-v1・deployTarget=none を適用し、メジャー不一致や production 指定は拒否する", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "@ankred/lts-pkg",
+        version: "1.4.2",
+        private: false,
+      }),
+    });
+    const outputFile = path.join(dir, "lts-output.txt");
+    const calls: string[][] = [];
+    const runner: CommandRunner = (cmd) => {
+      calls.push(cmd);
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        return { exitCode: 1, stdout: "", stderr: "" };
+      }
+      if (cmd[0] === "gh" && cmd[1] === "release" && cmd[2] === "view") {
+        return { exitCode: 1, stdout: "", stderr: "not found" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+    const fetcher: RegistryFetcher = async () => ({
+      status: 200,
+      json: async () => ({ versions: { "1.4.1": {} } }),
+    });
+
+    const res = await runCiRelease({
+      cwd: dir,
+      npm: true,
+      outputPath: outputFile,
+      env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/lts/v1" },
+      runCommand: runner,
+      fetchRegistry: fetcher,
+      generateNotes: () => "### 修正\n- LTS 向け重大修正",
+    });
+
+    expect(res.skipped).toBe(false);
+    expect(res.tagName).toBe("v1.4.2");
+    expect(res.isPrerelease).toBe(false);
+    expect(res.isLts).toBe(true);
+    expect(res.tagCreated).toBe(true);
+    expect(res.deployTarget).toBe("none");
+    expect(res.npmPublished).toBe(true);
+
+    const createCall = calls.find(
+      (c) => c[0] === "gh" && c[1] === "release" && c[2] === "create",
+    );
+    expect(createCall).toBeDefined();
+    expect(createCall).toContain("--latest=false");
+    expect(calls).toContainEqual([
+      "npm",
+      "publish",
+      "--access",
+      "public",
+      "--tag",
+      "lts-v1",
+    ]);
+    expect(readFileSync(outputFile, "utf8")).toContain("is_lts=true");
+    expect(readFileSync(outputFile, "utf8")).toContain("deploy_target=none");
+
+    // LTS ブランチでの production 配備強制指定は拒否
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        deployTarget: "production",
+        env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/lts/v1" },
+        runCommand: runner,
+        generateNotes: () => "LTS",
+      }),
+    ).rejects.toThrow(
+      /LTS ブランチからは本番環境 \(production\) へ配備できません/,
+    );
+
+    // メジャー番号不一致（lts/v2 に 1.4.2）は拒否
+    await expect(
+      runCiRelease({
+        cwd: dir,
+        dryRun: true,
+        env: { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/lts/v2" },
+        runCommand: runner,
+      }),
+    ).rejects.toThrow(
+      /LTS ブランチ "lts\/v2" ではメジャーバージョン 2\.x\.x のみ/,
+    );
+  });
+
+  test("lts/v1 ブランチでの --draft と --finalize は make_latest=false を指定して現行 Latest を上書きしない", async () => {
+    const dir = createTempProject({
+      "package.json": JSON.stringify({
+        name: "machirun-driver",
+        version: "1.9.1",
+        private: true,
+      }),
+    });
+    const calls: string[][] = [];
+    let draftPayload = "";
+
+    const runner: CommandRunner = (cmd) => {
+      calls.push(cmd);
+      if (cmd[0] === "git" && cmd[1] === "rev-parse") {
+        return { exitCode: 1, stdout: "", stderr: "" };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] === "/repos/Ank-red/machirun-driver/releases"
+      ) {
+        return { exitCode: 0, stdout: "[]", stderr: "" };
+      }
+      if (
+        cmd[0] === "gh" &&
+        cmd[1] === "api" &&
+        cmd[2] === "-X" &&
+        cmd[3] === "POST"
+      ) {
+        const inputIdx = cmd.indexOf("--input");
+        const inputPath = inputIdx >= 0 ? cmd[inputIdx + 1] : undefined;
+        if (inputPath) {
+          draftPayload = readFileSync(inputPath, "utf8");
+        }
+        return { exitCode: 0, stdout: "777001\n", stderr: "" };
+      }
+      return { exitCode: 0, stdout: "", stderr: "" };
+    };
+
+    const draftRes = await runCiRelease({
+      cwd: dir,
+      draft: true,
+      env: {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/lts/v1",
+        GITHUB_REPOSITORY: "Ank-red/machirun-driver",
+      },
+      runCommand: runner,
+      generateNotes: () => "### 修正\n- LTS パッチ",
+    });
+
+    expect(draftRes.isLts).toBe(true);
+    expect(draftRes.deployTarget).toBe("none");
+    expect(JSON.parse(draftPayload)).toMatchObject({
+      tag_name: "v1.9.1",
+      draft: true,
+      prerelease: false,
+      make_latest: "false",
+    });
+
+    const finalRes = await runCiRelease({
+      cwd: dir,
+      finalize: true,
+      releaseId: "777001",
+      tag: "v1.9.1",
+      env: {
+        GITHUB_EVENT_NAME: "push",
+        GITHUB_REF: "refs/heads/lts/v1",
+        GITHUB_REPOSITORY: "Ank-red/machirun-driver",
+      },
+      runCommand: runner,
+    });
+
+    expect(finalRes.isLts).toBe(true);
+    expect(finalRes.deployTarget).toBe("none");
+    expect(calls).toContainEqual([
+      "gh",
+      "api",
+      "-X",
+      "PATCH",
+      "/repos/Ank-red/machirun-driver/releases/777001",
+      "-F",
+      "draft=false",
+      "-F",
+      "prerelease=false",
+      "-f",
+      "make_latest=false",
+    ]);
   });
 });

@@ -5,6 +5,26 @@
  * コミット・注釈付きタグの原子的送信、運用実態に沿った完了案内生成を担う。
  */
 
+import { parseSemver } from "./semver.ts";
+
+/** リリース処理を許可する既定ブランチ一覧（`prime` および `lts/v<MAJOR>`） */
+export const DEFAULT_ALLOWED_RELEASE_BRANCHES: readonly string[] = [
+  "prime",
+  "lts/v*",
+];
+
+const LTS_BRANCH_RE = /^lts\/v(0|[1-9]\d*)$/;
+
+/** リリース元ブランチの種別解析結果 */
+export interface ReleaseBranchInfo {
+  /** 検証対象のブランチ名 */
+  branch: string;
+  /** `lts/v<MAJOR>` ブランチか */
+  isLts: boolean;
+  /** `lts/v<MAJOR>` のメジャー番号（非 LTS は `null`） */
+  ltsMajor: number | null;
+}
+
 /** 外部コマンド実行オプション */
 export interface ReleaseCmdOptions {
   /** 実行時カレントディレクトリ */
@@ -129,16 +149,71 @@ export function ensureAttachedBranch(cwd: string): string {
   return branch;
 }
 
-/** 現在のブランチ名を取得する（detached HEAD 等で取得できない場合は `null` を返す） */
-export function readCurrentBranchOrNull(cwd: string): string | null {
-  const proc = Bun.spawnSync(["git", "symbolic-ref", "--short", "-q", "HEAD"], {
-    cwd,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  if (proc.exitCode !== 0) return null;
-  const branch = new TextDecoder().decode(proc.stdout).trim();
-  return branch || null;
+/** ブランチ名が `lts/v<MAJOR>` 形式か解析し、該当時はメジャー番号を返す */
+export function parseLtsBranchMajor(branch: string): number | null {
+  const match = LTS_BRANCH_RE.exec(branch.trim());
+  return match ? Number(match[1]) : null;
+}
+
+/** 指定ブランチがリリース許可一覧に一致するか判定する */
+export function isAllowedReleaseBranch(
+  branch: string,
+  allowedBranches: readonly string[] = DEFAULT_ALLOWED_RELEASE_BRANCHES,
+): boolean {
+  const trimmed = branch.trim();
+  if (!trimmed) return false;
+  const effective =
+    allowedBranches.length > 0
+      ? allowedBranches
+      : DEFAULT_ALLOWED_RELEASE_BRANCHES;
+  for (const pattern of effective) {
+    const rule = pattern.trim();
+    if (!rule) continue;
+    if (rule === "lts/v*") {
+      if (parseLtsBranchMajor(trimmed) !== null) return true;
+      continue;
+    }
+    if (trimmed === rule) return true;
+  }
+  return false;
+}
+
+/** リリース許可ブランチおよび LTS メジャー番号整合を検証する */
+export function assertAllowedReleaseBranch(params: {
+  branch: string;
+  versions?: readonly string[];
+  allowedBranches?: readonly string[];
+}): ReleaseBranchInfo {
+  const branch = params.branch.trim();
+  const allowed =
+    params.allowedBranches && params.allowedBranches.length > 0
+      ? params.allowedBranches
+      : DEFAULT_ALLOWED_RELEASE_BRANCHES;
+
+  if (!isAllowedReleaseBranch(branch, allowed)) {
+    throw new Error(
+      `ブランチ "${branch || "(不明)"}" ではリリース処理を実行できません。許可ブランチ（${allowed.join(", ")}）へ切り替えてから実行してください。`,
+    );
+  }
+
+  const ltsMajor = parseLtsBranchMajor(branch);
+  if (ltsMajor !== null && params.versions) {
+    for (const rawVersion of params.versions) {
+      const normalized = rawVersion.trim().replace(/^v/, "");
+      const parsed = parseSemver(normalized);
+      if (parsed.major !== ltsMajor) {
+        throw new Error(
+          `LTS ブランチ "${branch}" ではメジャーバージョン ${ltsMajor}.x.x のみリリースできます（対象: v${normalized}）。`,
+        );
+      }
+    }
+  }
+
+  return {
+    branch,
+    isLts: ltsMajor !== null,
+    ltsMajor,
+  };
 }
 
 /** ローカルリポジトリに同名タグが存在しないことを検証する */
@@ -242,37 +317,49 @@ export function formatBumpCompletionMessages(
 ): string[] {
   const tag = `v${params.nextVersion}`;
   const isPrime = params.branch === "prime";
+  const isLts = parseLtsBranchMajor(params.branch) !== null;
+  const isReleaseBranch = isPrime || isLts;
 
   if (params.tagged) {
     if (!params.noPush) {
       return [
         `コミットと注釈付きタグ ${tag} を origin へ原子的に push しました。`,
-        isPrime
+        isReleaseBranch
           ? `完了！タグ ${tag} の公開ワークフロー（GitHub Actions）が開始されます。`
           : `完了！ブランチ ${params.branch} でタグ ${tag} を push しました。通常の統合 CI 運用では prime 反映時に ci-release が自動でタグ作成・公開するため、二重実行にご注意ください。`,
       ];
     }
     return [
       "--no-push 指定のため push をスキップしました。",
-      isPrime
+      isReleaseBranch
         ? `完了！ローカルにコミットと注釈付きタグ ${tag} を作成済みです。反映する場合は \`git push --atomic origin HEAD ${tag}\` を実行してください。`
         : `完了！ローカル（${params.branch}）にコミットと注釈付きタグ ${tag} を作成済みです。直接公開する場合は \`git push --atomic origin HEAD ${tag}\` を実行し、通常の統合 CI 運用ではタグを push せず PR を prime へマージして ci-release に任せてください。`,
     ];
   }
 
   if (!params.noPush) {
+    if (isLts) {
+      return [
+        "変更を origin へ push しました。",
+        `完了！LTS ブランチ ${params.branch} 反映時に統合 CI（ci-release）が現行 Latest を上書きせずに自動でタグ作成・公開します。手動の \`bun run release release\` は不要です。`,
+      ];
+    }
+    if (isPrime) {
+      return [
+        "変更を origin へ push しました。",
+        "完了！通常の統合 CI 運用では prime 反映時に ci-release が自動でタグ作成・公開するため、手動の `bun run release release` は不要です。統合 CI を導入していない場合のみ `bun run release release`（または `ank-release release`）を実行してください。",
+      ];
+    }
     return [
       "変更を origin へ push しました。",
-      isPrime
-        ? "完了！通常の統合 CI 運用では prime 反映時に ci-release が自動でタグ作成・公開するため、手動の `bun run release release` は不要です。統合 CI を導入していない場合のみ `bun run release release`（または `ank-release release`）を実行してください。"
-        : "完了！PR を prime へマージすると、通常の統合 CI 運用では ci-release が自動でタグ作成・公開するため、手動の `bun run release release` は不要です。統合 CI を導入していない場合のみ、マージ後に `bun run release release`（または `ank-release release`）を実行してください。",
+      "完了！PR を prime へマージすると、通常の統合 CI 運用では ci-release が自動でタグ作成・公開するため、手動の `bun run release release` は不要です。統合 CI を導入していない場合のみ、マージ後に `bun run release release`（または `ank-release release`）を実行してください。",
     ];
   }
 
   return [
     "--no-push 指定のため push をスキップしました。",
-    isPrime
-      ? "完了！push 後、通常の統合 CI 運用では ci-release が自動でタグ作成・公開するため、手動の `bun run release release` は不要です。統合 CI を導入していない場合のみ `bun run release release`（または `ank-release release`）を実行してください。"
+    isReleaseBranch
+      ? `完了！${params.branch} へ push 後、通常の統合 CI 運用では ci-release が自動でタグ作成・公開するため、手動の \`bun run release release\` は不要です。統合 CI を導入していない場合のみ \`bun run release release\`（または \`ank-release release\`）を実行してください。`
       : `完了！ブランチ ${params.branch} を push して PR を prime へマージすると、通常の統合 CI 運用では ci-release が自動でタグ作成・公開するため、手動の \`bun run release release\` は不要です。統合 CI を導入していない場合のみ、マージ後に \`bun run release release\`（または \`ank-release release\`）を実行してください。`,
   ];
 }

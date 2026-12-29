@@ -15,6 +15,8 @@ export interface ReleaseConfig {
   defaultPreTag?: string;
   /** バージョン更新コミット時に自動生成・ステージングする CHANGELOG パス（`true` で `README/CHANGELOG.md`） */
   changelogFile?: string | boolean;
+  /** リリース処理を許可するブランチ名または `lts/v*` パターン一覧（既定: `["prime", "lts/v*"]`） */
+  allowedBranches?: string[];
 }
 
 /** AI コンテキスト出力 (`ank-context`) 向け設定 */

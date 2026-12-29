@@ -20,6 +20,8 @@ export interface RegistryPublishContext {
   targets: DetectedVersionTargets;
   /** 安定版として検証済みのバージョン文字列 */
   version: string;
+  /** LTS ブランチ公開時のメジャー番号（非 LTS は `null`） */
+  ltsMajor?: number | null;
   /** 外部コマンドを実行せずログ出力のみ行うか */
   dryRun: boolean;
   /** 外部コマンド実行関数 */
@@ -164,15 +166,26 @@ const npmPublisher: RegistryPublisher = {
       );
       return { published: false, shouldPublishExternally: false };
     }
+    const publishArgs =
+      ctx.ltsMajor != null
+        ? [
+            "npm",
+            "publish",
+            "--access",
+            "public",
+            "--tag",
+            `lts-v${ctx.ltsMajor}`,
+          ]
+        : ["npm", "publish", "--access", "public"];
     if (ctx.dryRun) {
       console.log(
-        `[ci-release][dry-run] npm publish --access public (${pkgMeta.name}@${stableVersion})`,
+        `[ci-release][dry-run] ${publishArgs.join(" ")} (${pkgMeta.name}@${stableVersion})`,
       );
       return { published: false, shouldPublishExternally: false };
     }
     runCheckedCommand(
       ctx.runner,
-      ["npm", "publish", "--access", "public"],
+      publishArgs,
       { cwd: ctx.cwd, env: ctx.env },
       `npm publish (${pkgMeta.name}@${stableVersion})`,
     );

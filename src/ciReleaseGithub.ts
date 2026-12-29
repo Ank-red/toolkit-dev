@@ -26,6 +26,8 @@ export interface ReleasePublishParams extends GithubActionContext {
   notesBody: string;
   /** プレリリース扱いとするか */
   isPrerelease: boolean;
+  /** LTS ブランチリリースとして現行 Latest を上書きしないか */
+  isLts?: boolean;
   /** 外部コマンドを実行せずログ出力のみ行うか */
   dryRun: boolean;
 }
@@ -50,6 +52,8 @@ export interface FinalizeReleaseParams extends GithubActionContext {
   tagName: string;
   /** プレリリース扱いとするか */
   isPrerelease: boolean;
+  /** LTS ブランチリリースとして現行 Latest を上書きしないか */
+  isLts?: boolean;
   /** `latest.json` の URL 書き換えを行うか */
   fixUpdaterJson: boolean;
   /** 外部コマンドを実行せずログ出力のみ行うか */
@@ -274,6 +278,9 @@ export function createOrUpdateDraftRelease(params: ReleasePublishParams): {
       draft: true,
       prerelease: params.isPrerelease,
     };
+    if (params.isLts) {
+      payload["make_latest"] = "false";
+    }
     const targetSha = (params.env["GITHUB_SHA"] ?? "").trim();
     if (targetSha.length > 0) {
       payload["target_commitish"] = targetSha;
@@ -347,24 +354,28 @@ export function finalizeDraftRelease(params: FinalizeReleaseParams): boolean {
 
   if (params.dryRun) {
     console.log(
-      `[ci-release][dry-run] gh api -X PATCH /repos/${repo}/releases/${releaseId} (draft=false, prerelease=${params.isPrerelease})`,
+      `[ci-release][dry-run] gh api -X PATCH /repos/${repo}/releases/${releaseId} (draft=false, prerelease=${params.isPrerelease}${params.isLts ? ", make_latest=false" : ""})`,
     );
     return false;
   }
 
+  const patchArgs = [
+    "gh",
+    "api",
+    "-X",
+    "PATCH",
+    `/repos/${repo}/releases/${releaseId}`,
+    "-F",
+    "draft=false",
+    "-F",
+    `prerelease=${params.isPrerelease}`,
+  ];
+  if (params.isLts) {
+    patchArgs.push("-f", "make_latest=false");
+  }
   runCheckedCommand(
     params.runner,
-    [
-      "gh",
-      "api",
-      "-X",
-      "PATCH",
-      `/repos/${repo}/releases/${releaseId}`,
-      "-F",
-      "draft=false",
-      "-F",
-      `prerelease=${params.isPrerelease}`,
-    ],
+    patchArgs,
     { cwd: params.cwd, env: params.env },
     `GitHub Draft Release 公開 (${params.tagName}, id=${releaseId})`,
   );
@@ -392,19 +403,23 @@ export function createOrEditRelease(params: ReleasePublishParams): boolean {
       env: params.env,
     });
     if (viewRes.exitCode === 0) {
+      const editArgs = [
+        "gh",
+        "release",
+        "edit",
+        params.tagName,
+        "--title",
+        params.releaseTitle,
+        "--notes-file",
+        notesPath,
+        params.isPrerelease ? "--prerelease" : "--prerelease=false",
+      ];
+      if (params.isLts) {
+        editArgs.push("--latest=false");
+      }
       runCheckedCommand(
         params.runner,
-        [
-          "gh",
-          "release",
-          "edit",
-          params.tagName,
-          "--title",
-          params.releaseTitle,
-          "--notes-file",
-          notesPath,
-          params.isPrerelease ? "--prerelease" : "--prerelease=false",
-        ],
+        editArgs,
         { cwd: params.cwd, env: params.env },
         `GitHub Release 更新 (${params.tagName})`,
       );
@@ -421,6 +436,9 @@ export function createOrEditRelease(params: ReleasePublishParams): boolean {
       ];
       if (params.isPrerelease) {
         createArgs.push("--prerelease");
+      }
+      if (params.isLts) {
+        createArgs.push("--latest=false");
       }
       runCheckedCommand(
         params.runner,

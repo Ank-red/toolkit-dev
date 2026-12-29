@@ -60,6 +60,7 @@ ANKRED の各リポジトリでは、AI コンテキストの出力は `ankred-h
   "toolkitDev": {
     "release": {
       "changelogFile": "README/CHANGELOG.md",
+      "allowedBranches": ["prime", "lts/v*"],
       "preflightBefore": [["bun", "run", "build:bridge"]]
     },
     "releaseNotes": {
@@ -177,9 +178,10 @@ cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェク
 
 - `--pre` は `major` / `minor` / `patch` の繰り上げ先を `-<識別子>.1` のプレリリースとして開始します（識別子は `--pre-tag` → 現在の識別子 → `pre` の順）。
 - `--tag` はバージョン更新コミット作成後に注釈付きタグも即時作成します。`--no-push` 未指定時は `git push --atomic origin HEAD vX` でコミットとタグを原子的に push します（`release` サブコマンドとの併用は不可）。
-- **通常の統合 CI 運用（1 回完結フロー）**: `bun run release pre --no-push` 等で作成した更新コミットを PR で `prime` へマージすると、`ci-release` が自動でタグ作成・GitHub Release 公開・レジストリ公開まで完了するため、手動の `bun run release release` は不要です。
+- **リリース実行ブランチ制限（既定: `prime` / `lts/v<MAJOR>`）**: `ank-release` と `ank-dev ci-release` の双方が許可ブランチ以外（`develop` や作業ブランチ等）での実行を機械的に拒否します。安定版・プレリリース版（`-pre.*`）とも `prime` 上で実行し、旧メジャー保守版のみ対象 `lts/v<MAJOR>` ブランチ（該当メジャー `<MAJOR>.x.x` のみ許可）で実行します（独自ブランチ構成は `toolkitDev.release.allowedBranches` で上書き可能）。
+- **通常の統合 CI 運用（1 回完結フロー）**: 日常変更を PR で `prime`（LTS は `lts/v<MAJOR>`）へマージした後、`prime` / `lts/v<MAJOR>` 上で `bun run release pre` や `bun run release patch` を実行・push すると、`ci-release` が自動でタグ作成・GitHub Release 公開・レジストリ公開まで完了するため、手動の `bun run release release` は不要です。
 - 統合 CI を導入していない場合や既存コミットへ後からタグ付けする場合のみ `bun run release release` を使用してください（push 時はコミットとタグを `--atomic` で送信）。
-- `package.json`・`src-tauri/tauri.conf.json`・`Cargo.toml`・`Cargo.lock`・`README/CHANGELOG.md` を一括で更新し、`Dev: バージョンを vX へ更新` コミットを作成します。PR 経由で進める場合は `--no-push` を付けます。
+- `package.json`・`src-tauri/tauri.conf.json`・`Cargo.toml`・`Cargo.lock`・`README/CHANGELOG.md` を一括で更新し、`Dev: バージョンを vX へ更新` コミットを作成します（確認のみ・ローカル留め置き時は `--no-push` を付けます）。
 
 ### リリースノートの範囲とノイズ除外
 
@@ -187,12 +189,13 @@ cargo update --manifest-path src-tauri/Cargo.toml   # Rust 併用プロジェク
 - プレリリースタグは直前のタグからの差分のみを掲載します。
 - `Dev:` などの内部向けプレフィックスと、`Init` / `Init:` / `Initial commit` / `Temp` / `WIP` 単体のコミットは掲載しません。
 
-### PR マージ連携の統合 CI・リリース・レジストリ公開（`ci-release`）
+### 統合 CI・リリース・レジストリ公開（`ci-release`）
 
-作業ブランチ上で `bun run release pre --no-push`（または安定版なら `bun run release patch --no-push` 等）を実行してバージョン更新コミットを作成し、Pull Request を `prime` へマージすると、統合ワークフロー（`.github/workflows/ci.yml`）が検証通過後に `ank-dev ci-release` を自動実行します。
+PR マージ後の `prime`（または LTS 保守版は `lts/v<MAJOR>`）ブランチ上で `bun run release pre`（安定版は `bun run release patch` 等）を実行・push すると、統合ワークフロー（`.github/workflows/ci.yml`）が検証通過後に `ank-dev ci-release` を自動実行します。
 
-- 未タグのバージョンを検知すると、注釈付きタグの作成・push・GitHub Release 公開までを一気通貫で完了します（既存タグ時はスキップ）。
-- **プレリリース隔離（4 層防御）**: `-pre.*` 等のプレリリース識別子を含むバージョンは、`--prerelease=false` を指定しても強制的に GitHub プレリリース扱いとなり、npm / crates.io への外部公開を無条件で遮断します（`prepublishOnly` の `assert-stable` ガードも二重に保護）。
+- 未タグのバージョンを検知すると、注釈付きタグの作成・push・GitHub Release 公開までを一気通貫で完了します（既存タグ時はスキップ、`develop` 等の非許可ブランチからの発火は拒否）。
+- **プレリリース隔離（4 層防御）**: `-pre.*` 等のプレリリース識別子を含むバージョンは、`prime` 上であっても `--prerelease=false` を無視して強制的に GitHub プレリリース扱いとなり、npm / crates.io への外部公開・本番デプロイを無条件で遮断します（`prepublishOnly` の `assert-stable` ガードも二重に保護）。
+- **LTS 保護（`lts/v<MAJOR>`）**: メジャー番号不一致を遮断したうえで、GitHub Release は `make_latest=false`（`--latest=false`）・`deploy_target=none`（本番サイト非上書き）・npm は `--tag lts-v<MAJOR>` として現行 `Latest` を保護します。
 - **安定版のみ自動公開**: 安定版（`X.Y.Z`）かつ未公開の場合のみ、npm（Trusted Publishing OIDC）または crates.io（`rust-lang/crates-io-auth-action@v1`）へ冪等に公開します。
 
 ### Pure Rust クレートでの利用

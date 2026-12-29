@@ -179,12 +179,16 @@ export {
   type SanitizeReadmeUrlOptions,
 } from "./src/readme.ts";
 export {
+  assertAllowedReleaseBranch,
   assertConsistentVersions,
   buildPostBumpSteps,
   buildPreflightSteps,
   captureFileSnapshots,
   computeNextVersion,
+  DEFAULT_ALLOWED_RELEASE_BRANCHES,
   detectVersionTargets,
+  isAllowedReleaseBranch,
+  parseLtsBranchMajor,
   parseSemver,
   readCargoPackageField,
   replaceCargoTomlVersion,
@@ -200,6 +204,7 @@ export {
   type ParsedVersion,
   type PostBumpStep,
   type PreflightStep,
+  type ReleaseBranchInfo,
   type ReleaseOptions,
 } from "./src/release.ts";
 export { findPrimeBranchDependencies } from "./src/versionFiles.ts";
