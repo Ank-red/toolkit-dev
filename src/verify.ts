@@ -264,6 +264,30 @@ function readCargoLicenseFileField(cargoPath: string): string | null {
   return null;
 }
 
+function validateCargoLicenseFileTarget(
+  rootDir: string,
+  cargoPath: string,
+  relLabel: string,
+  violations: VerifyViolation[],
+): boolean {
+  const licenseFile = readCargoLicenseFileField(cargoPath);
+  if (!licenseFile) return false;
+  const resolvedLicense = path.resolve(path.dirname(cargoPath), licenseFile);
+  const relToRoot = path.relative(path.resolve(rootDir), resolvedLicense);
+  if (
+    relToRoot.startsWith("..") ||
+    path.isAbsolute(relToRoot) ||
+    !existsSync(resolvedLicense)
+  ) {
+    violations.push({
+      rule: "license-consistency",
+      file: relLabel,
+      message: `${relLabel} の license-file (${licenseFile}) がリポジトリ内の有効な LICENSE を指していません`,
+    });
+  }
+  return true;
+}
+
 function checkCargoManifestConsistency(
   cargoPath: string,
   relLabel: string,
@@ -295,25 +319,10 @@ function checkCargoManifestConsistency(
       message: `ライセンス不一致: package.json (${pkgLicense}) と ${relLabel} (${cargoLicense}) が一致していません`,
     });
   } else if (pkgLicense && !cargoLicense) {
-    const licenseFile = readCargoLicenseFileField(cargoPath);
-    if (pkgLicense === "UNLICENSED" && licenseFile) {
-      const resolvedLicense = path.resolve(
-        path.dirname(cargoPath),
-        licenseFile,
-      );
-      const relToRoot = path.relative(path.resolve(rootDir), resolvedLicense);
-      if (
-        relToRoot.startsWith("..") ||
-        path.isAbsolute(relToRoot) ||
-        !existsSync(resolvedLicense)
-      ) {
-        violations.push({
-          rule: "license-consistency",
-          file: relLabel,
-          message: `${relLabel} の license-file (${licenseFile}) がリポジトリ内の有効な LICENSE を指していません`,
-        });
-      }
-    } else {
+    const ok =
+      pkgLicense === "UNLICENSED" &&
+      validateCargoLicenseFileTarget(rootDir, cargoPath, relLabel, violations);
+    if (!ok) {
       violations.push({
         rule: "license-consistency",
         file: relLabel,
@@ -364,7 +373,19 @@ function checkLicenseConsistency(
     rootCargoPath,
     "license",
   );
-  const primaryLicense = pkgLicense ?? rootCargoLicense;
+  const hasRootLicenseFile =
+    !pkg &&
+    !rootCargoLicense &&
+    validateCargoLicenseFileTarget(
+      rootDir,
+      rootCargoPath,
+      "Cargo.toml",
+      violations,
+    );
+  const primaryLicense =
+    pkgLicense ??
+    rootCargoLicense ??
+    (hasRootLicenseFile ? "UNLICENSED" : null);
 
   if (!primaryLicense) {
     violations.push({
