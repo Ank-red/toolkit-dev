@@ -25,13 +25,25 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   verify:
-    name: Typecheck, Format & Test
-    runs-on: ubuntu-latest
+    name: Typecheck, Lint, Format & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -41,7 +53,7 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Type check & Format check
+      - name: Type check, Lint & Format check
         run: bun run check
 
       - name: Run unit tests
@@ -83,6 +95,7 @@ jobs:
       - name: Tag, GitHub Release & npm Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE_MODE: ${{ inputs.prerelease || 'auto' }}
         run: >-
           bun run ./cli.ts ci-release --npm
-          --prerelease "${{ inputs.prerelease || 'auto' }}"
+          --prerelease "$PRERELEASE_MODE"
