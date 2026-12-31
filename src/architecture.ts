@@ -8,13 +8,7 @@
  * 使い方: ank-architecture [dir] [--dir <path>] [--output <path>] [--check]
  */
 
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import {
   buildMermaidGraph,
@@ -26,35 +20,7 @@ import {
   MANUAL_START_MARKER,
 } from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
-
-/** 走査から除外するディレクトリ名集合 */
-export const EXCLUDED_ARCHITECTURE_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  "target",
-  "dist",
-  "dist-astro",
-  "dist-playground",
-  "dist-site",
-  "dist-worker",
-  "resources",
-  "build",
-  ".svelte-kit",
-  ".svelte-check",
-  ".astro",
-  ".wrangler",
-  ".git",
-  ".worktrees",
-  "context",
-]);
-
-/** リポジトリ走査から除外すべき生成物・キャッシュディレクトリ名かどうかを判定する */
-export function isExcludedScanDir(dirName: string): boolean {
-  return (
-    EXCLUDED_ARCHITECTURE_DIRS.has(dirName) ||
-    dirName.startsWith("dist-") ||
-    dirName === ".cargo-target"
-  );
-}
+import { walkRepositoryFiles } from "./repoFs.ts";
 
 /** 1 ファイル超過警告の既定行数しきい値 */
 export const MAX_RECOMMENDED_FILE_LINES = 800;
@@ -166,10 +132,6 @@ export interface GenerateArchitectureResult {
   metrics: ArchitectureMetrics;
 }
 
-function toPosix(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
 function classifyLayer(relPath: string): string {
   const parts = relPath.split("/");
   if (parts.length === 1) return "root";
@@ -185,35 +147,16 @@ function classifyLayer(relPath: string): string {
   return parts[0] ?? "other";
 }
 
-function collectSourceFiles(
-  rootDir: string,
-  currentDir: string,
-  results: string[],
-): void {
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort(
-    (a, b) => a.name.localeCompare(b.name),
-  );
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
-    const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(rootDir, fullPath, results);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    if (!SOURCE_EXTENSIONS.has(ext)) continue;
-    const rel = toPosix(path.relative(rootDir, fullPath));
-    // テストファイルは構成地図の本体解析対象外
-    if (
-      rel.startsWith("tests/") ||
-      /\.test\.[cm]?[jt]sx?$/.test(rel) ||
-      /\.spec\.[cm]?[jt]sx?$/.test(rel)
-    ) {
-      continue;
-    }
-    results.push(rel);
-  }
+function collectSourceFiles(rootDir: string): string[] {
+  return walkRepositoryFiles(rootDir).filter((rel) => {
+    const ext = path.posix.extname(rel).toLowerCase();
+    if (!SOURCE_EXTENSIONS.has(ext)) return false;
+    return (
+      !rel.startsWith("tests/") &&
+      !/\.test\.[cm]?[jt]sx?$/.test(rel) &&
+      !/\.spec\.[cm]?[jt]sx?$/.test(rel)
+    );
+  });
 }
 
 function extractLeadingSummary(
@@ -672,8 +615,7 @@ export function generateArchitectureMarkdown(
   const maxFileLines = options.maxFileLines ?? MAX_RECOMMENDED_FILE_LINES;
   const maxMermaidNodes = options.maxMermaidNodes ?? MAX_MERMAID_MODULE_NODES;
 
-  const relFiles: string[] = [];
-  collectSourceFiles(rootDir, rootDir, relFiles);
+  const relFiles = collectSourceFiles(rootDir);
   const knownFiles = new Set(relFiles);
 
   const modules: ScannedModule[] = relFiles.map((relPath) => {
