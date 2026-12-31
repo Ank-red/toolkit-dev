@@ -86,6 +86,8 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "unicorn",
         "oxc",
         "import",
+        "promise",
+        "vitest",
       ]);
       const rules = lintCfg["rules"] as Record<string, unknown>;
       expect(rules["complexity"]).toEqual(["error", { max: 20 }]);

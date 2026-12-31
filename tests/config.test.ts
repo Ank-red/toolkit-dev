@@ -29,7 +29,7 @@ describe("config: loadToolkitDevConfig", () => {
           name: "sample",
           toolkitDev: {
             release: { defaultPreTag: "alpha" },
-            context: { maxFileSizeKb: 128, maxTotalSizeKb: 512 },
+            verify: { maxFileLines: 800, skipRules: ["repo-docs"] },
             changelog: "invalid-string",
           },
         }),
@@ -39,7 +39,7 @@ describe("config: loadToolkitDevConfig", () => {
         path.join(dir, "toolkit-dev.config.json"),
         JSON.stringify({
           release: { changelogFile: "README/CHANGELOG.md" },
-          context: null,
+          verify: null,
           releaseNotes: ["not-an-object"],
           changelog: { limit: 100 },
         }),
@@ -51,9 +51,9 @@ describe("config: loadToolkitDevConfig", () => {
         defaultPreTag: "alpha",
         changelogFile: "README/CHANGELOG.md",
       });
-      expect(loaded.context).toEqual({
-        maxFileSizeKb: 128,
-        maxTotalSizeKb: 512,
+      expect(loaded.verify).toEqual({
+        maxFileLines: 800,
+        skipRules: ["repo-docs"],
       });
       expect(loaded.releaseNotes).toBeUndefined();
       expect(loaded.changelog).toEqual({ limit: 100 });

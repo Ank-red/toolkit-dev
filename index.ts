@@ -1,7 +1,5 @@
 export {
-  EXCLUDED_ARCHITECTURE_DIRS,
   generateArchitectureMarkdown,
-  isExcludedScanDir,
   MAX_MERMAID_MODULE_NODES,
   MAX_RECOMMENDED_FILE_LINES,
   runArchitectureCli,
@@ -73,7 +71,6 @@ export {
   loadToolkitDevConfig,
   type ChangelogConfig,
   type CheckConfig,
-  type ContextConfig,
   type LintConfig,
   type ReleaseConfig,
   type ReleaseNotesConfig,
@@ -126,25 +123,26 @@ export {
   type NormalizeErrorDomain,
 } from "./src/contract.ts";
 export {
-  buildMarkdownFence,
+  EXCLUDED_ARCHITECTURE_DIRS,
+  hasPackageDependency,
+  isExcludedScanDir,
+  isIgnoredRelativePath,
+  readJsoncRecord,
+  readJsonRecord,
+  readTomlRecord,
+  toPosixPath,
+  walkRepositoryFiles,
+} from "./src/repoFs.ts";
+export {
   containsPrivateKeyMaterial,
-  DEFAULT_EXT_LANG_MAP,
-  DEFAULT_EXTRA_IGNORE,
-  DEFAULT_IGNORE_BASENAMES,
-  filterTargetFiles,
   findSecretMaterialReason,
   FORBIDDEN_SECRET_BASENAMES,
   FORBIDDEN_SECRET_DIRS,
   FORBIDDEN_SECRET_EXTENSIONS,
-  generateContextMarkdown,
   isForbiddenSecretPath,
-  isSafeRegularRepoFile,
   PRIVATE_KEY_MATERIAL_PATTERN,
-  runContextCli,
   SECRET_TOKEN_PATTERNS,
-  type GenerateContextOptions,
-  type GenerateContextResult,
-} from "./src/context.ts";
+} from "./src/secretScan.ts";
 export {
   listRepositoryFiles,
   runFilesCli,
@@ -158,6 +156,15 @@ export {
   resolvePublicEntrySourceFiles,
   type BuildBunLintConfigOptions,
 } from "./src/lintConfig.ts";
+export {
+  buildSvelteFlatConfigMjs,
+  extractSvelteTypeScriptForLint,
+  runSvelteExtractedTypeAwareLint,
+  runSvelteTemplateAstLint,
+  SVELTE_LINT_AMBIENT_DTS,
+  type ExtractedSvelteScript,
+  type ExtractSvelteScriptOptions,
+} from "./src/svelteLint.ts";
 export {
   listFilesRecursive,
   verifyDistExportsSync,
@@ -311,10 +318,14 @@ export {
   buildSvelteLibraryExports,
   DEFAULT_SVELTE_EXPORT_EXCLUDED_FILES,
   DEFAULT_SVELTE_VIRTUAL_AMBIENT_DTS,
+  stripTsFromSvelteSnippets,
+  verifySvelteComponentProps,
   type BuildSvelteExportsOptions,
   type SvelteCompilerLike,
   type SvelteComponentExportSpec,
   type SvelteLibraryExportsConfig,
+  type SveltePropsGuardOptions,
+  type VerifySvelteComponentPropsParams,
 } from "./src/svelteExports.ts";
 export {
   runVerifyCli,

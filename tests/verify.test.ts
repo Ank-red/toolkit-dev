@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { isForbiddenSecretPath } from "../src/secretScan.ts";
 import { withTempDir } from "../src/testing.ts";
 import { verifyRepository } from "../src/verify.ts";
 
@@ -587,5 +588,136 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
         ),
       ).toBe(true);
     });
+  });
+
+  test("UI ライブラリパッケージ向け CSS A11y 衛生検査 (:focus-visible / prefers-reduced-motion) をテーブル駆動で検証する", async () => {
+    interface UiLibA11yCase {
+      readonly title: string;
+      readonly pkg: Record<string, unknown>;
+      readonly extraFiles: Record<string, string>;
+      readonly expectedMissing: readonly string[];
+    }
+
+    const cases: readonly UiLibA11yCase[] = [
+      {
+        title:
+          "package.json#exports で ./styles.css を公開するライブラリで両方欠落している場合は検出する",
+        pkg: {
+          name: "@ankred/demo-ui",
+          version: "1.0.0",
+          license: "MPL-2.0",
+          exports: {
+            ".": "./dist/index.js",
+            "./styles.css": "./dist/styles.css",
+          },
+          peerDependencies: { svelte: "^5.0.0" },
+        },
+        extraFiles: {
+          "src/styles.css": ".btn { color: red; }\n",
+          "src/components/Button.svelte":
+            '<button type="button">Click</button>\n',
+        },
+        expectedMissing: [":focus-visible", "prefers-reduced-motion"],
+      },
+      {
+        title:
+          "公開 styles.css に :focus-visible、.svelte <style> に prefers-reduced-motion が分散実装されている場合は合格する",
+        pkg: {
+          name: "@ankred/demo-ui-split",
+          version: "1.0.0",
+          license: "MPL-2.0",
+          exports: {
+            "./styles.css": { default: "./dist/styles.css" },
+          },
+          peerDependencies: { svelte: "^5.0.0" },
+        },
+        extraFiles: {
+          "src/styles.css": ".btn:focus-visible { outline: 2px solid; }\n",
+          "src/components/MotionBox.svelte":
+            "<div>box</div>\n<style>\n@media (prefers-reduced-motion: reduce) { div { transition: none; } }\n</style>\n",
+        },
+        expectedMissing: [],
+      },
+      {
+        title:
+          "exports に CSS が無くても svelte 依存と src/styles.css を持つ UI パッケージなら prefers-reduced-motion 欠落を検出する",
+        pkg: {
+          name: "@ankred/demo-svelte-pkg",
+          version: "1.0.0",
+          license: "MPL-2.0",
+          dependencies: { svelte: "^5.0.0" },
+        },
+        extraFiles: {
+          "src/styles.css": ":focus-visible { outline: 2px solid; }\n",
+        },
+        expectedMissing: ["prefers-reduced-motion"],
+      },
+      {
+        title:
+          "CSS を一切持たないヘッドレス Svelte ライブラリは CSS A11y 必須対象外となり誤爆しない",
+        pkg: {
+          name: "@ankred/demo-headless",
+          version: "1.0.0",
+          license: "MPL-2.0",
+          peerDependencies: { svelte: "^5.0.0" },
+        },
+        extraFiles: {
+          "src/components/HeadlessSlot.svelte":
+            '<script lang="ts">\nconst label = "ok";\n</script>\n<span>{label}</span>\n',
+        },
+        expectedMissing: [],
+      },
+    ];
+
+    for (const c of cases) {
+      await withTempDir("ank-verify-uilib-a11y-", (dir) => {
+        writeFiles(dir, {
+          "AGENTS.md": "# AGENTS\n",
+          "README.md": "# UI Lib\n",
+          LICENSE: "Mozilla Public License Version 2.0\n",
+          "package.json": JSON.stringify(c.pkg, null, 2),
+          ...c.extraFiles,
+        });
+        const res = verifyRepository({ dir });
+        const a11yViolations = res.violations.filter(
+          (v) => v.rule === "svelte-a11y-hygiene",
+        );
+        for (const token of c.expectedMissing) {
+          expect(a11yViolations.some((v) => v.message.includes(token))).toBe(
+            true,
+          );
+        }
+        if (c.expectedMissing.length === 0) {
+          expect(a11yViolations).toEqual([]);
+        }
+      });
+    }
+  });
+
+  test("isForbiddenSecretPath が機密ファイル・保護ディレクトリを遮断し、テンプレート拡張子は許可する", () => {
+    const cases: ReadonlyArray<{
+      readonly relPath: string;
+      readonly expected: boolean;
+    }> = [
+      { relPath: ".env", expected: true },
+      { relPath: ".env.local", expected: true },
+      { relPath: "apps/web/.env.production", expected: true },
+      { relPath: ".dev.vars", expected: true },
+      { relPath: ".dev.vars.staging", expected: true },
+      { relPath: "certs/server.pem", expected: true },
+      { relPath: "keys/private.key", expected: true },
+      { relPath: "secrets/config.json", expected: true },
+      { relPath: ".wrangler/state/v3.sqlite", expected: true },
+      { relPath: "id_ed25519", expected: true },
+      { relPath: ".env.example", expected: false },
+      { relPath: ".env.sample", expected: false },
+      { relPath: ".dev.vars.template", expected: false },
+      { relPath: "src/core/environment.ts", expected: false },
+      { relPath: "src/core/monkeyPatch.ts", expected: false },
+    ];
+
+    for (const c of cases) {
+      expect(isForbiddenSecretPath(c.relPath)).toBe(c.expected);
+    }
   });
 });

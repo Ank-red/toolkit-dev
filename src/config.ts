@@ -19,22 +19,6 @@ export interface ReleaseConfig {
   allowedBranches?: string[];
 }
 
-/** AI コンテキスト出力 (`ank-context`) 向け設定 */
-export interface ContextConfig {
-  /** 出力先 Markdown ファイル名（未指定時は context_<ディレクトリ名>.md） */
-  outputFile?: string;
-  /** 1 ファイルあたりの最大サイズ上限 KB（既定: 256） */
-  maxFileSizeKb?: number;
-  /** 出力 Markdown 全体の最大サイズ上限 KB（既定: 1024、0 で無制限） */
-  maxTotalSizeKb?: number;
-  /** 追加の除外パスパターン（前方一致または完全一致） */
-  extraIgnore?: string[];
-  /** パス深さに関係なく除外するファイル名 */
-  ignoreBasenames?: string[];
-  /** 追加・上書きする拡張子とシンタックスハイライト言語の対応表 */
-  extLangMap?: Record<string, string>;
-}
-
 /** リリースノート生成 (`ank-release-notes`) 向け設定 */
 export interface ReleaseNotesConfig {
   /** リリースノート冒頭に挿入する説明文 */
@@ -83,12 +67,16 @@ export interface LintConfig {
   ignorePatterns?: string[];
   /** 個別ルールの追加・上書き設定 */
   rules?: Record<string, unknown>;
+  /** `eslint-plugin-svelte` テンプレート・Runes AST 検査の個別ルール追加・上書き設定 */
+  svelteRules?: Record<string, unknown>;
 }
 
 /** 統合検証・整形 CLI (`ank-check` / `ank-fmt`) 向け設定 */
 export interface CheckConfig {
   /** `bun lint` ステップをスキップするか */
   skipLint?: boolean;
+  /** `eslint-plugin-svelte` による Svelte テンプレート AST 検査のみスキップするか */
+  skipSvelteLint?: boolean;
   /** `knip` 未使用コード検査をスキップするか */
   skipKnip?: boolean;
   /** `ank-verify` 規約検査をスキップするか */
@@ -108,7 +96,6 @@ export interface CheckConfig {
 /** `@ankred/toolkit-dev` のプロジェクト設定 */
 export interface ToolkitDevConfig {
   release?: ReleaseConfig;
-  context?: ContextConfig;
   releaseNotes?: ReleaseNotesConfig;
   changelog?: ChangelogConfig;
   verify?: VerifyConfig;
@@ -148,7 +135,6 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
         const td = pkg["toolkitDev"];
         merged = {
           release: mergeConfigSection<ReleaseConfig>(undefined, td["release"]),
-          context: mergeConfigSection<ContextConfig>(undefined, td["context"]),
           releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
             undefined,
             td["releaseNotes"],
@@ -177,10 +163,6 @@ export function loadToolkitDevConfig(cwd: string): ToolkitDevConfig {
         release: mergeConfigSection<ReleaseConfig>(
           merged.release,
           fileConfig["release"],
-        ),
-        context: mergeConfigSection<ContextConfig>(
-          merged.context,
-          fileConfig["context"],
         ),
         releaseNotes: mergeConfigSection<ReleaseNotesConfig>(
           merged.releaseNotes,
