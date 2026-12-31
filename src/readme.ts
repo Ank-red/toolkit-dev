@@ -8,24 +8,30 @@
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { renderSafeReadmeMarkdown, sanitizeReadmeUrl } from "./markdown.ts";
 import type {
-  LoadAppReadmeOptions,
   ReadmeTocItem,
   RenderedReadmeResult,
   RenderReadmeOptions,
   SanitizeReadmeUrlOptions,
-} from "./readmeInline.ts";
+} from "./markdown.ts";
+import { renderSafeReadmeMarkdown, sanitizeReadmeUrl } from "./markdown.ts";
 import { HAS_CONTROL_CHAR_RE } from "./readmeInline.ts";
 
 export { renderSafeReadmeMarkdown, sanitizeReadmeUrl };
 export type {
-  LoadAppReadmeOptions,
   ReadmeTocItem,
   RenderedReadmeResult,
   RenderReadmeOptions,
   SanitizeReadmeUrlOptions,
 };
+
+/** `loadAndRenderAppReadme` のオプション */
+export interface LoadAppReadmeOptions extends RenderReadmeOptions {
+  /** 基準ディレクトリ（既定: `process.cwd()`） */
+  cwd?: string;
+  /** 読み込む README の相対ファイルパス（既定: `"README.md"`） */
+  readmeFile?: string;
+}
 
 function resolveSafeReadmeFile(cwd: string, readmeFile: string): string {
   const trimmed = readmeFile.trim();
