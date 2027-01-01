@@ -1,6 +1,6 @@
 {
   "name": "@ankred/toolkit-dev",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "private": false,
   "description": "ANKRED 共通開発ツールキット（統合検証・整形・SemVer リリース自動化・CHANGELOG/リリースノート生成・Vite メタ注入・Svelte パッケージ検証）",
   "homepage": "https://github.com/Ank-red/toolkit-dev",

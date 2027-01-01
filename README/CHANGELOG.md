@@ -1,5 +1,20 @@
 # 更新履歴
 
+## [1.6.0] - 2027-01-01
+
+### ✨ 追加
+
+- 画面部品の記述や公開設定・操作しやすさの自動チェックを追加 ([`060cdb6`](https://github.com/Ank-red/toolkit-dev/commit/060cdb6))
+
+### 🛠️ 変更・改善
+
+- 設計構成図の自動出力と説明文漏れの検査を標準で有効化 ([`3c2380a`](https://github.com/Ank-red/toolkit-dev/commit/3c2380a))
+- 外部から使われていない公開入り口を整理し型定義を自動出力へ統一 ([`3a17edf`](https://github.com/Ank-red/toolkit-dev/commit/3a17edf))
+
+### 🗑️ 削除
+
+- 使われなくなったAI向け文書書き出し機能を廃止 ([`c962ed8`](https://github.com/Ank-red/toolkit-dev/commit/c962ed8))
+
 ## [1.5.2] - 2026-12-30
 
 ### ✨ 追加
