@@ -517,13 +517,16 @@ function collectLintableSvelteFiles(
   ignorePatterns: readonly string[],
 ): string[] {
   const extraDirs = new Set<string>();
+  const globs: Bun.Glob[] = [];
   for (const pat of ignorePatterns) {
     const clean = pat.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!clean) continue;
     const dirOnly = /^([A-Za-z0-9_.-]+)\/\*\*$/.exec(clean);
     if (dirOnly?.[1]) extraDirs.add(dirOnly[1]);
+    globs.push(new Bun.Glob(clean));
   }
-  return walkRepositoryFiles(rootDir, rootDir, extraDirs).filter((rel) =>
-    rel.endsWith(".svelte"),
+  return walkRepositoryFiles(rootDir, rootDir, extraDirs).filter(
+    (rel) => rel.endsWith(".svelte") && !globs.some((g) => g.match(rel)),
   );
 }
 
@@ -532,6 +535,7 @@ function rewriteTempPathsInLintOutput(
   pathMappings: ReadonlyArray<{
     readonly absVirtual: string;
     readonly relVirtualFromRoot: string;
+    readonly relFromStage: string;
     readonly originalRel: string;
   }>,
 ): string {
@@ -541,7 +545,16 @@ function rewriteTempPathsInLintOutput(
     const absWin = item.absVirtual.replace(/\//g, "\\");
     const relPosix = toPosixPath(item.relVirtualFromRoot);
     const relWin = item.relVirtualFromRoot.replace(/\//g, "\\");
-    for (const candidate of [absPosix, absWin, relPosix, relWin]) {
+    const stagePosix = toPosixPath(item.relFromStage);
+    const stageWin = item.relFromStage.replace(/\//g, "\\");
+    for (const candidate of [
+      absPosix,
+      absWin,
+      relPosix,
+      relWin,
+      stagePosix,
+      stageWin,
+    ]) {
       if (candidate.length > 0 && text.includes(candidate)) {
         text = text.replaceAll(candidate, item.originalRel);
       }
@@ -550,6 +563,97 @@ function rewriteTempPathsInLintOutput(
   return text;
 }
 
+function buildStageCompilerOptions(
+  rootDir: string,
+  stageDir: string,
+  rawOptions: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...rawOptions };
+  delete out["rootDir"];
+  delete out["rootDirs"];
+  delete out["outDir"];
+  delete out["tsBuildInfoFile"];
+
+  const rawBaseUrl = out["baseUrl"];
+  if (typeof rawBaseUrl === "string" && rawBaseUrl.length > 0) {
+    out["baseUrl"] = toPosixPath(
+      path.relative(stageDir, path.resolve(rootDir, rawBaseUrl)),
+    );
+  } else if (out["paths"] && typeof out["paths"] === "object") {
+    const rawPaths = out["paths"] as Record<string, unknown>;
+    const rebasedPaths: Record<string, string[]> = {};
+    for (const [alias, targets] of Object.entries(rawPaths)) {
+      if (!Array.isArray(targets)) continue;
+      rebasedPaths[alias] = targets
+        .filter((t): t is string => typeof t === "string")
+        .map((t) => {
+          const abs = path.resolve(rootDir, t);
+          const rel = toPosixPath(path.relative(stageDir, abs));
+          return rel.startsWith(".") ? rel : `./${rel}`;
+        });
+    }
+    out["paths"] = rebasedPaths;
+  }
+
+  if (Array.isArray(out["typeRoots"])) {
+    out["typeRoots"] = (out["typeRoots"] as unknown[])
+      .filter((t): t is string => typeof t === "string")
+      .map((t) =>
+        toPosixPath(path.relative(stageDir, path.resolve(rootDir, t))),
+      );
+  }
+
+  return out;
+}
+
+function buildStageTsconfig(
+  rootDir: string,
+  stageDir: string,
+  ambientDtsFiles: readonly string[],
+): Record<string, unknown> {
+  const rootTsconfigPath = path.join(rootDir, "tsconfig.json");
+  let extendsField: string | undefined;
+  let compilerOptions: Record<string, unknown> = {
+    strict: true,
+    target: "ESNext",
+    module: "ESNext",
+    moduleResolution: "bundler",
+  };
+
+  if (existsSync(rootTsconfigPath)) {
+    extendsField = toPosixPath(path.relative(stageDir, rootTsconfigPath));
+    const readRes = ts.readConfigFile(rootTsconfigPath, (p) =>
+      ts.sys.readFile(p),
+    );
+    const cfgObj =
+      readRes.config && typeof readRes.config === "object"
+        ? (readRes.config as Record<string, unknown>)
+        : null;
+    if (
+      cfgObj?.["compilerOptions"] &&
+      typeof cfgObj["compilerOptions"] === "object"
+    ) {
+      compilerOptions = buildStageCompilerOptions(
+        rootDir,
+        stageDir,
+        cfgObj["compilerOptions"] as Record<string, unknown>,
+      );
+    }
+  }
+
+  return {
+    ...(extendsField ? { extends: extendsField } : {}),
+    compilerOptions,
+    include: [
+      "./__ank_svelte_ambient__.d.ts",
+      "./extracted/**/*.ts",
+      ...ambientDtsFiles.map((rel) =>
+        toPosixPath(path.relative(stageDir, path.join(rootDir, rel))),
+      ),
+    ],
+    exclude: [],
+  };
+}
 /** `.svelte` 群から `<script>` を抽出し、Type-Aware `bun lint` で検査する */
 export function runSvelteExtractedTypeAwareLint(params: {
   readonly runner: CommandRunner;
@@ -574,6 +678,7 @@ export function runSvelteExtractedTypeAwareLint(params: {
     const mappings: Array<{
       readonly absVirtual: string;
       readonly relVirtualFromRoot: string;
+      readonly relFromStage: string;
       readonly originalRel: string;
     }> = [];
     const extractedRels: string[] = [];
@@ -598,6 +703,7 @@ export function runSvelteExtractedTypeAwareLint(params: {
       mappings.push({
         absVirtual: virtualAbs,
         relVirtualFromRoot: relVirtual,
+        relFromStage,
         originalRel: relSvelte,
       });
       extractedRels.push(relVirtual, relFromStage, `**/${relFromStage}`);
@@ -611,32 +717,14 @@ export function runSvelteExtractedTypeAwareLint(params: {
     const ambientPath = path.join(stageDir, "__ank_svelte_ambient__.d.ts");
     writeFileSync(ambientPath, SVELTE_LINT_AMBIENT_DTS, "utf8");
 
-    const rootTsconfigPath = path.join(rootDir, "tsconfig.json");
     const ambientDtsFiles = walkRepositoryFiles(rootDir).filter(
       (rel) => rel.endsWith(".d.ts") && !rel.startsWith("dist/"),
     );
-    const stageTsconfig: Record<string, unknown> = {
-      ...(existsSync(rootTsconfigPath)
-        ? {
-            extends: toPosixPath(path.relative(stageDir, rootTsconfigPath)),
-          }
-        : {
-            compilerOptions: {
-              strict: true,
-              target: "ESNext",
-              module: "ESNext",
-              moduleResolution: "bundler",
-            },
-          }),
-      include: [
-        "./__ank_svelte_ambient__.d.ts",
-        "./extracted/**/*.ts",
-        ...ambientDtsFiles.map((rel) =>
-          toPosixPath(path.relative(stageDir, path.join(rootDir, rel))),
-        ),
-      ],
-      exclude: [],
-    };
+    const stageTsconfig = buildStageTsconfig(
+      rootDir,
+      stageDir,
+      ambientDtsFiles,
+    );
     const stageTsconfigPath = path.join(stageDir, "tsconfig.svelte-lint.json");
     writeFileSync(
       stageTsconfigPath,
@@ -653,35 +741,35 @@ export function runSvelteExtractedTypeAwareLint(params: {
     const configPath = path.join(stageDir, "oxlint.svelte.json");
     writeFileSync(configPath, JSON.stringify(oxlintConfig, null, 2), "utf8");
 
-    const filteredIgnores = ignorePatterns.filter(
-      (pat) => pat !== ".svelte-check/**",
-    );
-    const extractedDirRel = toPosixPath(path.relative(rootDir, extractedRoot));
-    const args = [
-      "bun",
-      "lint",
-      "--no-script",
-      "-c",
-      configPath,
-      "--tsconfig",
-      stageTsconfigPath,
-      "--type-aware",
-      "--deny-warnings",
-      "--report-unused-disable-directives",
-      "--format=agent",
-      ...filteredIgnores.map((p) => `--ignore-pattern=${p}`),
-      extractedDirRel,
-    ];
+    const BATCH_SIZE = 200;
+    for (let offset = 0; offset < mappings.length; offset += BATCH_SIZE) {
+      const batch = mappings.slice(offset, offset + BATCH_SIZE);
+      const args = [
+        "bun",
+        "lint",
+        "--no-script",
+        "--no-ignore",
+        "-c",
+        configPath,
+        "--tsconfig",
+        stageTsconfigPath,
+        "--type-aware",
+        "--deny-warnings",
+        "--report-unused-disable-directives",
+        "--format=agent",
+        ...batch.map((m) => m.relVirtualFromRoot),
+      ];
 
-    const res = runner(args, { cwd: rootDir });
-    if (res.exitCode !== 0) {
-      const rawOut = [res.stdout.trim(), res.stderr.trim()]
-        .filter((s) => s.length > 0)
-        .join("\n");
-      const rewrittenOut = rewriteTempPathsInLintOutput(rawOut, mappings);
-      throw new Error(
-        `[svelte-script-lint] 失敗 (exit ${res.exitCode})${rewrittenOut ? `:\n${rewrittenOut}` : ""}`,
-      );
+      const res = runner(args, { cwd: rootDir });
+      if (res.exitCode !== 0) {
+        const rawOut = [res.stdout.trim(), res.stderr.trim()]
+          .filter((s) => s.length > 0)
+          .join("\n");
+        const rewrittenOut = rewriteTempPathsInLintOutput(rawOut, mappings);
+        throw new Error(
+          `[svelte-script-lint] 失敗 (exit ${res.exitCode})${rewrittenOut ? `:\n${rewrittenOut}` : ""}`,
+        );
+      }
     }
 
     return true;

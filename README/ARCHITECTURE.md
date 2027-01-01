@@ -5,7 +5,7 @@
 ## 1. 戦区サマリー & レイヤー別モジュール一覧
 
 - 解析対象モジュール数: **43**
-- 総行数: **19,980** 行
+- 総行数: **20,068** 行
 - 800 行超ファイル数: **7**
 - doc 未記載の公開要素数: **0**
 
@@ -48,7 +48,7 @@
 | `src`    | `src/securityPolicy.ts`     |  143 | 機密パス・秘密鍵マテリアル・認証トークン検出の単一正本モジュール                                      |
 | `src`    | `src/semver.ts`             |  297 | SemVer パース・比較・プレリリース識別子検証・安全な Git 参照／パス検証ユーティリティ                  |
 | `src`    | `src/svelteExports.ts`      | 1194 | Svelte 5 / TypeScript ライブラリ向け共通 `dist/` パッケージビルダーおよび Props / Snippet 検証基盤    |
-| `src`    | `src/svelteLint.ts`         |  810 | Svelte 5 コンポーネント向け 2 段階 Linter エンジン (`src/svelteLint.ts`)                              |
+| `src`    | `src/svelteLint.ts`         |  898 | Svelte 5 コンポーネント向け 2 段階 Linter エンジン (`src/svelteLint.ts`)                              |
 | `src`    | `src/testing.ts`            |  298 | 共通ユニットテスト支援ヘルパー (`@ankred/toolkit-dev/testing`)                                        |
 | `src`    | `src/verify.ts`             | 1276 | リポジトリ規約・構造・品質の機械検証 CLI (`ank-verify` / `ank-dev verify`)                            |
 | `src`    | `src/verifyManifests.ts`    |  987 | 設定ファイルロック・Rust Lints・セキュリティ境界・機密混入・新規コミット規約の機械検証                |
@@ -433,8 +433,8 @@ flowchart LR
 - `src/cssSort.ts`: **1123** 行
 - `src/ciRelease.ts`: **1030** 行
 - `src/verifyManifests.ts`: **987** 行
+- `src/svelteLint.ts`: **898** 行
 - `src/architecture.ts`: **844** 行
-- `src/svelteLint.ts`: **810** 行
 
 ### doc 未記載の公開要素
 

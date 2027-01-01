@@ -117,10 +117,16 @@ describe("svelteLint: 実 bun lint による Type-Aware 検査とパス・行番
     2,
   );
 
-  test("テンプレート参照のみの import / Runes 変数を含む健全な .svelte は誤検知ゼロで合格する", async () => {
+  test("テンプレート参照のみの import / Runes 変数を含む健全な .svelte は .gitignore に .svelte-check/ があっても誤検知ゼロで合格する", async () => {
     await withTempDir("ank-svelte-lint-ok-", (dir) => {
+      mkdirSync(path.join(dir, ".git"), { recursive: true });
       mkdirSync(path.join(dir, "src", "core"), { recursive: true });
       mkdirSync(path.join(dir, "src", "components"), { recursive: true });
+      writeFileSync(
+        path.join(dir, ".gitignore"),
+        "node_modules/\n.svelte-check/\n.svelte-check\ndist/\n",
+        "utf8",
+      );
       writeFileSync(path.join(dir, "tsconfig.json"), BASE_TSCONFIG, "utf8");
       writeFileSync(
         path.join(dir, "src", "core", "status.ts"),
