@@ -621,6 +621,84 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
     });
   });
 
+  test("無料枠保護境界 (_routes.json・run_worker_first・upload-artifact retention-days) を検証する", async () => {
+    await withTempDir("ank-verify-free-tier-ng-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "functions/api/ping.ts":
+            "/** Ping */\nexport function onRequest(): Response { return new Response('ok'); }\n",
+          "wrangler.toml":
+            'name = "demo"\nmain = "cloudflare/worker.ts"\nworkers_dev = false\n\n[assets]\ndirectory = "./dist"\nrun_worker_first = true\n',
+          ".github/workflows/ci.yml": [
+            "jobs:",
+            "  build:",
+            "    steps:",
+            "      - name: Upload bundle",
+            "        uses: actions/upload-artifact@v4",
+            "        with:",
+            "          name: out",
+            "          path: dist/",
+          ].join("\n"),
+        }),
+      );
+      const res = verifyRepository({ dir });
+      const sec = res.violations.filter(
+        (v) => v.rule === "security-boundaries",
+      );
+      expect(sec.some((v) => v.file === "public/_routes.json")).toBe(true);
+      expect(
+        sec.some((v) => v.message.includes("run_worker_first = true")),
+      ).toBe(true);
+      expect(sec.some((v) => v.message.includes("retention-days"))).toBe(true);
+
+      writeFiles(dir, {
+        "public/_routes.json": JSON.stringify({
+          version: 1,
+          include: ["/*"],
+          exclude: [],
+        }),
+      });
+      const resWildcard = verifyRepository({ dir });
+      expect(
+        resWildcard.violations.some(
+          (v) =>
+            v.file === "public/_routes.json" && v.message.includes("exclude"),
+        ),
+      ).toBe(true);
+    });
+
+    await withTempDir("ank-verify-free-tier-ok-", (dir) => {
+      writeFiles(
+        dir,
+        makeBaseValidApp({
+          "functions/api/ping.ts":
+            "/** Ping */\nexport function onRequest(): Response { return new Response('ok'); }\n",
+          "public/_routes.json": JSON.stringify({
+            version: 1,
+            include: ["/*"],
+            exclude: ["/assets/*"],
+          }),
+          "wrangler.toml":
+            'name = "demo"\nmain = "cloudflare/worker.ts"\nworkers_dev = false\n\n[assets]\ndirectory = "./dist"\nrun_worker_first = ["/api/*"]\n',
+          ".github/workflows/ci.yml": [
+            "jobs:",
+            "  build:",
+            "    steps:",
+            "      - name: Upload bundle",
+            "        uses: actions/upload-artifact@v4",
+            "        with:",
+            "          name: out",
+            "          path: dist/",
+            "          retention-days: 7",
+          ].join("\n"),
+        }),
+      );
+      const res = verifyRepository({ dir });
+      expect(res.violations).toEqual([]);
+    });
+  });
+
   test("UI ライブラリパッケージ向け CSS A11y 衛生検査 (:focus-visible / prefers-reduced-motion) をテーブル駆動で検証する", async () => {
     interface UiLibA11yCase {
       readonly title: string;
