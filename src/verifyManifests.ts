@@ -689,6 +689,35 @@ function checkTauriSecurityBoundaries(
   }
 }
 
+const MAX_ARTIFACT_RETENTION_DAYS = 14;
+const MAX_PAGES_ROUTES_RULES = 100;
+const MAX_PAGES_ROUTE_RULE_LENGTH = 100;
+
+function checkUploadArtifactRetention(
+  content: string,
+  rel: string,
+  violations: VerifyViolation[],
+): void {
+  const stepBlocks = content.split(/\n\s*-\s+(?:name|uses):/);
+  for (const block of stepBlocks) {
+    if (!/\bactions\/upload-artifact@/i.test(block)) continue;
+    const match = /\bretention-days:\s*(\d+)\b/.exec(block);
+    const days = match?.[1] ? Number(match[1]) : NaN;
+    if (
+      !Number.isInteger(days) ||
+      days < 1 ||
+      days > MAX_ARTIFACT_RETENTION_DAYS
+    ) {
+      violations.push({
+        rule: "security-boundaries",
+        file: rel,
+        message: `actions/upload-artifact を使用する場合は 500MB 共有ストレージ保護のため短い retention-days（1〜${MAX_ARTIFACT_RETENTION_DAYS} 日以内）を明示してください`,
+      });
+      return;
+    }
+  }
+}
+
 function checkWorkflowFilesBoundaries(
   rootDir: string,
   isUnlicensed: boolean,
@@ -718,6 +747,7 @@ function checkWorkflowFilesBoundaries(
           '"@ankred/toolkit-dev@latest" ではなくロックファイル管理下の "@ankred/toolkit-dev" を実行してください',
       });
     }
+    checkUploadArtifactRetention(content, rel, violations);
     if (isUnlicensed) {
       const blocks = content.split(/\n\s*-\s+name:/);
       for (const block of blocks) {
@@ -741,10 +771,84 @@ function checkWorkflowFilesBoundaries(
   }
 }
 
+function hasPagesFunctionSourceFiles(dirPath: string): boolean {
+  if (!existsSync(dirPath) || !statSync(dirPath).isDirectory()) return false;
+  for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      if (hasPagesFunctionSourceFiles(full)) return true;
+    } else if (entry.isFile() && /\.(?:[cm]?[jt]s)$/i.test(entry.name)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidPagesRouteRuleList(
+  value: unknown,
+  requireNonEmpty: boolean,
+): value is string[] {
+  if (!Array.isArray(value)) return false;
+  if (requireNonEmpty && value.length === 0) return false;
+  return value.every(
+    (item) =>
+      typeof item === "string" &&
+      item.startsWith("/") &&
+      item.length <= MAX_PAGES_ROUTE_RULE_LENGTH,
+  );
+}
+
+function checkPagesFunctionsRoutes(
+  rootDir: string,
+  violations: VerifyViolation[],
+): void {
+  if (!hasPagesFunctionSourceFiles(path.join(rootDir, "functions"))) return;
+
+  const routesRel = "public/_routes.json";
+  const routesAbs = path.join(rootDir, routesRel);
+  if (!existsSync(routesAbs)) {
+    violations.push({
+      rule: "security-boundaries",
+      file: routesRel,
+      message:
+        'Pages Functions ("functions/") を使用する場合は "public/_routes.json" を配置し、Functions 起動パスを明示制限してください',
+    });
+    return;
+  }
+
+  const parsed = readJsoncRecord(routesAbs);
+  const inc = parsed?.["include"];
+  const exc = parsed?.["exclude"];
+  if (
+    parsed?.["version"] !== 1 ||
+    !isValidPagesRouteRuleList(inc, true) ||
+    !isValidPagesRouteRuleList(exc, false) ||
+    inc.length + exc.length > MAX_PAGES_ROUTES_RULES
+  ) {
+    violations.push({
+      rule: "security-boundaries",
+      file: routesRel,
+      message: `public/_routes.json は version: 1・"/" 始まりの include（1件以上）/ exclude 配列（合計 ${MAX_PAGES_ROUTES_RULES} 件以内）で定義してください`,
+    });
+    return;
+  }
+
+  if (inc.includes("/*") && exc.length === 0) {
+    violations.push({
+      rule: "security-boundaries",
+      file: routesRel,
+      message:
+        'public/_routes.json で include に "/*" を指定する場合は、静的バンドル（"/assets/*" 等）を exclude に追加して不要な Functions 実行を除外してください',
+    });
+  }
+}
+
 function checkWranglerBoundaries(
   rootDir: string,
   violations: VerifyViolation[],
 ): void {
+  checkPagesFunctionsRoutes(rootDir, violations);
+
   const candidates = [
     "wrangler.toml",
     "wrangler.json",
@@ -786,6 +890,15 @@ function checkWranglerBoundaries(
           file: rel,
           message:
             "Cloudflare Workers 設定には workers_dev = false を明記してください",
+        });
+      }
+      const assets = asRecord(cfg["assets"]);
+      if ("main" in cfg && assets?.["run_worker_first"] === true) {
+        violations.push({
+          rule: "security-boundaries",
+          file: rel,
+          message:
+            "Workers Static Assets と main Worker を併用する場合、assets.run_worker_first = true（全静的アセットでの Worker 起動）は禁止です。対象パス配列のみを指定してください",
         });
       }
     }

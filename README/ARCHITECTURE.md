@@ -5,7 +5,7 @@
 ## 1. 戦区サマリー & レイヤー別モジュール一覧
 
 - 解析対象モジュール数: **43**
-- 総行数: **20,068** 行
+- 総行数: **20,181** 行
 - 800 行超ファイル数: **7**
 - doc 未記載の公開要素数: **0**
 
@@ -51,7 +51,7 @@
 | `src`    | `src/svelteLint.ts`         |  898 | Svelte 5 コンポーネント向け 2 段階 Linter エンジン (`src/svelteLint.ts`)                              |
 | `src`    | `src/testing.ts`            |  298 | 共通ユニットテスト支援ヘルパー (`@ankred/toolkit-dev/testing`)                                        |
 | `src`    | `src/verify.ts`             | 1276 | リポジトリ規約・構造・品質の機械検証 CLI (`ank-verify` / `ank-dev verify`)                            |
-| `src`    | `src/verifyManifests.ts`    |  987 | 設定ファイルロック・Rust Lints・セキュリティ境界・機密混入・新規コミット規約の機械検証                |
+| `src`    | `src/verifyManifests.ts`    | 1100 | 設定ファイルロック・Rust Lints・セキュリティ境界・機密混入・新規コミット規約の機械検証                |
 | `src`    | `src/versionFiles.ts`       |  544 | バージョン管理ファイル（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` /                 |
 | `src`    | `src/vite.ts`               |  575 | Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)               |
 
@@ -431,8 +431,8 @@ flowchart LR
 - `src/verify.ts`: **1276** 行
 - `src/svelteExports.ts`: **1194** 行
 - `src/cssSort.ts`: **1123** 行
+- `src/verifyManifests.ts`: **1100** 行
 - `src/ciRelease.ts`: **1030** 行
-- `src/verifyManifests.ts`: **987** 行
 - `src/svelteLint.ts`: **898** 行
 - `src/architecture.ts`: **844** 行
 
