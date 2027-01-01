@@ -9,16 +9,20 @@
  * [--help|-h]
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import {
-  generateArchitectureMarkdown,
-  isExcludedScanDir,
-} from "./architecture.ts";
+import { generateArchitectureMarkdown } from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { resolvePublicEntrySourceFiles } from "./lintConfig.ts";
 import { verifyPackageJsonFiles } from "./packageVerify.ts";
+import {
+  hasPackageDependency,
+  isIgnoredRelativePath,
+  readJsonRecord,
+  toPosixPath,
+  walkRepositoryFiles,
+} from "./repoFs.ts";
 import {
   checkCargoHygiene,
   checkGitHygiene,
@@ -97,49 +101,6 @@ const EXTERNAL_FONT_CDN_RE =
   /(?:https?:)?\/\/(?:fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|use\.typekit\.net)(?:\/|["'\s)>]|$)/i;
 
 const NATIVE_DIALOG_CALL_RE = /\b(?:window\.)?(?:alert|confirm|prompt)\s*\(/;
-
-function toPosix(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
-function isIgnoredPath(
-  relPath: string,
-  ignorePaths: readonly string[],
-): boolean {
-  const norm = toPosix(relPath).replace(/^\.\//, "");
-  return ignorePaths.some((prefix) => {
-    const clean = toPosix(prefix).replace(/^\.\//, "").replace(/\/+$/, "");
-    return clean.length > 0 && (norm === clean || norm.startsWith(`${clean}/`));
-  });
-}
-
-function walkFiles(rootDir: string, currentDir: string, out: string[]): void {
-  if (!existsSync(currentDir) || !statSync(currentDir).isDirectory()) return;
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort(
-    (a, b) => a.name.localeCompare(b.name),
-  );
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
-    const abs = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      walkFiles(rootDir, abs, out);
-    } else if (entry.isFile()) {
-      out.push(toPosix(path.relative(rootDir, abs)));
-    }
-  }
-}
-
-function readJsonRecord(filePath: string): Record<string, unknown> | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
 
 function readCargoPackageFieldFromFile(
   cargoPath: string,
@@ -456,13 +417,14 @@ function checkFileHygiene(
   ignorePaths: readonly string[],
   violations: VerifyViolation[],
 ): void {
-  const srcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
-  const tauriSrcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src-tauri", "src"), tauriSrcFiles);
+  const srcFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "src"));
+  const tauriSrcFiles = walkRepositoryFiles(
+    rootDir,
+    path.join(rootDir, "src-tauri", "src"),
+  );
 
   for (const rel of [...srcFiles, ...tauriSrcFiles]) {
-    if (isIgnoredPath(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     const rawBase = path.posix.basename(rel);
     const base = rawBase.toLowerCase();
     if (AMBIGUOUS_FILENAMES.has(base)) {
@@ -516,14 +478,13 @@ function checkNoInternalBarrels(params: {
     params;
   const allowed = new Set<string>([
     ...resolvePublicEntrySourceFiles(rootDir, pkg),
-    ...allowInternalBarrels.map((p) => toPosix(p).replace(/^\.\//, "")),
+    ...allowInternalBarrels.map((p) => toPosixPath(p).replace(/^\.\//, "")),
   ]);
 
-  const srcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
+  const srcFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "src"));
 
   for (const rel of srcFiles) {
-    if (isIgnoredPath(rel, ignorePaths) || allowed.has(rel)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths) || allowed.has(rel)) continue;
     if (rel.endsWith(".d.ts") || !/\.(?:[cm]?[jt]sx?)$/.test(rel)) continue;
 
     const stripped = stripScriptComments(
@@ -554,11 +515,15 @@ function checkStateHygiene(
   ignorePaths: readonly string[],
   violations: VerifyViolation[],
 ): void {
-  const stateFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src", "states"), stateFiles);
+  const stateFiles = walkRepositoryFiles(
+    rootDir,
+    path.join(rootDir, "src", "states"),
+  );
 
   for (const rel of stateFiles) {
-    if (isIgnoredPath(rel, ignorePaths) || rel.endsWith(".d.ts")) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths) || rel.endsWith(".d.ts")) {
+      continue;
+    }
     const base = path.posix.basename(rel);
     if (
       rel.endsWith(".svelte.ts") &&
@@ -679,11 +644,10 @@ function checkTestHygiene(
   ignorePaths: readonly string[],
   violations: VerifyViolation[],
 ): void {
-  const testFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "tests"), testFiles);
+  const testFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "tests"));
 
   for (const rel of testFiles) {
-    if (isIgnoredPath(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     const base = path.posix.basename(rel);
     if (/^op\d+/i.test(base)) {
       violations.push({
@@ -706,11 +670,14 @@ function checkTestHygiene(
     }
   }
 
-  const rustSrcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), rustSrcFiles);
-  walkFiles(rootDir, path.join(rootDir, "src-tauri", "src"), rustSrcFiles);
+  const rustSrcFiles = [
+    ...walkRepositoryFiles(rootDir, path.join(rootDir, "src")),
+    ...walkRepositoryFiles(rootDir, path.join(rootDir, "src-tauri", "src")),
+  ];
   for (const rel of rustSrcFiles) {
-    if (isIgnoredPath(rel, ignorePaths) || !rel.endsWith(".rs")) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths) || !rel.endsWith(".rs")) {
+      continue;
+    }
     const base = path.posix.basename(rel);
     if (/^op\d+/i.test(base)) {
       violations.push({
@@ -746,20 +713,27 @@ function checkArchitectureMetrics(
     }
   }
 
-  if (hasArchDoc && !skipArchitectureDocCheck) {
-    for (const item of result.metrics.undocumentedExports) {
+  if (!skipArchitectureDocCheck && result.modules.length > 0) {
+    if (!hasArchDoc) {
       violations.push({
         rule: "architecture-metrics",
-        file: item.file,
-        message: `公開要素 \`${item.kind} ${item.name}\` に日本語 JSDoc / Rustdoc がありません`,
+        file: "README/ARCHITECTURE.md",
+        message:
+          "README/ARCHITECTURE.md が生成されていません（ank-fmt または ank-architecture を実行してください）",
       });
-    }
-    if (result.hasDiff) {
+    } else if (result.hasDiff) {
       violations.push({
         rule: "architecture-metrics",
         file: "README/ARCHITECTURE.md",
         message:
           "README/ARCHITECTURE.md が最新ソースと一致しません（ank-fmt または ank-architecture で再生成してください）",
+      });
+    }
+    for (const item of result.metrics.undocumentedExports) {
+      violations.push({
+        rule: "architecture-metrics",
+        file: item.file,
+        message: `公開要素 \`${item.kind} ${item.name}\` に日本語 JSDoc / Rustdoc がありません`,
       });
     }
   }
@@ -769,7 +743,7 @@ function getLayerOfRelPath(relPath: string): string | null {
   const parts = relPath.split("/");
   if (parts[0] !== "src" || parts.length < 3) return null;
   const layer = parts[1];
-  if (!layer || !Object.prototype.hasOwnProperty.call(LAYER_ORDER, layer)) {
+  if (!layer || !Object.hasOwn(LAYER_ORDER, layer)) {
     return null;
   }
   return layer;
@@ -805,11 +779,10 @@ function checkLayerDirection(
   ignorePaths: readonly string[],
   violations: VerifyViolation[],
 ): void {
-  const srcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
+  const srcFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "src"));
 
   for (const rel of srcFiles) {
-    if (isIgnoredPath(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     const layer = getLayerOfRelPath(rel);
     if (!layer) continue;
 
@@ -874,17 +847,6 @@ function checkWebEntry(rootDir: string, violations: VerifyViolation[]): void {
   }
 }
 
-function hasBeerCssDependency(pkg: Record<string, unknown> | null): boolean {
-  if (!pkg) return false;
-  for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-    const bag = pkg[field];
-    if (bag && typeof bag === "object" && "beercss" in bag) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function hasBeerCssFontSanitizerConfigured(configSource: string): boolean {
   return (
     configSource.includes("beerCssFontSanitizerPlugin") ||
@@ -902,8 +864,7 @@ function checkNoExternalFontCdn(
   if (existsSync(path.join(rootDir, "index.html"))) {
     targets.push("index.html");
   }
-  const srcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
+  const srcFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "src"));
   for (const rel of srcFiles) {
     if (rel === "src/main.ts" || /\.(?:html|css|svelte|astro)$/i.test(rel)) {
       targets.push(rel);
@@ -911,7 +872,7 @@ function checkNoExternalFontCdn(
   }
 
   for (const rel of targets) {
-    if (isIgnoredPath(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     const content = readFileSync(path.join(rootDir, rel), "utf8");
     const match = EXTERNAL_FONT_CDN_RE.exec(content);
     if (match) {
@@ -924,7 +885,7 @@ function checkNoExternalFontCdn(
   }
 
   const isLibraryPackage = pkg?.["exports"] !== undefined;
-  if (!isLibraryPackage && hasBeerCssDependency(pkg)) {
+  if (!isLibraryPackage && hasPackageDependency(pkg, "beercss")) {
     for (const configFile of ["vite.config.ts", "astro.config.mjs"]) {
       const configPath = path.join(rootDir, configFile);
       if (!existsSync(configPath)) continue;
@@ -953,17 +914,88 @@ function stripSvelteTemplateNonMarkup(source: string): string {
     .replace(/<!--[\s\S]*?-->/g, "");
 }
 
-function checkSvelteA11yHygiene(
+function collectExportedCssTargets(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    const normalized = toPosixPath(value.trim()).replace(/^\.\//, "");
+    if (normalized.endsWith(".css") && !normalized.includes("*")) {
+      out.push(normalized);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectExportedCssTargets(item, out);
+    }
+    return;
+  }
+  if (value && typeof value === "object") {
+    for (const nested of Object.values(value as Record<string, unknown>)) {
+      collectExportedCssTargets(nested, out);
+    }
+  }
+}
+
+function resolveExportedCssReportEntry(
   rootDir: string,
-  ignorePaths: readonly string[],
-  maxSvelteStyleLines: number,
-  violations: VerifyViolation[],
-): void {
-  const srcFiles: string[] = [];
-  walkFiles(rootDir, path.join(rootDir, "src"), srcFiles);
+  pkg: Record<string, unknown> | null,
+  cssFiles: readonly string[],
+): string | null {
+  const exportedCss: string[] = [];
+  if (pkg?.["exports"] !== undefined) {
+    collectExportedCssTargets(pkg["exports"], exportedCss);
+  }
+  for (const target of exportedCss) {
+    if (target.startsWith("dist/")) {
+      const srcCandidate = `src/${target.slice("dist/".length)}`;
+      if (existsSync(path.join(rootDir, srcCandidate))) return srcCandidate;
+    }
+    if (existsSync(path.join(rootDir, target))) return target;
+  }
+  if (exportedCss.length > 0) {
+    return cssFiles[0] ?? exportedCss[0] ?? "src/styles.css";
+  }
+  return null;
+}
+
+function resolveA11yRequiredCssEntry(
+  rootDir: string,
+  pkg: Record<string, unknown> | null,
+  cssFiles: readonly string[],
+): string | null {
+  if (
+    existsSync(path.join(rootDir, "src", "views")) &&
+    existsSync(path.join(rootDir, "src", "app.css"))
+  ) {
+    return "src/app.css";
+  }
+
+  const fromExports = resolveExportedCssReportEntry(rootDir, pkg, cssFiles);
+  if (fromExports !== null) return fromExports;
+
+  const libraryCssFiles = cssFiles.filter((rel) => rel !== "src/app.css");
+  if (hasPackageDependency(pkg, "svelte") && libraryCssFiles.length > 0) {
+    return libraryCssFiles.includes("src/styles.css")
+      ? "src/styles.css"
+      : (libraryCssFiles[0] ?? null);
+  }
+
+  return null;
+}
+
+function checkSvelteA11yHygiene(params: {
+  readonly rootDir: string;
+  readonly pkg: Record<string, unknown> | null;
+  readonly ignorePaths: readonly string[];
+  readonly maxSvelteStyleLines: number;
+  readonly violations: VerifyViolation[];
+}): void {
+  const { rootDir, pkg, ignorePaths, maxSvelteStyleLines, violations } = params;
+  const srcFiles = walkRepositoryFiles(rootDir, path.join(rootDir, "src"));
   const svelteFiles = srcFiles.filter(
-    (rel) => rel.endsWith(".svelte") && !isIgnoredPath(rel, ignorePaths),
+    (rel) =>
+      rel.endsWith(".svelte") && !isIgnoredRelativePath(rel, ignorePaths),
   );
+  const svelteStyleChunks: string[] = [];
 
   for (const rel of svelteFiles) {
     const source = readFileSync(path.join(rootDir, rel), "utf8");
@@ -1003,12 +1035,14 @@ function checkSvelteA11yHygiene(
       }
     }
 
-    // 3. 明示設定時のみ <style> 行数上限を検査
-    if (maxSvelteStyleLines > 0) {
-      for (const styleMatch of source.matchAll(
-        /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
-      )) {
-        const styleLines = (styleMatch[1] ?? "").split(/\r?\n/).length;
+    // 3. <style> ブロック収集および明示設定時のみの行数上限検査
+    for (const styleMatch of source.matchAll(
+      /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+    )) {
+      const styleBody = styleMatch[1] ?? "";
+      svelteStyleChunks.push(styleBody);
+      if (maxSvelteStyleLines > 0) {
+        const styleLines = styleBody.split(/\r?\n/).length;
         if (styleLines > maxSvelteStyleLines) {
           violations.push({
             rule: "svelte-a11y-hygiene",
@@ -1020,27 +1054,28 @@ function checkSvelteA11yHygiene(
     }
   }
 
-  // アプリ（src/views/ を持つ）では :focus-visible と prefers-reduced-motion を必須確認
-  const viewsDir = path.join(rootDir, "src", "views");
-  const appCssPath = path.join(rootDir, "src", "app.css");
-  if (existsSync(viewsDir) && existsSync(appCssPath)) {
-    const cssFiles = srcFiles.filter(
-      (rel) => rel.endsWith(".css") && !isIgnoredPath(rel, ignorePaths),
-    );
-    const combinedCss = cssFiles
-      .map((rel) => readFileSync(path.join(rootDir, rel), "utf8"))
-      .join("\n");
+  // アプリ（src/views/ + src/app.css）または公開 CSS / Svelte CSS を持つ UI ライブラリパッケージで
+  // :focus-visible と prefers-reduced-motion を必須確認する
+  const cssFiles = srcFiles.filter(
+    (rel) => rel.endsWith(".css") && !isIgnoredRelativePath(rel, ignorePaths),
+  );
+  const reportCssFile = resolveA11yRequiredCssEntry(rootDir, pkg, cssFiles);
+  if (reportCssFile !== null) {
+    const combinedCss = [
+      ...cssFiles.map((rel) => readFileSync(path.join(rootDir, rel), "utf8")),
+      ...svelteStyleChunks,
+    ].join("\n");
     if (!combinedCss.includes(":focus-visible")) {
       violations.push({
         rule: "svelte-a11y-hygiene",
-        file: "src/app.css",
+        file: reportCssFile,
         message: "CSS 内に :focus-visible フォーカスリング定義が見つかりません",
       });
     }
     if (!combinedCss.includes("prefers-reduced-motion")) {
       violations.push({
         rule: "svelte-a11y-hygiene",
-        file: "src/app.css",
+        file: reportCssFile,
         message:
           "CSS 内に @media (prefers-reduced-motion: reduce) 配慮が見つかりません",
       });
@@ -1067,18 +1102,21 @@ export function verifyRepository(
   options: VerifyRepoOptions = {},
 ): VerifyRepoResult {
   const rootDir = path.resolve(options.dir ?? process.cwd());
-  const config = loadToolkitDevConfig(rootDir).verify;
+  const config = loadToolkitDevConfig(rootDir);
+  const verifyCfg = config.verify;
   const skipSet = new Set([
-    ...(config?.skipRules ?? []),
+    ...(verifyCfg?.skipRules ?? []),
     ...(options.skipRules ?? []),
   ]);
-  const ignorePaths = config?.ignorePaths ?? [];
-  const allowInternalBarrels = config?.allowInternalBarrels ?? [];
+  const ignorePaths = verifyCfg?.ignorePaths ?? [];
+  const allowInternalBarrels = verifyCfg?.allowInternalBarrels ?? [];
   const enforcedMaxFileLines =
-    options.maxFileLines ?? config?.maxFileLines ?? 0;
+    options.maxFileLines ?? verifyCfg?.maxFileLines ?? 0;
   const maxSvelteStyleLines =
-    options.maxSvelteStyleLines ?? config?.maxSvelteStyleLines ?? 0;
-  const skipArch = Boolean(options.skipArchitecture);
+    options.maxSvelteStyleLines ?? verifyCfg?.maxSvelteStyleLines ?? 0;
+  const skipArch = Boolean(
+    options.skipArchitecture ?? config.check?.skipArchitecture,
+  );
   const pkg = readJsonRecord(path.join(rootDir, "package.json"));
   const primaryLicense = resolvePrimaryLicense(rootDir, pkg);
 
@@ -1145,12 +1183,13 @@ export function verifyRepository(
     [
       "svelte-a11y-hygiene",
       () =>
-        checkSvelteA11yHygiene(
+        checkSvelteA11yHygiene({
           rootDir,
+          pkg,
           ignorePaths,
           maxSvelteStyleLines,
           violations,
-        ),
+        }),
     ],
   ];
 

@@ -4,49 +4,19 @@
  * 外部ランタイム依存および `Bun.` グローバルを持たず、Node.js / Bun の双方で動作する。
  */
 
-/** 抽出された見出し目次項目 */
-export interface ReadmeTocItem {
-  /** 見出しレベル（1〜4） */
-  level: 1 | 2 | 3 | 4;
-  /** 重複回避済みの HTML アンカー ID */
-  id: string;
-  /** プレーンテキスト化された見出し文字列 */
-  text: string;
-}
-
-/** Markdown 変換結果 */
-export interface RenderedReadmeResult {
-  /** 先頭 H1 または最初の目次見出しタイトル */
-  title: string;
-  /** サニタイズ済みの HTML 断片 */
-  html: string;
-  /** 抽出された目次配列 */
-  toc: ReadmeTocItem[];
-}
-
-/** `renderSafeReadmeMarkdown` のオプション */
-export interface RenderReadmeOptions {
-  /** 相対画像パスを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
+/** インライン変換時に参照するベース URL 設定 */
+export interface InlineRenderOptions {
+  /** 相対画像パスを解決するためのベース URL */
   imageBaseUrl?: string;
-  /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
+  /** 相対ドキュメントリンクを解決するためのベース URL */
   linkBaseUrl?: string;
-  /** 出力 HTML の最小見出しレベル（例: `2` を指定すると `#` → `<h2>` へシフトする、既定: `1`） */
-  minHeadingLevel?: 1 | 2 | 3 | 4;
 }
 
-/** `loadAndRenderAppReadme` のオプション */
-export interface LoadAppReadmeOptions extends RenderReadmeOptions {
-  /** 基準ディレクトリ（既定: `process.cwd()`） */
-  cwd?: string;
-  /** 読み込む README の相対ファイルパス（既定: `"README.md"`） */
-  readmeFile?: string;
-}
-
-/** `sanitizeReadmeUrl` のオプション */
-export interface SanitizeReadmeUrlOptions {
-  /** 相対パス（`./README/img/...` 等）を許可するか（既定: `true`） */
+/** URL サニタイズ時の設定 */
+export interface InlineSanitizeUrlOptions {
+  /** 相対パスを許可するか（既定: `true`） */
   allowRelative?: boolean;
-  /** 相対パス解決用のベース URL（`https://` / `http://` または `/` 始まり） */
+  /** 相対パス解決用のベース URL */
   imageBaseUrl?: string;
 }
 
@@ -157,7 +127,7 @@ function isAllowedHttpUrl(cleaned: string): boolean {
 /** README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す */
 export function sanitizeReadmeUrl(
   rawUrl: string,
-  options: SanitizeReadmeUrlOptions = {},
+  options: InlineSanitizeUrlOptions = {},
 ): string | null {
   const cleaned = rawUrl.replace(CONTROL_CHARS_RE, "").trim();
   if (!cleaned || cleaned.includes("\\")) return null;
@@ -503,7 +473,7 @@ function renderInlineCodeSpan(
 function tryRenderInlineImage(
   text: string,
   startIdx: number,
-  options: RenderReadmeOptions,
+  options: InlineRenderOptions,
 ): InlineTokenResult | null {
   if (text[startIdx] !== "!" || text[startIdx + 1] !== "[") return null;
   const closeBracket = findMatchingBracket(text, startIdx + 1);
@@ -532,7 +502,7 @@ function tryRenderInlineImage(
 function tryRenderInlineLink(
   text: string,
   startIdx: number,
-  options: RenderReadmeOptions,
+  options: InlineRenderOptions,
   depth: number,
 ): InlineTokenResult | null {
   if (text[startIdx] === "[") {
@@ -589,7 +559,7 @@ function tryRenderSymmetricDelim(params: {
   openTag: string;
   closeTag: string;
   requireWordBoundary: boolean;
-  options: RenderReadmeOptions;
+  options: InlineRenderOptions;
   depth: number;
 }): InlineTokenResult | null {
   const {
@@ -625,7 +595,7 @@ function tryRenderSymmetricDelim(params: {
 function tryRenderInlineDecoration(
   text: string,
   startIdx: number,
-  options: RenderReadmeOptions,
+  options: InlineRenderOptions,
   depth: number,
 ): InlineTokenResult | null {
   const multiCandidates: ReadonlyArray<{
@@ -691,7 +661,7 @@ function tryRenderInlineDecoration(
 /** Markdown インライン記法を安全な HTML 文字列へ変換する */
 export function renderInline(
   text: string,
-  options: RenderReadmeOptions,
+  options: InlineRenderOptions,
   depth = 0,
 ): string {
   if (depth > MAX_INLINE_DEPTH) {

@@ -8,14 +8,9 @@
  * 使い方: ank-architecture [dir] [--dir <path>] [--output <path>] [--check]
  */
 
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import {
   buildMermaidGraph,
   cleanDocLine,
@@ -26,35 +21,7 @@ import {
   MANUAL_START_MARKER,
 } from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
-
-/** 走査から除外するディレクトリ名集合 */
-export const EXCLUDED_ARCHITECTURE_DIRS: ReadonlySet<string> = new Set([
-  "node_modules",
-  "target",
-  "dist",
-  "dist-astro",
-  "dist-playground",
-  "dist-site",
-  "dist-worker",
-  "resources",
-  "build",
-  ".svelte-kit",
-  ".svelte-check",
-  ".astro",
-  ".wrangler",
-  ".git",
-  ".worktrees",
-  "context",
-]);
-
-/** リポジトリ走査から除外すべき生成物・キャッシュディレクトリ名かどうかを判定する */
-export function isExcludedScanDir(dirName: string): boolean {
-  return (
-    EXCLUDED_ARCHITECTURE_DIRS.has(dirName) ||
-    dirName.startsWith("dist-") ||
-    dirName === ".cargo-target"
-  );
-}
+import { walkRepositoryFiles } from "./repoFs.ts";
 
 /** 1 ファイル超過警告の既定行数しきい値 */
 export const MAX_RECOMMENDED_FILE_LINES = 800;
@@ -166,10 +133,6 @@ export interface GenerateArchitectureResult {
   metrics: ArchitectureMetrics;
 }
 
-function toPosix(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
 function classifyLayer(relPath: string): string {
   const parts = relPath.split("/");
   if (parts.length === 1) return "root";
@@ -185,35 +148,21 @@ function classifyLayer(relPath: string): string {
   return parts[0] ?? "other";
 }
 
-function collectSourceFiles(
-  rootDir: string,
-  currentDir: string,
-  results: string[],
-): void {
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort(
-    (a, b) => a.name.localeCompare(b.name),
-  );
-  for (const entry of entries) {
-    if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
-    const fullPath = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      collectSourceFiles(rootDir, fullPath, results);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    if (!SOURCE_EXTENSIONS.has(ext)) continue;
-    const rel = toPosix(path.relative(rootDir, fullPath));
-    // テストファイルは構成地図の本体解析対象外
-    if (
-      rel.startsWith("tests/") ||
-      /\.test\.[cm]?[jt]sx?$/.test(rel) ||
-      /\.spec\.[cm]?[jt]sx?$/.test(rel)
-    ) {
-      continue;
-    }
-    results.push(rel);
-  }
+/** 指定リポジトリに `ank-architecture` の解析対象ソースファイルが存在するか判定する */
+export function hasArchitectureTargetFiles(rootDir: string): boolean {
+  return collectSourceFiles(path.resolve(rootDir)).length > 0;
+}
+
+function collectSourceFiles(rootDir: string): string[] {
+  return walkRepositoryFiles(rootDir).filter((rel) => {
+    const ext = path.posix.extname(rel).toLowerCase();
+    if (!SOURCE_EXTENSIONS.has(ext)) return false;
+    return (
+      !rel.startsWith("tests/") &&
+      !/\.test\.[cm]?[jt]sx?$/.test(rel) &&
+      !/\.spec\.[cm]?[jt]sx?$/.test(rel)
+    );
+  });
 }
 
 function extractLeadingSummary(
@@ -322,94 +271,128 @@ function resolveLocalTsImport(
   return null;
 }
 
+function hasExportModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  const modifiers = ts.getModifiers(node);
+  return Boolean(
+    modifiers?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword),
+  );
+}
+
+function hasDeclareModifier(node: ts.Node): boolean {
+  if (!ts.canHaveModifiers(node)) return false;
+  const modifiers = ts.getModifiers(node);
+  return Boolean(
+    modifiers?.some((m) => m.kind === ts.SyntaxKind.DeclareKeyword),
+  );
+}
+
+function buildNormalizedTsFnSignature(
+  stmt: ts.FunctionDeclaration,
+  sf: ts.SourceFile,
+): string {
+  const start = stmt.getStart(sf);
+  const end = stmt.body ? stmt.body.getStart(sf) : stmt.getEnd();
+  return sf.text
+    .slice(start, end)
+    .replace(/\s+/g, " ")
+    .replace(/;\s*$/, "")
+    .trim();
+}
+
+function collectTopLevelTsImports(
+  sf: ts.SourceFile,
+  relPath: string,
+  knownFiles: ReadonlySet<string>,
+): string[] {
+  const imports = new Set<string>();
+  for (const stmt of sf.statements) {
+    let specNode: ts.Expression | undefined;
+    if (ts.isImportDeclaration(stmt)) {
+      specNode = stmt.moduleSpecifier;
+    } else if (ts.isExportDeclaration(stmt)) {
+      specNode = stmt.moduleSpecifier;
+    }
+    if (!specNode || !ts.isStringLiteral(specNode)) continue;
+    const resolved = resolveLocalTsImport(relPath, specNode.text, knownFiles);
+    if (resolved && resolved !== relPath) {
+      imports.add(resolved);
+    }
+  }
+  return Array.from(imports).sort((a, b) => a.localeCompare(b));
+}
+
 function parseTsModule(
   relPath: string,
   content: string,
   knownFiles: ReadonlySet<string>,
 ): ScannedModule {
   const lines = content.split(/\r?\n/);
-  const imports = new Set<string>();
+  const sf = ts.createSourceFile(
+    relPath,
+    content,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  const imports = collectTopLevelTsImports(sf, relPath, knownFiles);
   const types: PublicTypeEntry[] = [];
   const functions: PublicFunctionEntry[] = [];
+  const seenOverloadDocs = new Map<string, string>();
 
-  const importRe =
-    /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?["'](\.[^"']+)["']/g;
-  for (const match of content.matchAll(importRe)) {
-    const spec = match[1];
-    if (!spec) continue;
-    const resolved = resolveLocalTsImport(relPath, spec, knownFiles);
-    if (resolved && resolved !== relPath) {
-      imports.add(resolved);
-    }
-  }
+  for (const stmt of sf.statements) {
+    if (!hasExportModifier(stmt) || hasDeclareModifier(stmt)) continue;
+    const lineIdx = sf.getLineAndCharacterOfPosition(stmt.getStart(sf)).line;
 
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const trimmed = line.trim();
-
-    const ifaceMatch = /^export\s+interface\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
-      trimmed,
-    );
-    if (ifaceMatch?.[1]) {
+    if (ts.isInterfaceDeclaration(stmt)) {
       types.push({
         kind: "interface",
-        name: ifaceMatch[1],
+        name: stmt.name.text,
         file: relPath,
-        doc: extractPrecedingDoc(lines, i, "ts"),
+        doc: extractPrecedingDoc(lines, lineIdx, "ts"),
       });
       continue;
     }
 
-    const typeMatch = /^export\s+type\s+([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(
-      trimmed,
-    );
-    if (typeMatch?.[1]) {
-      const snippet = lines.slice(i, Math.min(lines.length, i + 6)).join(" ");
+    if (ts.isTypeAliasDeclaration(stmt)) {
+      const typeSnippet = stmt.type.getText(sf).replace(/\s+/g, " ");
       const isDiscriminated =
-        snippet.includes("|") && /(?:\bkind\b|\btype\b)\s*:/.test(snippet);
+        (ts.isUnionTypeNode(stmt.type) || typeSnippet.includes("|")) &&
+        /(?:\bkind\b|\btype\b)\s*:/.test(typeSnippet);
       types.push({
         kind: isDiscriminated ? "discriminated-union" : "type",
-        name: typeMatch[1],
+        name: stmt.name.text,
         file: relPath,
-        doc: extractPrecedingDoc(lines, i, "ts"),
+        doc: extractPrecedingDoc(lines, lineIdx, "ts"),
       });
       continue;
     }
 
-    const classMatch =
-      /^export\s+(?:abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(
-        trimmed,
-      );
-    if (classMatch?.[1]) {
+    if (ts.isClassDeclaration(stmt) && stmt.name) {
       types.push({
         kind: "class",
-        name: classMatch[1],
+        name: stmt.name.text,
         file: relPath,
-        doc: extractPrecedingDoc(lines, i, "ts"),
+        doc: extractPrecedingDoc(lines, lineIdx, "ts"),
       });
       continue;
     }
 
-    const fnMatch =
-      /^export\s+(async\s+)?function\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(
-        trimmed,
-      );
-    if (fnMatch?.[2]) {
-      let sig = trimmed;
-      if (!sig.includes(")") && i + 1 < lines.length) {
-        const joined = lines
-          .slice(i, Math.min(lines.length, i + 5))
-          .map((l) => l.trim())
-          .join(" ");
-        sig = joined;
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      const fnName = stmt.name.text;
+      const ownDoc = extractPrecedingDoc(lines, lineIdx, "ts");
+      if (!stmt.body) {
+        if (ownDoc && !seenOverloadDocs.has(fnName)) {
+          seenOverloadDocs.set(fnName, ownDoc);
+        }
+        continue;
       }
-      sig = sig.replace(/\s*\{[\s\S]*$/, "").trim();
+      const doc = ownDoc || seenOverloadDocs.get(fnName) || "";
       functions.push({
         kind: "function",
-        name: fnMatch[2],
-        signature: sig,
+        name: fnName,
+        signature: buildNormalizedTsFnSignature(stmt, sf),
         file: relPath,
-        doc: extractPrecedingDoc(lines, i, "ts"),
+        doc,
       });
     }
   }
@@ -420,7 +403,7 @@ function parseTsModule(
     lines: lines.length,
     summary: extractLeadingSummary(lines, "ts"),
     lang: "ts",
-    imports: Array.from(imports).sort(),
+    imports,
     types,
     functions,
   };
@@ -477,6 +460,42 @@ function extractRustFnSignature(
   return sig.replace(/\s*\{[\s\S]*$/, "").trim();
 }
 
+function skipRustInlineCfgTestBlock(
+  lines: readonly string[],
+  cfgIdx: number,
+): number | null {
+  let modIdx = cfgIdx + 1;
+  while (modIdx < lines.length) {
+    const t = (lines[modIdx] ?? "").trim();
+    if (!t || t.startsWith("#[") || t.startsWith("//")) {
+      modIdx += 1;
+      continue;
+    }
+    break;
+  }
+  const modLine = (lines[modIdx] ?? "").trim();
+  if (!/^(?:pub(?:\([^)]*\))?\s+)?mod\s+[A-Za-z_][A-Za-z0-9_]*/.test(modLine)) {
+    return null;
+  }
+  if (modLine.endsWith(";")) return modIdx;
+
+  let depth = 0;
+  let seenBrace = false;
+  for (let i = modIdx; i < lines.length; i += 1) {
+    const line = (lines[i] ?? "").replace(/\/\/.*$/, "");
+    for (const ch of line) {
+      if (ch === "{") {
+        depth += 1;
+        seenBrace = true;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (seenBrace && depth <= 0) return i;
+      }
+    }
+  }
+  return lines.length - 1;
+}
+
 function parseRustModule(
   relPath: string,
   content: string,
@@ -489,6 +508,14 @@ function parseRustModule(
 
   for (let i = 0; i < lines.length; i++) {
     const trimmed = (lines[i] ?? "").trim();
+
+    if (/^#\[\s*cfg\s*\(\s*test\s*\)\s*\]/.test(trimmed)) {
+      const skippedEnd = skipRustInlineCfgTestBlock(lines, i);
+      if (skippedEnd !== null) {
+        i = skippedEnd;
+        continue;
+      }
+    }
 
     const imported = resolveRustCrateImport(relPath, trimmed, knownFiles);
     if (imported) {
@@ -519,14 +546,15 @@ function parseRustModule(
       continue;
     }
 
-    const fnMatch = /^pub\s+(async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(
-      trimmed,
-    );
-    if (fnMatch?.[2]) {
+    const fnMatch =
+      /^pub\s+(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]*>)?\s*\(/.exec(
+        trimmed,
+      );
+    if (fnMatch?.[1]) {
       const isTauriCmd = hasPrecedingTauriCommandAttr(lines, i);
       functions.push({
         kind: isTauriCmd ? "tauri-command" : "pub fn",
-        name: fnMatch[2],
+        name: fnMatch[1],
         signature: extractRustFnSignature(lines, i, trimmed),
         file: relPath,
         doc: extractPrecedingDoc(lines, i, "rs"),
@@ -540,7 +568,7 @@ function parseRustModule(
     lines: lines.length,
     summary: extractLeadingSummary(lines, "rs"),
     lang: "rs",
-    imports: Array.from(imports).sort(),
+    imports: Array.from(imports).sort((a, b) => a.localeCompare(b)),
     types,
     functions,
   };
@@ -672,8 +700,7 @@ export function generateArchitectureMarkdown(
   const maxFileLines = options.maxFileLines ?? MAX_RECOMMENDED_FILE_LINES;
   const maxMermaidNodes = options.maxMermaidNodes ?? MAX_MERMAID_MODULE_NODES;
 
-  const relFiles: string[] = [];
-  collectSourceFiles(rootDir, rootDir, relFiles);
+  const relFiles = collectSourceFiles(rootDir);
   const knownFiles = new Set(relFiles);
 
   const modules: ScannedModule[] = relFiles.map((relPath) => {

@@ -276,4 +276,59 @@ describe("architecture: README/ARCHITECTURE.md 自動生成・差分検査", () 
       expect(() => runArchitectureCli(["--dir", dir, "--check"])).not.toThrow();
     });
   });
+
+  test("テンプレートリテラル内の擬似 export / import と Rust #[cfg(test)] mod を除外し、TS 関数オーバーロードの JSDoc を引き継ぐ", async () => {
+    await withTempDir("ank-arch-ast-safety-", (dir) => {
+      mkdirSync(path.join(dir, "src"), { recursive: true });
+      writeFileSync(
+        path.join(dir, "src", "templateGen.ts"),
+        [
+          "/** コード生成テンプレート */",
+          "/** 出力文字列を組み立てる */",
+          "export function renderCode(mode: 'ts'): string;",
+          "export function renderCode(mode: 'js'): string;",
+          "export function renderCode(mode: 'ts' | 'js'): string {",
+          "  return `",
+          'import { ghost } from "./ghost.ts";',
+          "export interface FakeGeneratedInterface { id: string; }",
+          "export function fakeGeneratedFn(): void {}",
+          "`;",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+      writeFileSync(
+        path.join(dir, "src", "lib.rs"),
+        [
+          "//! Rust ライブラリ",
+          "/// 本番の公開関数",
+          "pub fn compute_value<T>(input: T) -> T {",
+          "    input",
+          "}",
+          "",
+          "#[cfg(test)]",
+          "mod tests {",
+          "    pub struct TestFixture {",
+          "        pub count: usize,",
+          "    }",
+          "    pub fn helper_without_doc() -> usize {",
+          "        1",
+          "    }",
+          "}",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const res = generateArchitectureMarkdown({ dir, check: true });
+      expect(res.metrics.undocumentedExports).toEqual([]);
+      const allTypeNames = res.modules.flatMap((m) =>
+        m.types.map((t) => t.name),
+      );
+      const allFnNames = res.modules.flatMap((m) =>
+        m.functions.map((f) => f.name),
+      );
+      expect(allTypeNames).toEqual([]);
+      expect(allFnNames).toEqual(["compute_value", "renderCode"]);
+    });
+  });
 });

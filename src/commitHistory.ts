@@ -116,8 +116,7 @@ export function normalizeRepositoryUrl(rawRepoUrl: string): string {
     .replace(/\/+$/, "");
 }
 
-/** SemVer として比較し、比較できない場合は安定版優先・文字列順で比較する */
-export function compareTagSafely(a: string, b: string): number {
+function compareTagSafely(a: string, b: string): number {
   try {
     return compareSemver(a, b);
   } catch {
@@ -130,8 +129,7 @@ export function compareTagSafely(a: string, b: string): number {
 
 const SEMVER_TAG_NAME_RE = /^(?:app-v|v)?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$/;
 
-/** タグ名（`v1.2.3` / `app-v1.2.3` / `1.2.3`）を `v` 付きバージョンへ正規化する（対象外は `null`） */
-export function normalizeSemverTagName(
+function normalizeSemverTagName(
   tagName: string,
   includePrereleaseTags: boolean,
 ): string | null {

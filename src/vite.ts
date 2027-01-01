@@ -9,13 +9,16 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import {
   collectGitChangelog,
-  normalizeRepositoryUrl,
+  normalizeRepositoryUrl as normalizeRepositoryUrlCore,
   toFlatChangelogEntries,
 } from "./commitHistory.ts";
 import { loadAndRenderAppReadme } from "./readme.ts";
 import { escapeHtml } from "./readmeInline.ts";
 
-export { normalizeRepositoryUrl };
+/** リポジトリ URL 表記を標準 HTTPS URL へ正規化する */
+export function normalizeRepositoryUrl(rawRepoUrl: string): string {
+  return normalizeRepositoryUrlCore(rawRepoUrl);
+}
 
 /** 正規化済みアプリメタ情報 */
 export interface AppMeta {

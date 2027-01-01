@@ -9,12 +9,12 @@
  * [--help|-h]
  */
 
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { isExcludedScanDir } from "./architecture.ts";
 import { cleanDocLine } from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
-import { isForbiddenSecretPath } from "./context.ts";
+import { walkRepositoryFiles } from "./repoFs.ts";
+import { isForbiddenSecretPath } from "./securityPolicy.ts";
 
 /** 走査対象外のバイナリ・ロックファイル拡張子 */
 const BINARY_OR_LOCK_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -66,10 +66,6 @@ export interface ListRepoFilesOptions {
   readonly ext?: string;
 }
 
-function toPosix(filePath: string): string {
-  return filePath.replace(/\\/g, "/");
-}
-
 function classifyRepoFileLayer(relPath: string): string {
   const parts = relPath.split("/");
   if (parts.length === 1) return "root";
@@ -81,31 +77,14 @@ function classifyRepoFileLayer(relPath: string): string {
   return parts[0] ?? "other";
 }
 
-function walkSafeFiles(
-  rootDir: string,
-  currentDir: string,
-  out: string[],
-): void {
-  if (!existsSync(currentDir) || !statSync(currentDir).isDirectory()) return;
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort(
-    (a, b) => a.name.localeCompare(b.name),
-  );
-  for (const entry of entries) {
-    if (isExcludedScanDir(entry.name)) continue;
-    const absPath = path.join(currentDir, entry.name);
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) {
-      walkSafeFiles(rootDir, absPath, out);
-      continue;
-    }
-    if (!entry.isFile()) continue;
-    const rel = toPosix(path.relative(rootDir, absPath));
-    if (isForbiddenSecretPath(rel)) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    if (BINARY_OR_LOCK_EXTENSIONS.has(ext)) continue;
-    if (entry.name === "bun.lock" || entry.name === "Cargo.lock") continue;
-    out.push(rel);
-  }
+function collectSafeRepoFiles(rootDir: string): string[] {
+  return walkRepositoryFiles(rootDir).filter((rel) => {
+    if (isForbiddenSecretPath(rel)) return false;
+    const base = path.posix.basename(rel);
+    if (base === "bun.lock" || base === "Cargo.lock") return false;
+    const ext = path.posix.extname(base).toLowerCase();
+    return !BINARY_OR_LOCK_EXTENSIONS.has(ext);
+  });
 }
 
 function countExportedDeclarations(
@@ -193,8 +172,7 @@ export function listRepositoryFiles(
   const layerFilter = options.layer?.trim();
   const extFilter = normalizeExtFilter(options.ext?.trim().toLowerCase());
 
-  const relFiles: string[] = [];
-  walkSafeFiles(rootDir, rootDir, relFiles);
+  const relFiles = collectSafeRepoFiles(rootDir);
 
   const summaries: RepoFileSummary[] = [];
   for (const relPath of relFiles) {

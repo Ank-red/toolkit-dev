@@ -12,6 +12,11 @@
     "tests/**/*.test.ts"
   ],
   "project": ["src/**/*.ts", "tests/**/*.ts"],
+  "ignoreDependencies": [
+    "@typescript-eslint/parser",
+    "eslint-plugin-svelte",
+    "svelte-eslint-parser"
+  ],
   "ignoreExportsUsedInFile": {
     "interface": true,
     "type": true

@@ -10,17 +10,15 @@
 import {
   existsSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
   generateArchitectureMarkdown,
-  isExcludedScanDir,
+  hasArchitectureTargetFiles,
 } from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
@@ -33,6 +31,15 @@ import {
 } from "./lintConfig.ts";
 import type { CommandRunner } from "./processRunner.ts";
 import { defaultRunCommand } from "./processRunner.ts";
+import {
+  hasPackageDependency,
+  readJsonRecord,
+  walkRepositoryFiles,
+} from "./repoFs.ts";
+import {
+  runSvelteExtractedTypeAwareLint,
+  runSvelteTemplateAstLint,
+} from "./svelteLint.ts";
 import { verifyRepository } from "./verify.ts";
 
 /** `runCheck` の実行オプション */
@@ -41,6 +48,8 @@ export interface RunCheckOptions {
   readonly dir?: string;
   /** `bun lint` をスキップするか */
   readonly skipLint?: boolean;
+  /** `eslint-plugin-svelte` による Svelte テンプレート AST 検査のみスキップするか */
+  readonly skipSvelteLint?: boolean;
   /** `knip` をスキップするか */
   readonly skipKnip?: boolean;
   /** `ank-verify` をスキップするか */
@@ -91,33 +100,6 @@ export interface RunFmtResult {
 
 const LINTABLE_EXT_RE = /\.(?:[cm]?[jt]sx?)$/i;
 
-function readPackageJson(rootDir: string): Record<string, unknown> | null {
-  const pkgPath = path.join(rootDir, "package.json");
-  if (!existsSync(pkgPath)) return null;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
-function hasPackageDependency(
-  pkg: Record<string, unknown> | null,
-  depName: string,
-): boolean {
-  if (!pkg) return false;
-  for (const field of ["dependencies", "devDependencies", "peerDependencies"]) {
-    const bag = pkg[field];
-    if (bag && typeof bag === "object" && depName in bag) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function getPackageScript(
   pkg: Record<string, unknown> | null,
   scriptName: string,
@@ -146,23 +128,8 @@ function extractCompilerWarningsFromCheckScript(
   return undefined;
 }
 
-function hasLintableJsTsFiles(rootDir: string, currentDir = rootDir): boolean {
-  if (!existsSync(currentDir) || !statSync(currentDir).isDirectory()) {
-    return false;
-  }
-  for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
-    if (isExcludedScanDir(entry.name)) continue;
-    const abs = path.join(currentDir, entry.name);
-    if (entry.isSymbolicLink()) continue;
-    if (entry.isDirectory()) {
-      if (hasLintableJsTsFiles(rootDir, abs)) return true;
-      continue;
-    }
-    if (entry.isFile() && LINTABLE_EXT_RE.test(entry.name)) {
-      return true;
-    }
-  }
-  return false;
+function hasLintableJsTsFiles(rootDir: string): boolean {
+  return walkRepositoryFiles(rootDir).some((rel) => LINTABLE_EXT_RE.test(rel));
 }
 
 function detectCargoManifests(rootDir: string): string[] {
@@ -255,36 +222,61 @@ function runSvelteAndTsChecks(
 function runBunNativeLint(
   ctx: StepExecutionContext,
   lintCfg: ReturnType<typeof loadToolkitDevConfig>["lint"],
+  skipSvelteLint: boolean,
 ): void {
   const { runner, rootDir, pkg, executedSteps } = ctx;
-  if (!hasLintableJsTsFiles(rootDir)) return;
-
   const publicEntryFiles = resolvePublicEntrySourceFiles(rootDir, pkg);
-  const configObj = buildBunLintConfig({
-    lint: lintCfg,
-    publicEntryFiles,
-  });
-  const ignorePatterns = resolveBunLintIgnorePatterns(lintCfg);
 
-  const tempDir = mkdtempSync(path.join(tmpdir(), "ank-bun-lint-"));
-  const tempConfigPath = path.join(tempDir, "oxlint.json");
-  try {
-    writeFileSync(tempConfigPath, JSON.stringify(configObj, null, 2), "utf8");
-    const args = [
-      "bun",
-      "lint",
-      "--no-script",
-      "-c",
-      tempConfigPath,
-      "--type-aware",
-      "--deny-warnings",
-      "--format=agent",
-      ...ignorePatterns.map((p) => `--ignore-pattern=${p}`),
-    ];
-    executedSteps.push("bun-lint");
-    executeStepCommand(runner, rootDir, "bun-lint", args);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+  if (hasLintableJsTsFiles(rootDir)) {
+    const configObj = buildBunLintConfig({
+      lint: lintCfg,
+      publicEntryFiles,
+    });
+    const ignorePatterns = resolveBunLintIgnorePatterns(lintCfg);
+
+    const tempDir = mkdtempSync(path.join(tmpdir(), "ank-bun-lint-"));
+    const tempConfigPath = path.join(tempDir, "oxlint.json");
+    try {
+      writeFileSync(tempConfigPath, JSON.stringify(configObj, null, 2), "utf8");
+      const args = [
+        "bun",
+        "lint",
+        "--no-script",
+        "-c",
+        tempConfigPath,
+        "--type-aware",
+        "--deny-warnings",
+        "--report-unused-disable-directives",
+        "--format=agent",
+        ...ignorePatterns.map((p) => `--ignore-pattern=${p}`),
+      ];
+      executedSteps.push("bun-lint");
+      executeStepCommand(runner, rootDir, "bun-lint", args);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  if (
+    runSvelteExtractedTypeAwareLint({
+      runner,
+      rootDir,
+      lintCfg,
+      publicEntryFiles,
+    })
+  ) {
+    executedSteps.push("svelte-script-lint");
+  }
+
+  if (
+    !skipSvelteLint &&
+    runSvelteTemplateAstLint({
+      runner,
+      rootDir,
+      lintCfg,
+    })
+  ) {
+    executedSteps.push("svelte-lint");
   }
 }
 
@@ -374,19 +366,25 @@ function resolveCheckSkipFlags(
   checkCfg: ReturnType<typeof loadToolkitDevConfig>["check"],
 ): {
   skipLint: boolean;
+  skipSvelteLint: boolean;
   skipKnip: boolean;
   skipFormat: boolean;
   skipSort: boolean;
   skipVerify: boolean;
   skipRust: boolean;
+  skipArchitecture: boolean;
 } {
   return {
     skipLint: Boolean(options.skipLint ?? checkCfg?.skipLint),
+    skipSvelteLint: Boolean(options.skipSvelteLint ?? checkCfg?.skipSvelteLint),
     skipKnip: Boolean(options.skipKnip ?? checkCfg?.skipKnip),
     skipFormat: Boolean(options.skipFormat ?? checkCfg?.skipFormat),
     skipSort: Boolean(options.skipSort ?? checkCfg?.skipSort),
     skipVerify: Boolean(options.skipVerify ?? checkCfg?.skipVerify),
     skipRust: Boolean(options.skipRust ?? checkCfg?.skipRust),
+    skipArchitecture: Boolean(
+      options.skipArchitecture ?? checkCfg?.skipArchitecture,
+    ),
   };
 }
 
@@ -416,7 +414,7 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   const runner = options.runCommand ?? defaultRunCommand;
   const config = loadToolkitDevConfig(rootDir);
   const checkCfg = config.check;
-  const pkg = readPackageJson(rootDir);
+  const pkg = readJsonRecord(path.join(rootDir, "package.json"));
   const executedSteps: string[] = [];
   const skips = resolveCheckSkipFlags(options, checkCfg);
 
@@ -430,7 +428,7 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   runSvelteAndTsChecks(stepCtx, checkCfg);
 
   if (!skips.skipLint) {
-    runBunNativeLint(stepCtx, config.lint);
+    runBunNativeLint(stepCtx, config.lint, skips.skipSvelteLint);
   }
 
   if (!skips.skipKnip && hasPackageDependency(pkg, "knip")) {
@@ -453,11 +451,7 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   }
 
   if (!skips.skipVerify) {
-    runRepositoryHygieneVerify(
-      rootDir,
-      options.skipArchitecture,
-      executedSteps,
-    );
+    runRepositoryHygieneVerify(rootDir, skips.skipArchitecture, executedSteps);
   }
 
   if (!skips.skipRust) {
@@ -472,7 +466,7 @@ export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
   const rootDir = path.resolve(options.dir ?? process.cwd());
   const runner = options.runCommand ?? defaultRunCommand;
   const config = loadToolkitDevConfig(rootDir);
-  const pkg = readPackageJson(rootDir);
+  const pkg = readJsonRecord(path.join(rootDir, "package.json"));
   const executedSteps: string[] = [];
   const skipSort = Boolean(options.skipSort ?? config.check?.skipSort);
 
@@ -517,10 +511,10 @@ export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
     }
   }
 
-  if (
-    !options.skipArchitecture &&
-    existsSync(path.join(rootDir, "README", "ARCHITECTURE.md"))
-  ) {
+  const skipArchitecture = Boolean(
+    options.skipArchitecture ?? config.check?.skipArchitecture,
+  );
+  if (!skipArchitecture && hasArchitectureTargetFiles(rootDir)) {
     executedSteps.push("ank-architecture");
     generateArchitectureMarkdown({ dir: rootDir });
   }
@@ -533,6 +527,7 @@ export function runCheckCli(argv: string[]): void {
   const parsed = parseCliArgs(argv, {
     booleanFlags: [
       "--skip-lint",
+      "--skip-svelte-lint",
       "--skip-knip",
       "--skip-verify",
       "--skip-format",
@@ -549,7 +544,7 @@ export function runCheckCli(argv: string[]): void {
     console.log(
       [
         "使い方:",
-        "  ank-check [dir] [--dir <path>] [--skip-lint] [--skip-knip] [--skip-verify] [--skip-format] [--skip-sort] [--skip-rust] [--skip-architecture]",
+        "  ank-check [dir] [--dir <path>] [--skip-lint] [--skip-svelte-lint] [--skip-knip] [--skip-verify] [--skip-format] [--skip-sort] [--skip-rust] [--skip-architecture]",
         "",
         "対象リポジトリの技術スタックを自動判定し、読み取り専用の統合検証ゲートを一括実行します。",
       ].join("\n"),
@@ -567,12 +562,15 @@ export function runCheckCli(argv: string[]): void {
   const result = runCheck({
     dir,
     skipLint: parsed.flags.has("--skip-lint") ? true : undefined,
+    skipSvelteLint: parsed.flags.has("--skip-svelte-lint") ? true : undefined,
     skipKnip: parsed.flags.has("--skip-knip") ? true : undefined,
     skipVerify: parsed.flags.has("--skip-verify") ? true : undefined,
     skipFormat: parsed.flags.has("--skip-format") ? true : undefined,
     skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
     skipRust: parsed.flags.has("--skip-rust") ? true : undefined,
-    skipArchitecture: parsed.flags.has("--skip-architecture"),
+    skipArchitecture: parsed.flags.has("--skip-architecture")
+      ? true
+      : undefined,
   });
 
   console.log(
@@ -617,7 +615,9 @@ export function runFmtCli(argv: string[]): void {
     dir,
     skipExports: parsed.flags.has("--skip-exports"),
     skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
-    skipArchitecture: parsed.flags.has("--skip-architecture"),
+    skipArchitecture: parsed.flags.has("--skip-architecture")
+      ? true
+      : undefined,
     skipRust: parsed.flags.has("--skip-rust"),
   });
 

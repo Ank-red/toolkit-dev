@@ -35,7 +35,8 @@ interface AppReadmeTocItem {
 /**
  * アプリごとの注入定数型オーバーライド用インターフェース
  *
- * `changelogFormat: "flat"` を使用する場合は `changelog: AppFlatCommitEntry[]` を宣言して上書きできる。
+ * `changelogFormat: "flat"` を使用する場合は `changelog: AppFlatCommitEntry[]`
+ * を宣言して上書きできる。
  */
 interface AnkredAppEnvOverrides {}
 

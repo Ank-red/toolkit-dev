@@ -2,7 +2,7 @@
  * Bun 1.5 ネイティブ Linter (`bun lint`) 共通プロファイル・公開エントリ解決
  * (`@ankred/toolkit-dev/lintConfig`)
  *
- * 外部 Linter パッケージを追加せず、Bun 標準の Oxlint 互換エンジンへ渡す設定 JSON と
+ * Bun 標準の Oxlint + Type-Aware エンジンへ渡す厳格設定 JSON と
  * 生成物除外パターン、`package.json#exports` 由来の公開エントリポイント一覧を構築する。
  */
 
@@ -29,12 +29,92 @@ export const DEFAULT_BUN_LINT_IGNORE_PATTERNS: readonly string[] = [
   "context/**",
 ];
 
+const STATIC_STRICT_BUN_LINT_RULES: Readonly<Record<string, unknown>> = {
+  "no-alert": "error",
+  "no-debugger": "error",
+  "no-eval": "error",
+  "no-var": "error",
+  "no-control-regex": "off",
+  "no-nested-ternary": "error",
+  "no-unneeded-ternary": "error",
+  "no-sequences": "error",
+  "no-else-return": "error",
+  "no-async-promise-executor": "error",
+  "no-constant-binary-expression": "error",
+  "no-constructor-return": "error",
+  "no-promise-executor-return": "error",
+  "no-self-compare": "error",
+  "no-unmodified-loop-condition": "error",
+  "no-unreachable-loop": "error",
+  "default-case-last": "error",
+  "prefer-const": "error",
+  eqeqeq: ["error", "smart"],
+  "import/first": "error",
+  "import/no-duplicates": "error",
+  "import/extensions": ["error", "ignorePackages", { checkTypeImports: true }],
+  "import/consistent-type-specifier-style": ["error", "prefer-top-level"],
+  "import/no-cycle": "error",
+  "typescript/no-explicit-any": "error",
+  "typescript/no-unnecessary-type-assertion": "error",
+  "typescript/no-extraneous-class": "error",
+  "typescript/class-methods-use-this": [
+    "error",
+    {
+      ignoreOverrideMethods: true,
+      ignoreClassesThatImplementAnInterface: "public-fields",
+    },
+  ],
+  "typescript/ban-ts-comment": ["error", { minimumDescriptionLength: 6 }],
+  "typescript/consistent-type-imports": [
+    "error",
+    {
+      prefer: "type-imports",
+      fixStyle: "separate-type-imports",
+      disallowTypeAnnotations: false,
+    },
+  ],
+  "typescript/consistent-type-exports": [
+    "error",
+    { fixMixedExportsWithInlineTypeSpecifier: false },
+  ],
+  "typescript/await-thenable": "error",
+  "typescript/no-floating-promises": "error",
+  "typescript/no-misused-promises": [
+    "error",
+    { checksVoidReturn: { arguments: false, attributes: false } },
+  ],
+  "typescript/no-import-type-side-effects": "error",
+  "typescript/no-meaningless-void-operator": "error",
+  "typescript/no-duplicate-type-constituents": "error",
+  "typescript/no-redundant-type-constituents": "error",
+  "typescript/only-throw-error": "error",
+  "typescript/require-array-sort-compare": "error",
+  "typescript/switch-exhaustiveness-check": "error",
+  "typescript/use-unknown-in-catch-callback-variable": "error",
+  "promise/no-return-in-finally": "error",
+  "promise/no-multiple-resolved": "error",
+  "promise/valid-params": "error",
+  "oxc/no-barrel-file": "error",
+  "oxc/bad-comparison-sequence": "error",
+  "oxc/const-comparisons": "error",
+  "oxc/double-comparisons": "error",
+  "oxc/erasing-op": "error",
+  "oxc/missing-throw": "error",
+  "oxc/uninvoked-array-callback": "error",
+  "unicorn/no-static-only-class": "error",
+  "unicorn/prefer-node-protocol": "error",
+};
+
 /** `buildBunLintConfig` の入力オプション */
 export interface BuildBunLintConfigOptions {
   /** プロジェクト固有の `toolkitDev.lint` 設定 */
   readonly lint?: LintConfig;
   /** パッケージ公開窓口として再エクスポートを許可する相対ファイルパス一覧 */
   readonly publicEntryFiles?: readonly string[];
+  /** `.svelte` から抽出された仮想 `.ts` ファイルの glob / パス一覧 */
+  readonly svelteExtractedFiles?: readonly string[];
+  /** 複数 `<script>`（`module` + インスタンス）を持つ抽出仮想 `.ts` ファイル一覧 */
+  readonly multiScriptSvelteExtractedFiles?: readonly string[];
 }
 
 function collectExportTargetStrings(value: unknown, out: string[]): void {
@@ -126,91 +206,75 @@ export function buildBunLintConfig(
       : ["index.ts", "src/index.ts"];
 
   const rules: Record<string, unknown> = {
-    "no-alert": "error",
-    "no-debugger": "error",
-    "no-eval": "error",
-    "no-var": "error",
-    "no-control-regex": "off",
-    "no-nested-ternary": "error",
-    "no-unneeded-ternary": "error",
-    "no-sequences": "error",
-    "no-else-return": "error",
-    "prefer-const": "error",
-    eqeqeq: ["error", "smart"],
+    ...STATIC_STRICT_BUN_LINT_RULES,
     "max-depth": ["error", { max: maxDepth }],
     "max-lines-per-function": [
       "error",
       { max: maxFunctionLines, skipBlankLines: true, skipComments: true },
     ],
     complexity: ["error", { max: maxComplexity }],
-    "import/first": "error",
-    "import/no-duplicates": "error",
-    "import/extensions": [
-      "error",
-      "ignorePackages",
-      { checkTypeImports: true },
-    ],
     "typescript/max-params": ["error", { max: maxParams }],
-    "typescript/no-explicit-any": "error",
-    "typescript/no-unnecessary-type-assertion": "error",
-    "typescript/no-extraneous-class": "error",
-    "typescript/class-methods-use-this": [
-      "error",
-      {
-        ignoreOverrideMethods: true,
-        ignoreClassesThatImplementAnInterface: "public-fields",
-      },
-    ],
-    "typescript/ban-ts-comment": ["error", { minimumDescriptionLength: 6 }],
-    "typescript/consistent-type-imports": [
-      "error",
-      {
-        prefer: "type-imports",
-        fixStyle: "separate-type-imports",
-        disallowTypeAnnotations: false,
-      },
-    ],
-    "import/consistent-type-specifier-style": ["error", "prefer-top-level"],
-    "typescript/no-floating-promises": "error",
-    "typescript/no-import-type-side-effects": "error",
-    "typescript/require-array-sort-compare": "error",
-    "typescript/switch-exhaustiveness-check": "error",
-    "oxc/no-barrel-file": "error",
-    "import/no-cycle": "error",
-    "unicorn/no-static-only-class": "error",
-    "unicorn/prefer-node-protocol": "error",
     ...lint?.rules,
   };
 
+  const overrides: Array<Record<string, unknown>> = [
+    {
+      files: publicEntries,
+      rules: {
+        "oxc/no-barrel-file": "off",
+      },
+    },
+    {
+      files: ["*.config.ts", "*.config.mjs", "*.config.js"],
+      rules: {
+        "max-lines-per-function": "off",
+      },
+    },
+    {
+      files: ["tests/**/*.ts", "**/*.test.ts", "**/*.spec.ts"],
+      rules: {
+        "max-lines-per-function": "off",
+        complexity: "off",
+        "max-depth": ["error", { max: Math.max(5, maxDepth + 1) }],
+        "typescript/max-params": "off",
+        "typescript/no-base-to-string": "off",
+        "typescript/no-extraneous-class": "off",
+        "typescript/class-methods-use-this": "off",
+        "unicorn/no-useless-spread": "off",
+        "vitest/no-focused-tests": "error",
+        "vitest/no-identical-title": "error",
+        "vitest/valid-expect": "error",
+      },
+    },
+  ];
+
+  if (options.svelteExtractedFiles && options.svelteExtractedFiles.length > 0) {
+    overrides.push({
+      files: [...options.svelteExtractedFiles],
+      rules: {
+        "no-unused-vars": "off",
+        "typescript/no-unused-vars": "off",
+        "prefer-const": "off",
+        "oxc/no-barrel-file": "off",
+      },
+    });
+  }
+
+  if (
+    options.multiScriptSvelteExtractedFiles &&
+    options.multiScriptSvelteExtractedFiles.length > 0
+  ) {
+    overrides.push({
+      files: [...options.multiScriptSvelteExtractedFiles],
+      rules: {
+        "import/first": "off",
+      },
+    });
+  }
+
   return {
-    plugins: ["typescript", "unicorn", "oxc", "import"],
+    plugins: ["typescript", "unicorn", "oxc", "import", "promise", "vitest"],
     rules,
-    overrides: [
-      {
-        files: publicEntries,
-        rules: {
-          "oxc/no-barrel-file": "off",
-        },
-      },
-      {
-        files: ["*.config.ts", "*.config.mjs", "*.config.js"],
-        rules: {
-          "max-lines-per-function": "off",
-        },
-      },
-      {
-        files: ["tests/**/*.ts", "**/*.test.ts", "**/*.spec.ts"],
-        rules: {
-          "max-lines-per-function": "off",
-          complexity: "off",
-          "max-depth": ["error", { max: Math.max(5, maxDepth + 1) }],
-          "typescript/max-params": "off",
-          "typescript/no-base-to-string": "off",
-          "typescript/no-extraneous-class": "off",
-          "typescript/class-methods-use-this": "off",
-          "unicorn/no-useless-spread": "off",
-        },
-      },
-    ],
+    overrides,
   };
 }

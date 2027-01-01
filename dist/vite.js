@@ -1006,6 +1006,12 @@ function allocateHeadingId(plainText, usedIds) {
 }
 
 // src/markdown.ts
+function escapeHtml2(text) {
+  return escapeHtml(text);
+}
+function sanitizeReadmeUrl2(rawUrl, options) {
+  return sanitizeReadmeUrl(rawUrl, options);
+}
 var SAFE_LANG_RE = /^[a-zA-Z0-9_+-]+$/;
 var ALERT_HEADER_RE = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
 var MAX_BLOCK_DEPTH = 8;
@@ -1267,7 +1273,7 @@ ${bodyRows.join(`
 function renderFenceCodeBlock(lines, startIdx, fenceLen, rawMeta) {
   const rawLang = rawMeta.trim().split(/\s+/)[0] ?? "";
   const langClass = SAFE_LANG_RE.test(rawLang)
-    ? ` class="language-${escapeHtml(rawLang)}"`
+    ? ` class="language-${escapeHtml2(rawLang)}"`
     : "";
   const codeLines = [];
   let i = startIdx + 1;
@@ -1282,7 +1288,7 @@ function renderFenceCodeBlock(lines, startIdx, fenceLen, rawMeta) {
     i++;
   }
   return {
-    html: `<pre><code${langClass}>${escapeHtml(
+    html: `<pre><code${langClass}>${escapeHtml2(
       codeLines.join(`
 `),
     )}</code></pre>`,
@@ -1314,7 +1320,7 @@ function renderHeadingBlock(rawLevel, rawText, ctx) {
   if (!ctx.title && rawLevel === 1) {
     ctx.title = plainText;
   }
-  return `<h${level} id="${escapeHtml(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
+  return `<h${level} id="${escapeHtml2(id)}">${renderInline(rawText, ctx.options)}</h${level}>`;
 }
 function renderParagraphBlock(lines, startIdx, options) {
   const paraLines = [];
@@ -1343,7 +1349,7 @@ function renderParagraphBlock(lines, startIdx, options) {
 }
 function renderBlocks(lines, ctx) {
   if (ctx.depth > MAX_BLOCK_DEPTH) {
-    return `<p>${escapeHtml(
+    return `<p>${escapeHtml2(
       lines.join(`
 `),
     )}</p>`;
@@ -1502,6 +1508,9 @@ function loadAndRenderAppReadme(options = {}) {
 }
 
 // src/vite.ts
+function normalizeRepositoryUrl2(rawRepoUrl) {
+  return normalizeRepositoryUrl(rawRepoUrl);
+}
 var README_ASSET_MIME_TYPES = {
   ".svg": "image/svg+xml; charset=utf-8",
   ".png": "image/png",
@@ -1542,7 +1551,7 @@ function extractAuthorInfo(rawAuthor) {
 }
 function extractAppMeta(packageJson, overrides = {}) {
   const pkgName = asNonEmptyString(packageJson["name"]) ?? "app";
-  const normalizedRepoUrl = normalizeRepositoryUrl(
+  const normalizedRepoUrl = normalizeRepositoryUrl2(
     extractRawRepositoryUrl(packageJson["repository"]),
   );
   const repoNameFromUrl = normalizedRepoUrl
@@ -1854,7 +1863,7 @@ export {
   encodeLightningCssVersion,
   escapeHtmlText,
   extractAppMeta,
-  normalizeRepositoryUrl,
+  normalizeRepositoryUrl2 as normalizeRepositoryUrl,
   readmeAssetsPlugin,
   sanitizeBeerCssFonts,
 };

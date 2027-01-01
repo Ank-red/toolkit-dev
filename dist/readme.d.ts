@@ -1,27 +1,24 @@
-/** 抽出された見出し目次項目 */
-export interface ReadmeTocItem {
-  level: 1 | 2 | 3 | 4;
-  id: string;
-  text: string;
-}
-
-/** Markdown 変換結果 */
-export interface RenderedReadmeResult {
-  title: string;
-  html: string;
-  toc: ReadmeTocItem[];
-}
-
-/** `renderSafeReadmeMarkdown` のオプション */
-export interface RenderReadmeOptions {
-  /** 相対画像パスを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
-  imageBaseUrl?: string;
-  /** 相対ドキュメントリンクを解決するためのベース URL（`https://` / `http://` または `/` 始まり） */
-  linkBaseUrl?: string;
-  /** 出力 HTML の最小見出しレベル（例: `2` を指定すると `#` → `<h2>` へシフトする、既定: `1`） */
-  minHeadingLevel?: 1 | 2 | 3 | 4;
-}
-
+/**
+ * ルート `README.md` の安全 HTML 変換・目次抽出ヘルパー (`@ankred/toolkit-dev/readme`)
+ *
+ * 外部ランタイム依存を持たず、Node.js / Bun の双方でそのまま動作する。 生 HTML タグや危険な URL
+ * スキームを確実に無害化し、アプリ内ヘルプ／ガイド表示用の HTML 断片と目次（TOC）配列を生成する。 ブラウザ／Worker 環境からは
+ * `node:fs` 非依存の `@ankred/toolkit-dev/markdown` を利用できる。
+ */
+import type {
+  ReadmeTocItem,
+  RenderedReadmeResult,
+  RenderReadmeOptions,
+  SanitizeReadmeUrlOptions,
+} from "./markdown.js";
+import { renderSafeReadmeMarkdown, sanitizeReadmeUrl } from "./markdown.js";
+export { renderSafeReadmeMarkdown, sanitizeReadmeUrl };
+export type {
+  ReadmeTocItem,
+  RenderedReadmeResult,
+  RenderReadmeOptions,
+  SanitizeReadmeUrlOptions,
+};
 /** `loadAndRenderAppReadme` のオプション */
 export interface LoadAppReadmeOptions extends RenderReadmeOptions {
   /** 基準ディレクトリ（既定: `process.cwd()`） */
@@ -29,28 +26,11 @@ export interface LoadAppReadmeOptions extends RenderReadmeOptions {
   /** 読み込む README の相対ファイルパス（既定: `"README.md"`） */
   readmeFile?: string;
 }
-
-/** `sanitizeReadmeUrl` のオプション */
-export interface SanitizeReadmeUrlOptions {
-  /** 相対パス（`./README/img/...` 等）を許可するか（既定: `true`） */
-  allowRelative?: boolean;
-  /** 相対パス解決用のベース URL（`https://` / `http://` または `/` 始まり） */
-  imageBaseUrl?: string;
-}
-
-/** README 内のリンク・画像 URL を厳格にサニタイズし、危険な URL は `null` を返す */
-export declare function sanitizeReadmeUrl(
-  rawUrl: string,
-  options?: SanitizeReadmeUrlOptions,
-): string | null;
-
-/** Markdown 文字列を XSS 遮断付きの安全な HTML 断片と目次（TOC）へ変換する */
-export declare function renderSafeReadmeMarkdown(
-  markdown: string,
-  options?: RenderReadmeOptions,
-): RenderedReadmeResult;
-
-/** 指定ディレクトリ配下の `README.md` を安全に読み込み、HTML と TOC へ変換する */
+/**
+ * 指定ディレクトリ配下の `README.md` を安全に読み込み、HTML と TOC へ変換する
+ *
+ * ファイルが存在しない場合は `{ title: "", html: "", toc: [] }` を返す。
+ */
 export declare function loadAndRenderAppReadme(
   options?: LoadAppReadmeOptions,
 ): RenderedReadmeResult;

@@ -15,16 +15,10 @@
  * - すでに整列済みのブロックは 1 バイトも変更せず元の文字列を保持する（`bun fmt` との完全べき等性）。
  */
 
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isExcludedScanDir } from "./architecture.ts";
 import { compareAscii } from "./configSort.ts";
+import { isIgnoredRelativePath, walkRepositoryFiles } from "./repoFs.ts";
 
 /** CSS プロパティのソート比較キー */
 export interface CssPropertySortKey {
@@ -1093,47 +1087,6 @@ export function sortStyleFileContent(
   return content;
 }
 
-function toPosixPath(p: string): string {
-  return p.replace(/\\/g, "/");
-}
-
-function isIgnoredRelPath(
-  relPath: string,
-  ignorePaths: readonly string[],
-): boolean {
-  const norm = toPosixPath(relPath).replace(/^\.\//, "");
-  return ignorePaths.some((prefix) => {
-    const clean = toPosixPath(prefix).replace(/^\.\//, "").replace(/\/+$/, "");
-    return clean.length > 0 && (norm === clean || norm.startsWith(`${clean}/`));
-  });
-}
-
-function collectStyleTargetFiles(
-  rootDir: string,
-  currentDir: string,
-  out: string[],
-): void {
-  if (!existsSync(currentDir) || !statSync(currentDir).isDirectory()) return;
-  const entries = readdirSync(currentDir, { withFileTypes: true }).sort(
-    (a, b) => compareAscii(a.name, b.name),
-  );
-  for (const entry of entries) {
-    if (entry.isSymbolicLink()) continue;
-    if (
-      isExcludedScanDir(entry.name) ||
-      EXTRA_EXCLUDED_CSS_SORT_DIRS.has(entry.name)
-    ) {
-      continue;
-    }
-    const abs = path.join(currentDir, entry.name);
-    if (entry.isDirectory()) {
-      collectStyleTargetFiles(rootDir, abs, out);
-    } else if (entry.isFile() && /\.(?:css|svelte|astro)$/i.test(entry.name)) {
-      out.push(toPosixPath(path.relative(rootDir, abs)));
-    }
-  }
-}
-
 /** リポジトリ内の `.css` / `.svelte` / `.astro` を走査して CSS 宣言順序を整列または検査する */
 export function sortRepositoryCss(
   options: SortRepositoryCssOptions = {},
@@ -1142,14 +1095,17 @@ export function sortRepositoryCss(
   const checkOnly = options.check === true;
   const ignorePaths = options.ignorePaths ?? [];
 
-  const targetFiles: string[] = [];
-  collectStyleTargetFiles(rootDir, rootDir, targetFiles);
+  const targetFiles = walkRepositoryFiles(
+    rootDir,
+    rootDir,
+    EXTRA_EXCLUDED_CSS_SORT_DIRS,
+  ).filter((rel) => /\.(?:css|svelte|astro)$/i.test(rel));
 
   const changedFiles: string[] = [];
   let scannedFiles = 0;
 
   for (const rel of targetFiles) {
-    if (isIgnoredRelPath(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     scannedFiles += 1;
     const abs = path.join(rootDir, rel);
     const original = readFileSync(abs, "utf8");

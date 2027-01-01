@@ -7,14 +7,18 @@
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { isExcludedScanDir } from "./architecture.ts";
-import { stripJsonCommentsAndTrailingCommas } from "./configSort.ts";
+import {
+  isIgnoredRelativePath,
+  readJsoncRecord,
+  readTomlRecord,
+  toPosixPath,
+  walkRepositoryFiles,
+} from "./repoFs.ts";
 import {
   containsPrivateKeyMaterial,
   findSecretMaterialReason,
   isForbiddenSecretPath,
-} from "./context.ts";
-import { isSafePlainRecord } from "./security.ts";
+} from "./securityPolicy.ts";
 import type { VerifyViolation } from "./verify.ts";
 import { findPrimeBranchDependencies } from "./versionFiles.ts";
 
@@ -75,43 +79,6 @@ const COMMIT_PREFIX_RE = /^(?:Add|Change|Fix|Remove|Dev): \S/;
 const DIRECT_FRONTEND_TOOL_RE =
   /^(?:(?:bun|bunx)\s+(?!--bun\b))?(?:vite|svelte-check|astro)(?:\s|$)/;
 
-function toPosix(filePath: string): string {
-  return filePath.replace(/\\/g, "/");
-}
-
-function isIgnored(relPath: string, ignorePaths: readonly string[]): boolean {
-  const norm = toPosix(relPath).replace(/^\.\//, "");
-  return ignorePaths.some((prefix) => {
-    const clean = toPosix(prefix).replace(/^\.\//, "").replace(/\/+$/, "");
-    return clean.length > 0 && (norm === clean || norm.startsWith(`${clean}/`));
-  });
-}
-
-function parseJsoncRecord(filePath: string): Record<string, unknown> | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const cleaned = stripJsonCommentsAndTrailingCommas(
-      readFileSync(filePath, "utf8"),
-    );
-    const parsed: unknown = JSON.parse(cleaned);
-    return isSafePlainRecord(parsed) ? parsed : null;
-  } catch {
-    return null;
-  }
-}
-
-function parseTomlRecord(filePath: string): Record<string, unknown> | null {
-  if (!existsSync(filePath)) return null;
-  try {
-    const parsed: unknown = Bun.TOML.parse(readFileSync(filePath, "utf8"));
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null;
-  } catch {
-    return null;
-  }
-}
-
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -150,7 +117,7 @@ function checkGitattributesAndBunfig(
 
   const bunfigPath = path.join(rootDir, "bunfig.toml");
   if (existsSync(bunfigPath)) {
-    const bunfig = parseTomlRecord(bunfigPath);
+    const bunfig = readTomlRecord(bunfigPath);
     const fmt = asRecord(bunfig?.["fmt"]);
     const sortImports = asRecord(fmt?.["sortImports"]);
     const missing: string[] = [];
@@ -182,7 +149,7 @@ function checkTsconfigStrictFlags(
   const tsconfigPath = path.join(rootDir, "tsconfig.json");
   if (!existsSync(tsconfigPath)) return;
 
-  const parsed = parseJsoncRecord(tsconfigPath);
+  const parsed = readJsoncRecord(tsconfigPath);
   const compiler = asRecord(parsed?.["compilerOptions"]);
   if (!compiler) {
     violations.push({
@@ -306,7 +273,7 @@ function checkRustCompanionConfigs(
       message: `標準 rustfmt.toml が見つかりません (${dirPrefix}rustfmt.toml)`,
     });
   } else {
-    const rf = parseTomlRecord(path.join(rootDir, rustfmtRel));
+    const rf = readTomlRecord(path.join(rootDir, rustfmtRel));
     if (
       rf?.["edition"] !== "2024" ||
       rf["style_edition"] !== "2024" ||
@@ -333,7 +300,7 @@ function checkRustCompanionConfigs(
       message: `標準 clippy.toml が見つかりません (${dirPrefix}clippy.toml)`,
     });
   } else {
-    const cl = parseTomlRecord(path.join(rootDir, clippyRel));
+    const cl = readTomlRecord(path.join(rootDir, clippyRel));
     if (
       cl?.["allow-unwrap-in-tests"] !== true ||
       cl["allow-expect-in-tests"] !== true
@@ -532,7 +499,7 @@ export function checkCargoHygiene(
     if (!existsSync(absPath)) continue;
 
     const rawText = readFileSync(absPath, "utf8");
-    const manifest = parseTomlRecord(absPath);
+    const manifest = readTomlRecord(absPath);
     if (!manifest) {
       violations.push({
         rule: "cargo-hygiene",
@@ -691,7 +658,7 @@ function checkPrivateTauriNoUpdater(
     });
   }
 
-  const tauriCargo = parseTomlRecord(
+  const tauriCargo = readTomlRecord(
     path.join(rootDir, "src-tauri", "Cargo.toml"),
   );
   if (tauriCargo && hasCargoDependency(tauriCargo, "tauri-plugin-updater")) {
@@ -713,7 +680,7 @@ function checkTauriSecurityBoundaries(
   const confPath = path.join(rootDir, "src-tauri", "tauri.conf.json");
   if (!existsSync(confPath)) return;
 
-  const conf = parseJsoncRecord(confPath);
+  const conf = readJsoncRecord(confPath);
   const security = asRecord(asRecord(conf?.["app"])?.["security"]);
   checkTauriCspString(security?.["csp"], violations);
 
@@ -791,8 +758,8 @@ function checkWranglerBoundaries(
     const abs = path.join(rootDir, rel);
     if (!existsSync(abs)) continue;
     const cfg = rel.endsWith(".toml")
-      ? parseTomlRecord(abs)
-      : parseJsoncRecord(abs);
+      ? readTomlRecord(abs)
+      : readJsoncRecord(abs);
     if (!cfg) {
       violations.push({
         rule: "security-boundaries",
@@ -886,26 +853,11 @@ function listTrackedOrWorktreeFiles(rootDir: string): string[] {
       return new TextDecoder()
         .decode(proc.stdout)
         .split("\0")
-        .map((s) => toPosix(s.trim()))
+        .map((s) => toPosixPath(s.trim()))
         .filter((s) => s.length > 0);
     }
   }
-
-  const files: string[] = [];
-  const walk = (dir: string): void => {
-    if (!existsSync(dir) || !statSync(dir).isDirectory()) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isSymbolicLink() || isExcludedScanDir(entry.name)) continue;
-      const abs = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        walk(abs);
-      } else if (entry.isFile()) {
-        files.push(toPosix(path.relative(rootDir, abs)));
-      }
-    }
-  };
-  walk(rootDir);
-  return files;
+  return walkRepositoryFiles(rootDir);
 }
 
 /** Git 追跡・ステージング済みファイルへの機密パス・`*.local.json`・秘密鍵／トークン混入を検査する */
@@ -915,7 +867,7 @@ export function checkSecretHygiene(
   violations: VerifyViolation[],
 ): void {
   for (const rel of listTrackedOrWorktreeFiles(rootDir)) {
-    if (isIgnored(rel, ignorePaths)) continue;
+    if (isIgnoredRelativePath(rel, ignorePaths)) continue;
     if (isForbiddenSecretPath(rel) || /\.local\.json$/i.test(rel)) {
       violations.push({
         rule: "secret-hygiene",
