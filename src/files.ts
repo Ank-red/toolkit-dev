@@ -14,7 +14,7 @@ import path from "node:path";
 import { cleanDocLine } from "./architectureFormat.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { walkRepositoryFiles } from "./repoFs.ts";
-import { isForbiddenSecretPath } from "./secretScan.ts";
+import { isForbiddenSecretPath } from "./securityPolicy.ts";
 
 /** 走査対象外のバイナリ・ロックファイル拡張子 */
 const BINARY_OR_LOCK_EXTENSIONS: ReadonlySet<string> = new Set([

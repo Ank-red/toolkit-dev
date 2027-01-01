@@ -80,17 +80,6 @@ export function compareSemver(a: string, b: string): number {
 /** サポートするリリースサブコマンド */
 export type BumpCommand = "major" | "minor" | "patch" | "pre" | "release";
 
-/**
- * 現在バージョンとコマンドから次の SemVer バージョンを算出する
- *
- * - `major` / `minor`: 常に該当桁を繰り上げる（プレリリースからの昇格時も繰り上げ）
- * - `patch`: プレリリース版なら安定版（`X.Y.Z`）へ昇格、安定版ならパッチ桁を +1
- * - `pre`: プレリリース中かつ同タグなら番号を +1、別タグ指定なら `<tag>.1` へ切替、安定版なら次パッチの `-<tag>.1`
- * - `release`: バージョンを変更せず現在値を返す
- * - `startPrerelease` 指定時（CLI の `--pre`）: `major` / `minor` / `patch` の繰り上げ先を
- *   `-<tag>.1` 付きのプレリリースとして開始する（例: `0.1.1-pre.3` + `major --pre` →
- *   `1.0.0-pre.1`）。 識別子は `preTagOverride` → 現在のプレリリース識別子 → `pre` の順に採用する
- */
 function computeStartedPrereleaseVersion(
   current: string,
   v: ParsedVersion,
@@ -116,6 +105,16 @@ function computeStartedPrereleaseVersion(
   return `${base}-${validatedOverride ?? v.preTag ?? "pre"}.1`;
 }
 
+/**
+ * 現在バージョンとコマンドから次の SemVer バージョンを算出する
+ *
+ * - `major` / `minor`: 常に該当桁を繰り上げる（プレリリースからの昇格時も繰り上げ）
+ * - `patch`: プレリリース版なら安定版（`X.Y.Z`）へ昇格、安定版ならパッチ桁を +1
+ * - `pre`: プレリリース中かつ同タグなら番号を +1、別タグ指定なら `<tag>.1` へ切替、安定版なら次パッチの `-<tag>.1`
+ * - `release`: バージョンを変更せず現在値を返す
+ * - `startPrerelease` 指定時（CLI の `--pre`）: `major` / `minor` / `patch` の繰り上げ先を
+ *   `-<tag>.1` 付きのプレリリースとして開始する
+ */
 export function computeNextVersion(
   current: string,
   command: BumpCommand,

@@ -16,7 +16,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { generateArchitectureMarkdown } from "./architecture.ts";
+import {
+  generateArchitectureMarkdown,
+  hasArchitectureTargetFiles,
+} from "./architecture.ts";
 import { parseCliArgs } from "./cliArgs.ts";
 import { loadToolkitDevConfig } from "./config.ts";
 import { sortRepositoryConfigs } from "./configSort.ts";
@@ -369,6 +372,7 @@ function resolveCheckSkipFlags(
   skipSort: boolean;
   skipVerify: boolean;
   skipRust: boolean;
+  skipArchitecture: boolean;
 } {
   return {
     skipLint: Boolean(options.skipLint ?? checkCfg?.skipLint),
@@ -378,6 +382,9 @@ function resolveCheckSkipFlags(
     skipSort: Boolean(options.skipSort ?? checkCfg?.skipSort),
     skipVerify: Boolean(options.skipVerify ?? checkCfg?.skipVerify),
     skipRust: Boolean(options.skipRust ?? checkCfg?.skipRust),
+    skipArchitecture: Boolean(
+      options.skipArchitecture ?? checkCfg?.skipArchitecture,
+    ),
   };
 }
 
@@ -444,11 +451,7 @@ export function runCheck(options: RunCheckOptions = {}): RunCheckResult {
   }
 
   if (!skips.skipVerify) {
-    runRepositoryHygieneVerify(
-      rootDir,
-      options.skipArchitecture,
-      executedSteps,
-    );
+    runRepositoryHygieneVerify(rootDir, skips.skipArchitecture, executedSteps);
   }
 
   if (!skips.skipRust) {
@@ -508,10 +511,10 @@ export function runFmt(options: RunFmtOptions = {}): RunFmtResult {
     }
   }
 
-  if (
-    !options.skipArchitecture &&
-    existsSync(path.join(rootDir, "README", "ARCHITECTURE.md"))
-  ) {
+  const skipArchitecture = Boolean(
+    options.skipArchitecture ?? config.check?.skipArchitecture,
+  );
+  if (!skipArchitecture && hasArchitectureTargetFiles(rootDir)) {
     executedSteps.push("ank-architecture");
     generateArchitectureMarkdown({ dir: rootDir });
   }
@@ -565,7 +568,9 @@ export function runCheckCli(argv: string[]): void {
     skipFormat: parsed.flags.has("--skip-format") ? true : undefined,
     skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
     skipRust: parsed.flags.has("--skip-rust") ? true : undefined,
-    skipArchitecture: parsed.flags.has("--skip-architecture"),
+    skipArchitecture: parsed.flags.has("--skip-architecture")
+      ? true
+      : undefined,
   });
 
   console.log(
@@ -610,7 +615,9 @@ export function runFmtCli(argv: string[]): void {
     dir,
     skipExports: parsed.flags.has("--skip-exports"),
     skipSort: parsed.flags.has("--skip-sort") ? true : undefined,
-    skipArchitecture: parsed.flags.has("--skip-architecture"),
+    skipArchitecture: parsed.flags.has("--skip-architecture")
+      ? true
+      : undefined,
     skipRust: parsed.flags.has("--skip-rust"),
   });
 

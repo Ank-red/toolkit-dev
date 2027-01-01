@@ -13,7 +13,7 @@
 
 - `cli.ts`: 統合 CLI ルーター（`ank-dev <check|fmt|files|release|release-notes|changelog|ci-release|assert-stable|architecture|verify>`）
 - `index.ts`: ライブラリ利用向けの一括再エクスポート窓口
-- `src/*.ts`: コアモジュール群（`check.ts`, `fmt.ts`, `files.ts`, `lintConfig.ts`, `svelteLint.ts`, `contract.ts`, `schema.ts`, `semver.ts`, `cliArgs.ts`, `config.ts`, `processRunner.ts`, `repoFs.ts`, `secretScan.ts`, `commitHistory.ts`, `changelog.ts`, `versionFiles.ts`, `fileSnapshot.ts`, `release.ts`, `releaseGit.ts`, `ciRelease*.ts`, `releaseNotes.ts`, `architecture*.ts`, `testing.ts`, `security.ts`, `crypto.ts`, `sanitizeCss.ts`, `readme*.ts`, `vite.ts`, `packageVerify.ts`, `svelteExports.ts`, `buildExports.ts`, `verify*.ts`, `env.d.ts`）
+- `src/*.ts`: コアモジュール群（`check.ts`, `fmt.ts`, `files.ts`, `lintConfig.ts`, `svelteLint.ts`, `contract.ts`, `schema.ts`, `semver.ts`, `cliArgs.ts`, `config.ts`, `processRunner.ts`, `repoFs.ts`, `securityPolicy.ts`, `commitHistory.ts`, `changelog.ts`, `versionFiles.ts`, `fileSnapshot.ts`, `release.ts`, `releaseGit.ts`, `ciRelease*.ts`, `releaseNotes.ts`, `architecture*.ts`, `testing.ts`, `security.ts`, `crypto.ts`, `sanitizeCss.ts`, `readme*.ts`, `vite.ts`, `packageVerify.ts`, `svelteExports.ts`, `buildExports.ts`, `verify*.ts`, `env.d.ts`）
 - `dist/`: Node.js / ブラウザ環境から直接読み込まれる公開 ESM 成果物（`vite`, `readme`, `markdown`, `security`, `crypto`, `sanitizeCss`, `contract`, `schema` の `.js` + `.d.ts` と `env.d.ts`、Git 追跡対象）
 - `tests/*.test.ts`: 単体テスト・セキュリティ検証・`dist/` 同期検証・一時 Git リポジトリ回帰テスト
 

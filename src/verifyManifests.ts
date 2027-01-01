@@ -18,7 +18,7 @@ import {
   containsPrivateKeyMaterial,
   findSecretMaterialReason,
   isForbiddenSecretPath,
-} from "./secretScan.ts";
+} from "./securityPolicy.ts";
 import type { VerifyViolation } from "./verify.ts";
 import { findPrimeBranchDependencies } from "./versionFiles.ts";
 

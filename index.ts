@@ -1,5 +1,6 @@
 export {
   generateArchitectureMarkdown,
+  hasArchitectureTargetFiles,
   MAX_MERMAID_MODULE_NODES,
   MAX_RECOMMENDED_FILE_LINES,
   runArchitectureCli,
@@ -142,7 +143,7 @@ export {
   isForbiddenSecretPath,
   PRIVATE_KEY_MATERIAL_PATTERN,
   SECRET_TOKEN_PATTERNS,
-} from "./src/secretScan.ts";
+} from "./src/securityPolicy.ts";
 export {
   listRepositoryFiles,
   runFilesCli,

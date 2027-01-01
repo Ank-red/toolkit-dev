@@ -85,6 +85,8 @@ export interface CheckConfig {
   skipFormat?: boolean;
   /** 設定ファイルおよび CSS 宣言の順序検査・自動ソートをスキップするか */
   skipSort?: boolean;
+  /** `README/ARCHITECTURE.md` の自動生成および差分・doc 検査をスキップするか */
+  skipArchitecture?: boolean;
   /** `cargo fmt` / `cargo clippy` 検査をスキップするか */
   skipRust?: boolean;
   /** `svelte-check --compiler-warnings` へ渡すフィルタ文字列 */

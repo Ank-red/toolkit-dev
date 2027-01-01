@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { generateArchitectureMarkdown } from "../src/architecture.ts";
 import { runCheck, runFmt } from "../src/check.ts";
 import { listRepositoryFiles } from "../src/files.ts";
 import {
@@ -175,6 +176,7 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         "/** 値 */\nexport const v = 1;\n",
         "utf8",
       );
+      generateArchitectureMarkdown({ dir });
 
       const recordedCmds: string[][] = [];
       const runner = (cmd: string[]) => {
@@ -285,6 +287,19 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
         return { exitCode: 0, stdout: "", stderr: "" };
       };
 
+      const fmtRes = runFmt({ dir, runCommand: runner });
+      expect(fmtRes.executedSteps).toEqual([
+        "sort",
+        "bun-fmt",
+        "build:exports",
+        "cargo-fmt:src-tauri/Cargo.toml",
+        "ank-architecture",
+      ]);
+      expect(existsSync(path.join(dir, "README", "ARCHITECTURE.md"))).toBe(
+        true,
+      );
+
+      recordedCmds.length = 0;
       const checkRes = runCheck({ dir, runCommand: runner });
       expect(checkRes.executedSteps).toEqual([
         "svelte-check",
@@ -299,15 +314,6 @@ describe("lintConfig & check/fmt: スタック自動検出とコマンド構築"
       ]);
       expect(recordedCmds[0]).toContain("--tsgo");
       expect(recordedCmds[0]).toContain("state_referenced_locally:ignore");
-
-      recordedCmds.length = 0;
-      const fmtRes = runFmt({ dir, runCommand: runner });
-      expect(fmtRes.executedSteps).toEqual([
-        "sort",
-        "bun-fmt",
-        "build:exports",
-        "cargo-fmt:src-tauri/Cargo.toml",
-      ]);
     });
   });
 });

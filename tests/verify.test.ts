@@ -1,15 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { isForbiddenSecretPath } from "../src/secretScan.ts";
+import { generateArchitectureMarkdown } from "../src/architecture.ts";
+import { isForbiddenSecretPath } from "../src/securityPolicy.ts";
 import { withTempDir } from "../src/testing.ts";
 import { verifyRepository } from "../src/verify.ts";
 
-function writeFiles(rootDir: string, files: Record<string, string>): void {
+function writeFiles(
+  rootDir: string,
+  files: Record<string, string>,
+  syncArchitecture = true,
+): void {
   for (const [relPath, content] of Object.entries(files)) {
     const absPath = path.join(rootDir, relPath);
     mkdirSync(path.dirname(absPath), { recursive: true });
     writeFileSync(absPath, content, "utf8");
+  }
+  if (syncArchitecture) {
+    generateArchitectureMarkdown({ dir: rootDir });
   }
 }
 
@@ -309,7 +317,7 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
     });
   });
 
-  test("既定では 800 行超の凝集ファイルを違反とせず、maxFileLines 明示設定時のみ検査する", async () => {
+  test("既定では 800 行超の凝集ファイルを違反とせず、maxFileLines 明示設定時のみ検査し、ARCHITECTURE.md 未生成・doc 未記載は既定で検出する", async () => {
     await withTempDir("ank-verify-lines-", (dir) => {
       const bigBody = [
         "/** 凝集ドメインクラス */",
@@ -333,6 +341,29 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
           (v) =>
             v.rule === "architecture-metrics" &&
             v.file === "src/core/domainEngine.ts",
+        ),
+      ).toBe(true);
+
+      rmSync(path.join(dir, "README", "ARCHITECTURE.md"), { force: true });
+      writeFileSync(
+        path.join(dir, "src", "core", "undoc.ts"),
+        "export function missingDocFn(): number { return 1; }\n",
+        "utf8",
+      );
+      const missingArchRes = verifyRepository({ dir });
+      expect(
+        missingArchRes.violations.some(
+          (v) =>
+            v.rule === "architecture-metrics" &&
+            v.file === "README/ARCHITECTURE.md",
+        ),
+      ).toBe(true);
+      expect(
+        missingArchRes.violations.some(
+          (v) =>
+            v.rule === "architecture-metrics" &&
+            v.file === "src/core/undoc.ts" &&
+            v.message.includes("missingDocFn"),
         ),
       ).toBe(true);
     });

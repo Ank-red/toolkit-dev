@@ -713,20 +713,27 @@ function checkArchitectureMetrics(
     }
   }
 
-  if (hasArchDoc && !skipArchitectureDocCheck) {
-    for (const item of result.metrics.undocumentedExports) {
+  if (!skipArchitectureDocCheck && result.modules.length > 0) {
+    if (!hasArchDoc) {
       violations.push({
         rule: "architecture-metrics",
-        file: item.file,
-        message: `公開要素 \`${item.kind} ${item.name}\` に日本語 JSDoc / Rustdoc がありません`,
+        file: "README/ARCHITECTURE.md",
+        message:
+          "README/ARCHITECTURE.md が生成されていません（ank-fmt または ank-architecture を実行してください）",
       });
-    }
-    if (result.hasDiff) {
+    } else if (result.hasDiff) {
       violations.push({
         rule: "architecture-metrics",
         file: "README/ARCHITECTURE.md",
         message:
           "README/ARCHITECTURE.md が最新ソースと一致しません（ank-fmt または ank-architecture で再生成してください）",
+      });
+    }
+    for (const item of result.metrics.undocumentedExports) {
+      violations.push({
+        rule: "architecture-metrics",
+        file: item.file,
+        message: `公開要素 \`${item.kind} ${item.name}\` に日本語 JSDoc / Rustdoc がありません`,
       });
     }
   }
@@ -1095,18 +1102,21 @@ export function verifyRepository(
   options: VerifyRepoOptions = {},
 ): VerifyRepoResult {
   const rootDir = path.resolve(options.dir ?? process.cwd());
-  const config = loadToolkitDevConfig(rootDir).verify;
+  const config = loadToolkitDevConfig(rootDir);
+  const verifyCfg = config.verify;
   const skipSet = new Set([
-    ...(config?.skipRules ?? []),
+    ...(verifyCfg?.skipRules ?? []),
     ...(options.skipRules ?? []),
   ]);
-  const ignorePaths = config?.ignorePaths ?? [];
-  const allowInternalBarrels = config?.allowInternalBarrels ?? [];
+  const ignorePaths = verifyCfg?.ignorePaths ?? [];
+  const allowInternalBarrels = verifyCfg?.allowInternalBarrels ?? [];
   const enforcedMaxFileLines =
-    options.maxFileLines ?? config?.maxFileLines ?? 0;
+    options.maxFileLines ?? verifyCfg?.maxFileLines ?? 0;
   const maxSvelteStyleLines =
-    options.maxSvelteStyleLines ?? config?.maxSvelteStyleLines ?? 0;
-  const skipArch = Boolean(options.skipArchitecture);
+    options.maxSvelteStyleLines ?? verifyCfg?.maxSvelteStyleLines ?? 0;
+  const skipArch = Boolean(
+    options.skipArchitecture ?? config.check?.skipArchitecture,
+  );
   const pkg = readJsonRecord(path.join(rootDir, "package.json"));
   const primaryLicense = resolvePrimaryLicense(rootDir, pkg);
 
