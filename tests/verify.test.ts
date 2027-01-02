@@ -534,6 +534,143 @@ describe("verify: リポジトリ規約・構造機械検証", () => {
     });
   });
 
+  test("Cargo / Tauri ビルド出力先ロック (個別 .cargo/config.toml・scripts --target-dir・共有環境での個別 target/ 残存) を検証する", async () => {
+    const validCargoToml = [
+      "[package]",
+      'name = "beluga-demo"',
+      'version = "1.0.0"',
+      "publish = false",
+      'license = "UNLICENSED"',
+      'edition = "2024"',
+      'rust-version = "1.90"',
+      "",
+      "[lints.rust]",
+      'unsafe_code = "deny"',
+      'unsafe_op_in_unsafe_fn = "deny"',
+      "",
+      "[lints.clippy]",
+      'pedantic = { level = "warn", priority = -1 }',
+      'dbg_macro = "deny"',
+      'expect_used = "deny"',
+      'todo = "deny"',
+      'unimplemented = "deny"',
+      'unwrap_used = "deny"',
+      'cognitive_complexity = "warn"',
+      'undocumented_unsafe_blocks = "warn"',
+      "",
+    ].join("\n");
+
+    await withTempDir("ank-verify-cargo-target-lock-", (workspaceDir) => {
+      const repoDir = path.join(workspaceDir, "repo");
+      const sharedCargoHome = path.join(workspaceDir, "home", ".cargo");
+      const unsharedCargoHome = path.join(workspaceDir, "plain-home", ".cargo");
+      const sharedTargetPath = path
+        .join(workspaceDir, ".cargo-target")
+        .replace(/\\/g, "/");
+
+      writeFiles(sharedCargoHome, {
+        "config.toml": `[build]\ntarget-dir = "${sharedTargetPath}"\n`,
+      });
+      writeFiles(unsharedCargoHome, {
+        "config.toml": '[profile.dev]\ndebug = "line-tables-only"\n',
+      });
+
+      writeFiles(repoDir, {
+        "AGENTS.md": "# AGENTS\n",
+        "README.md": "# App\n",
+        LICENSE: "Copyright (c) ANKRED. All Rights Reserved.\n",
+        ".gitattributes": "* text=auto eol=lf\n",
+        "bunfig.toml":
+          "[fmt]\nsortPackageJson = true\njsdoc = true\n\n[fmt.sortImports]\nnewlinesBetween = false\n",
+        "package.json": JSON.stringify({
+          name: "beluga-demo",
+          version: "1.0.0",
+          private: true,
+          license: "UNLICENSED",
+          scripts: {
+            "tauri:bad":
+              "tauri build --bundles nsis -- --target-dir src-tauri/target",
+          },
+        }),
+        "src-tauri/Cargo.toml": validCargoToml,
+        "src-tauri/rustfmt.toml":
+          'edition = "2024"\nstyle_edition = "2024"\nnewline_style = "Unix"\n',
+        "src-tauri/clippy.toml":
+          "allow-unwrap-in-tests = true\nallow-expect-in-tests = true\n",
+        "src-tauri/.cargo/config.toml": '[build]\ntarget-dir = "target"\n',
+        "src-tauri/target/CACHEDIR.TAG":
+          "Signature: 8a477f597d28d172789f06886806bc55\n",
+      });
+
+      const resBad = verifyRepository({
+        dir: repoDir,
+        cargoHomeDir: sharedCargoHome,
+        env: { CARGO_TARGET_DIR: "src-tauri/target" },
+      });
+      const cargoViolations = resBad.violations.filter(
+        (v) => v.rule === "cargo-hygiene",
+      );
+      expect(
+        cargoViolations.some(
+          (v) =>
+            v.file === "src-tauri/.cargo/config.toml" &&
+            v.message.includes("build.target-dir"),
+        ),
+      ).toBe(true);
+      expect(
+        cargoViolations.some(
+          (v) =>
+            v.file === "package.json" &&
+            v.message.includes("scripts.tauri:bad"),
+        ),
+      ).toBe(true);
+      expect(
+        cargoViolations.some(
+          (v) => v.file === "." && v.message.includes("CARGO_TARGET_DIR"),
+        ),
+      ).toBe(true);
+      expect(cargoViolations.some((v) => v.file === "src-tauri/target")).toBe(
+        true,
+      );
+
+      // CI 環境または共有 target-dir 未設定環境では標準の src-tauri/target が存在しても誤爆しない
+      writeFiles(repoDir, {
+        "package.json": JSON.stringify({
+          name: "beluga-demo",
+          version: "1.0.0",
+          private: true,
+          license: "UNLICENSED",
+          scripts: { build: "bun --bun vite build" },
+        }),
+      });
+      const localCargoConfig = path.join(
+        repoDir,
+        "src-tauri",
+        ".cargo",
+        "config.toml",
+      );
+      writeFileSync(
+        localCargoConfig,
+        '[profile.dev]\ndebug = "line-tables-only"\n',
+        "utf8",
+      );
+
+      const resCi = verifyRepository({
+        dir: repoDir,
+        cargoHomeDir: sharedCargoHome,
+        env: { CI: "true" },
+      });
+      expect(resCi.violations).toEqual([]);
+
+      const resUnshared = verifyRepository({
+        dir: repoDir,
+        cargoHomeDir: unsharedCargoHome,
+        env: {},
+      });
+      expect(resUnshared.violations).toEqual([]);
+    });
+  });
+
   test("セキュリティ境界 (Tauri CSP / Private Updater / CI / Wrangler / Public リンク / 機密混入) を検出する", async () => {
     await withTempDir("ank-verify-sec-bound-", (dir) => {
       const fakeGhToken = `ghp_${"A1b2C3d4E5f6".repeat(3)}`;

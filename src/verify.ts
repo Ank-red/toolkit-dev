@@ -54,6 +54,10 @@ export interface VerifyRepoOptions {
   maxFileLines?: number;
   /** Svelte `<style>` 行数上限（未指定時は設定値または 0＝無制限、正の整数の場合のみ検査） */
   maxSvelteStyleLines?: number;
+  /** グローバル Cargo 設定ディレクトリ（既定: `CARGO_HOME` または `~/.cargo`、単体テスト注入用） */
+  cargoHomeDir?: string;
+  /** 環境変数マップ（既定: `process.env`、単体テスト注入用） */
+  env?: Readonly<Record<string, string | undefined>>;
 }
 
 /** `verifyRepository` の実行結果 */
@@ -1133,7 +1137,15 @@ export function verifyRepository(
     ["standard-configs", () => checkStandardConfigs(rootDir, pkg, violations)],
     [
       "cargo-hygiene",
-      () => checkCargoHygiene(rootDir, primaryLicense, violations),
+      () =>
+        checkCargoHygiene({
+          rootDir,
+          pkg,
+          primaryLicense,
+          cargoHomeDir: options.cargoHomeDir,
+          env: options.env,
+          violations,
+        }),
     ],
     [
       "security-boundaries",

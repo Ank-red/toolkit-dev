@@ -5,7 +5,7 @@
 ## 1. 戦区サマリー & レイヤー別モジュール一覧
 
 - 解析対象モジュール数: **43**
-- 総行数: **20,181** 行
+- 総行数: **20,370** 行
 - 800 行超ファイル数: **7**
 - doc 未記載の公開要素数: **0**
 
@@ -50,8 +50,8 @@
 | `src`    | `src/svelteExports.ts`      | 1194 | Svelte 5 / TypeScript ライブラリ向け共通 `dist/` パッケージビルダーおよび Props / Snippet 検証基盤    |
 | `src`    | `src/svelteLint.ts`         |  898 | Svelte 5 コンポーネント向け 2 段階 Linter エンジン (`src/svelteLint.ts`)                              |
 | `src`    | `src/testing.ts`            |  298 | 共通ユニットテスト支援ヘルパー (`@ankred/toolkit-dev/testing`)                                        |
-| `src`    | `src/verify.ts`             | 1276 | リポジトリ規約・構造・品質の機械検証 CLI (`ank-verify` / `ank-dev verify`)                            |
-| `src`    | `src/verifyManifests.ts`    | 1100 | 設定ファイルロック・Rust Lints・セキュリティ境界・機密混入・新規コミット規約の機械検証                |
+| `src`    | `src/verify.ts`             | 1288 | リポジトリ規約・構造・品質の機械検証 CLI (`ank-verify` / `ank-dev verify`)                            |
+| `src`    | `src/verifyManifests.ts`    | 1277 | 設定ファイルロック・Rust Lints・セキュリティ境界・機密混入・新規コミット規約の機械検証                |
 | `src`    | `src/versionFiles.ts`       |  544 | バージョン管理ファイル（`package.json` / `src-tauri/tauri.conf.json` / `Cargo.toml` /                 |
 | `src`    | `src/vite.ts`               |  575 | Vite 向けアプリメタ情報・変更履歴・README 安全注入ヘルパー (`@ankred/toolkit-dev/vite`)               |
 
@@ -194,6 +194,7 @@ flowchart LR
 | `interface` | `VerifyViolation`                  | `src/verify.ts`             | 単一の規約違反レコード                                                                      |
 | `interface` | `VerifyRepoOptions`                | `src/verify.ts`             | `verifyRepository` の入力オプション                                                         |
 | `interface` | `VerifyRepoResult`                 | `src/verify.ts`             | `verifyRepository` の実行結果                                                               |
+| `interface` | `CargoHygieneParams`               | `src/verifyManifests.ts`    | `checkCargoHygiene` の入力パラメータ                                                        |
 | `interface` | `DetectedVersionTargets`           | `src/versionFiles.ts`       | プロジェクト内で検出されたバージョン管理対象ファイル                                        |
 | `interface` | `AppMeta`                          | `src/vite.ts`               | 正規化済みアプリメタ情報                                                                    |
 | `interface` | `CreateAppDefinesOptions`          | `src/vite.ts`               | `createAppDefines` の入力オプション                                                         |
@@ -399,7 +400,7 @@ flowchart LR
 | `function` | `export function verifyRepository( options: VerifyRepoOptions = {}, ): VerifyRepoResult`                                                                                                                                   | `src/verify.ts`             | 指定リポジトリに対して ANKRED 共通規約の機械検証を実行する                                                                        |
 | `function` | `export function runVerifyCli(argv: string[]): void`                                                                                                                                                                       | `src/verify.ts`             | `ank-verify` / `ank-dev verify` CLI エントリポイント                                                                              |
 | `function` | `export function checkStandardConfigs( rootDir: string, pkg: Record<string, unknown> \| null, violations: VerifyViolation[], ): void`                                                                                      | `src/verifyManifests.ts`    | 標準設定ファイル（.gitattributes / bunfig.toml / tsconfig.json / bun                                                              |
-| `function` | `export function checkCargoHygiene( rootDir: string, primaryLicense: string \| null, violations: VerifyViolation[], ): void`                                                                                               | `src/verifyManifests.ts`    | `Cargo.toml` / `rustfmt.toml` / `clippy.toml` の厳格基準と公開クレート `missing_docs`                                             |
+| `function` | `export function checkCargoHygiene(params: CargoHygieneParams): void`                                                                                                                                                      | `src/verifyManifests.ts`    | `Cargo.toml` / `rustfmt.toml` / `clippy.toml` の厳格基準・公開クレート `missing_docs`・ 共有                                      |
 | `function` | `export function checkSecurityBoundaries( rootDir: string, pkg: Record<string, unknown> \| null, primaryLicense: string \| null, violations: VerifyViolation[], ): void`                                                   | `src/verifyManifests.ts`    | Tauri CSP・非公開隔離・CI ワークフロー・Cloudflare・公開文書リンク境界を検査する                                                  |
 | `function` | `export function checkSecretHygiene( rootDir: string, ignorePaths: readonly string[], violations: VerifyViolation[], ): void`                                                                                              | `src/verifyManifests.ts`    | Git 追跡・ステージング済みファイルへの機密パス・`*.local.json`・秘密鍵／トークン混入を検査する                                    |
 | `function` | `export function checkGitHygiene( rootDir: string, violations: VerifyViolation[], ): void`                                                                                                                                 | `src/verifyManifests.ts`    | `lts/v*` ブランチでの `#prime` 依存残留および `prime` 未マージ新規コミットの 5 プレフィックス形式を検査する                       |
@@ -428,10 +429,10 @@ flowchart LR
 
 ### 800 行超ファイル警告
 
-- `src/verify.ts`: **1276** 行
+- `src/verify.ts`: **1288** 行
+- `src/verifyManifests.ts`: **1277** 行
 - `src/svelteExports.ts`: **1194** 行
 - `src/cssSort.ts`: **1123** 行
-- `src/verifyManifests.ts`: **1100** 行
 - `src/ciRelease.ts`: **1030** 行
 - `src/svelteLint.ts`: **898** 行
 - `src/architecture.ts`: **844** 行
