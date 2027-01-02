@@ -6,6 +6,7 @@
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import path from "node:path";
 import {
   isIgnoredRelativePath,
@@ -480,19 +481,195 @@ function checkCargoLintsTable(params: {
   }
 }
 
-/**
- * `Cargo.toml` / `rustfmt.toml` / `clippy.toml` の厳格基準と公開クレート `missing_docs`
- * を検査する
- */
-export function checkCargoHygiene(
+const LOCAL_CARGO_CONFIG_CANDIDATES: readonly string[] = [
+  ".cargo/config.toml",
+  ".cargo/config",
+  "src-tauri/.cargo/config.toml",
+  "src-tauri/.cargo/config",
+];
+
+const SCRIPT_TARGET_DIR_OVERRIDE_RE =
+  /(?:^|[\s"'=])--target-dir(?:\s|=|$)|\bCARGO_TARGET_DIR\b/;
+
+function isPathInsideDir(targetPath: string, parentDir: string): boolean {
+  const isWin = process.platform === "win32";
+  const normTarget = isWin
+    ? path.win32.resolve(targetPath).toLowerCase()
+    : path.resolve(targetPath);
+  const normParent = isWin
+    ? path.win32.resolve(parentDir).toLowerCase()
+    : path.resolve(parentDir);
+  if (normTarget === normParent) return true;
+  const rel = isWin
+    ? path.win32.relative(normParent, normTarget)
+    : path.relative(normParent, normTarget);
+  return rel.length > 0 && !rel.startsWith("..") && !path.isAbsolute(rel);
+}
+
+function resolveExternalSharedCargoTargetDir(
   rootDir: string,
-  primaryLicense: string | null,
-  violations: VerifyViolation[],
-): void {
+  cargoHomeDir: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string | null {
+  if (env["CI"] === "true" || env["GITHUB_ACTIONS"] === "true") {
+    return null;
+  }
+  const envCargoHome = env["CARGO_HOME"]?.trim();
+  const resolvedCargoHome = path.resolve(
+    cargoHomeDir ??
+      (envCargoHome && envCargoHome.length > 0
+        ? envCargoHome
+        : path.join(homedir(), ".cargo")),
+  );
+
+  for (const fileName of ["config.toml", "config"]) {
+    const cfgPath = path.join(resolvedCargoHome, fileName);
+    if (!existsSync(cfgPath)) continue;
+    const parsed = readTomlRecord(cfgPath);
+    const rawTargetDir = asRecord(parsed?.["build"])?.["target-dir"];
+    if (typeof rawTargetDir !== "string" || rawTargetDir.trim().length === 0) {
+      return null;
+    }
+    const resolvedTarget = path.resolve(
+      path.dirname(resolvedCargoHome),
+      rawTargetDir.trim(),
+    );
+    return isPathInsideDir(resolvedTarget, rootDir)
+      ? null
+      : toPosixPath(resolvedTarget);
+  }
+  return null;
+}
+
+function checkCargoTargetDirLock(params: {
+  readonly rootDir: string;
+  readonly pkg: Record<string, unknown> | null;
+  readonly hasCargoManifest: boolean;
+  readonly cargoHomeDir: string | undefined;
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly violations: VerifyViolation[];
+}): void {
+  const { rootDir, pkg, hasCargoManifest, cargoHomeDir, env, violations } =
+    params;
+
+  for (const rel of LOCAL_CARGO_CONFIG_CANDIDATES) {
+    const abs = path.join(rootDir, rel);
+    if (!existsSync(abs)) continue;
+    const cfg = readTomlRecord(abs);
+    if (!cfg) {
+      violations.push({
+        rule: "cargo-hygiene",
+        file: rel,
+        message: `${rel} の TOML 構文解析に失敗しました`,
+      });
+      continue;
+    }
+    const hasBuildTarget = asRecord(cfg["build"])?.["target-dir"] !== undefined;
+    const hasEnvTarget =
+      asRecord(cfg["env"])?.["CARGO_TARGET_DIR"] !== undefined;
+    if (hasBuildTarget || hasEnvTarget) {
+      violations.push({
+        rule: "cargo-hygiene",
+        file: rel,
+        message:
+          "リポジトリ内の Cargo 設定で build.target-dir または env.CARGO_TARGET_DIR を個別指定することは禁止されています（~/.cargo/config.toml の共有 target-dir に従わせてください）",
+      });
+    }
+  }
+
+  const scripts = asRecord(pkg?.["scripts"]);
+  if (scripts) {
+    for (const [name, rawCmd] of Object.entries(scripts)) {
+      if (
+        typeof rawCmd === "string" &&
+        SCRIPT_TARGET_DIR_OVERRIDE_RE.test(rawCmd)
+      ) {
+        violations.push({
+          rule: "cargo-hygiene",
+          file: "package.json",
+          message: `scripts.${name} で --target-dir または CARGO_TARGET_DIR によるビルド出力先の個別上書きは禁止されています`,
+        });
+      }
+    }
+  }
+
+  if (!hasCargoManifest) return;
+
+  const sharedTargetDir = resolveExternalSharedCargoTargetDir(
+    rootDir,
+    cargoHomeDir,
+    env,
+  );
+  if (!sharedTargetDir) return;
+
+  const rawEnvTarget = env["CARGO_TARGET_DIR"]?.trim();
+  if (
+    rawEnvTarget &&
+    isPathInsideDir(path.resolve(rootDir, rawEnvTarget), rootDir)
+  ) {
+    violations.push({
+      rule: "cargo-hygiene",
+      file: ".",
+      message: `CARGO_TARGET_DIR (${rawEnvTarget}) により共有ビルド出力先 (${sharedTargetDir}) がリポジトリ内フォルダへ上書きされています`,
+    });
+  }
+
+  for (const relTarget of ["target", "src-tauri/target"]) {
+    if (existsSync(path.join(rootDir, relTarget))) {
+      violations.push({
+        rule: "cargo-hygiene",
+        file: relTarget,
+        message: `共有ビルド出力先 (${sharedTargetDir}) が有効な環境で個別フォルダ "${relTarget}/" が生成されています（--target-dir 等での個別出力は禁止です。該当フォルダを削除してください）`,
+      });
+    }
+  }
+}
+
+/** `checkCargoHygiene` の入力パラメータ */
+export interface CargoHygieneParams {
+  /** 検査対象リポジトリのルートディレクトリ */
+  readonly rootDir: string;
+  /** `package.json` のパース結果（存在しない場合は `null`） */
+  readonly pkg: Record<string, unknown> | null;
+  /** リポジトリの主ライセンス種別 */
+  readonly primaryLicense: string | null;
+  /** グローバル Cargo 設定ディレクトリ（既定: `CARGO_HOME` または `~/.cargo`） */
+  readonly cargoHomeDir?: string;
+  /** 環境変数マップ（既定: `process.env`） */
+  readonly env?: Readonly<Record<string, string | undefined>>;
+  /** 違反格納先配列 */
+  readonly violations: VerifyViolation[];
+}
+
+/**
+ * `Cargo.toml` / `rustfmt.toml` / `clippy.toml` の厳格基準・公開クレート `missing_docs`・ 共有
+ * `target-dir` 上書き禁止を検査する
+ */
+export function checkCargoHygiene(params: CargoHygieneParams): void {
+  const {
+    rootDir,
+    pkg,
+    primaryLicense,
+    cargoHomeDir,
+    env = process.env,
+    violations,
+  } = params;
   const candidates: Array<{ rel: string; isTauri: boolean }> = [
     { rel: "Cargo.toml", isTauri: false },
     { rel: "src-tauri/Cargo.toml", isTauri: true },
   ];
+  const hasCargoManifest = candidates.some((c) =>
+    existsSync(path.join(rootDir, c.rel)),
+  );
+
+  checkCargoTargetDirLock({
+    rootDir,
+    pkg,
+    hasCargoManifest,
+    cargoHomeDir,
+    env,
+    violations,
+  });
 
   for (const item of candidates) {
     const absPath = path.join(rootDir, item.rel);
